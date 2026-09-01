@@ -551,6 +551,15 @@ bool cbDebugPause(int argc, char* argv[])
         dputs(QT_TRANSLATE_NOOP("DBG", "Program is not running"));
         return false;
     }
+    if(dbggetsessionkind() == UE_SESSION_TTD)
+    {
+        if(!TitanDebugBreakProcess(fdProcessInfo->hProcess))
+        {
+            dputs(QT_TRANSLATE_NOOP("DBG", "Unable to interrupt TTD replay."));
+            return false;
+        }
+        return true;
+    }
     // If a previous pause request has still not paused the debuggee after a
     // few seconds, the debuggee is stuck in a wait that a current-IP
     // breakpoint cannot interrupt. Requesting a pause again falls back to a
@@ -647,7 +656,16 @@ bool cbDebugStepInto(int argc, char* argv[])
         return true;
     if(skipInt3Stepping(1, argv) && !--steprepeat)
         return true;
-    StepIntoWow64(cbStep);
+    if(dbggetsessionkind() == UE_SESSION_TTD)
+    {
+        if(!ReplayStep(false, false, cbStep))
+        {
+            dprintf(QT_TRANSLATE_NOOP("DBG", "Unable to step forward in this TTD position (error %lu).\n"), GetLastError());
+            return false;
+        }
+    }
+    else
+        StepIntoWow64(cbStep);
     dbgsetsteprepeat(true, steprepeat);
     return cbDebugRunInternal(1, argv, steprepeat == 1 ? history_record : history_clear);
 }
