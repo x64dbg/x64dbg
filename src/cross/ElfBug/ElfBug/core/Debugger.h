@@ -143,7 +143,7 @@ namespace ElfBug
         // A signal that did not stop and has log on.
         virtual void cbSignalFiltered(int signal, pid_t tid, bool passed);
 
-        // Also forgets any silent step-off owed at the address.
+        // Also drops any silent step-off or lifted-breakpoint record at the address.
         bool deleteBreakpoint(uint64_t address);
         bool readRegisters(Thread* thread);
         bool setRip(Thread* thread, uint64_t address);
@@ -315,7 +315,6 @@ namespace ElfBug
         void registerClone(pid_t parent);
         void exitThreadEvent(pid_t tid);
         void releaseForeignClone(pid_t tid, pid_t tgid, bool running);
-        // Stops a running thread so it can be detached.
         WaitResult restopForDetach(pid_t tid, pid_t tgid, bool sendInterrupt, std::vector<OwedSignal> & signals);
         // Keeps the thread traced until it reaches a stop it can be detached from.
         void releaseRunningThread(pid_t tid, pid_t tgid, bool sendInterrupt, std::vector<OwedSignal> signals);
@@ -346,6 +345,7 @@ namespace ElfBug
         pid_t mAttachPid = 0;
         ImageId mImageId;
         std::vector<pid_t> mDetachedChildren;
+        // Lock order: mPauseMutex -> mProcessMutex -> mBreakpointMutex, and mPauseMutex -> mCommandMutex.
         std::mutex mPauseMutex;
         std::condition_variable mPauseCv;
         std::mutex mCommandMutex;

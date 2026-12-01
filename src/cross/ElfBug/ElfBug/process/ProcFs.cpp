@@ -134,7 +134,6 @@ namespace ElfBug::procfs
         return {};
     }
 
-    // The kernel appends this to the path of an unlinked file.
     std::string_view StripDeletedSuffix(std::string_view path)
     {
         constexpr std::string_view deleted = " (deleted)";

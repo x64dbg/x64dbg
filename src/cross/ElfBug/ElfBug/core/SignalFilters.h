@@ -26,7 +26,6 @@ namespace ElfBug
         // Any thread, any time. A signal that is not filterable reads as stop, log, pass.
         [[nodiscard]] SignalFilter Get(int signal) const;
         void Set(int signal, SignalFilter filter);
-        // Resets every signal to its default.
         void Reset();
 
     private:

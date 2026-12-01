@@ -149,16 +149,18 @@ ELFBUG_EXPORT uint32_t ElfBugEnumProcesses(ElfBugProcessInfo* list, uint32_t cap
 ELFBUG_EXPORT ElfBugDebugger* ElfBugCreate(const ElfBugCallbacks* callbacks);
 ELFBUG_EXPORT void ElfBugDestroy(ElfBugDebugger* dbg);
 
+// Init/Attach and Start must run on the same thread (ptrace tracer affinity); Start blocks until the session ends.
+// Every other call on a live debugger is thread-safe.
 ELFBUG_EXPORT bool ElfBugInit(ElfBugDebugger* dbg, const char* path);
 ELFBUG_EXPORT bool ElfBugAttach(ElfBugDebugger* dbg, pid_t pid);
-ELFBUG_EXPORT void ElfBugStart(ElfBugDebugger* dbg);       // Blocks - runs debug loop
-ELFBUG_EXPORT void ElfBugContinue(ElfBugDebugger* dbg);    // Thread-safe
-ELFBUG_EXPORT void ElfBugStepInto(ElfBugDebugger* dbg);    // Thread-safe
-ELFBUG_EXPORT void ElfBugStepOver(ElfBugDebugger* dbg);    // Thread-safe
-ELFBUG_EXPORT void ElfBugPause(ElfBugDebugger* dbg);       // Thread-safe
-ELFBUG_EXPORT bool ElfBugStop(ElfBugDebugger* dbg);        // Thread-safe
+ELFBUG_EXPORT void ElfBugStart(ElfBugDebugger* dbg);
+ELFBUG_EXPORT void ElfBugContinue(ElfBugDebugger* dbg);
+ELFBUG_EXPORT void ElfBugStepInto(ElfBugDebugger* dbg);
+ELFBUG_EXPORT void ElfBugStepOver(ElfBugDebugger* dbg);
+ELFBUG_EXPORT void ElfBugPause(ElfBugDebugger* dbg);
+ELFBUG_EXPORT bool ElfBugStop(ElfBugDebugger* dbg);
 
-ELFBUG_EXPORT bool ElfBugDetach(ElfBugDebugger* dbg);      // Thread-safe
+ELFBUG_EXPORT bool ElfBugDetach(ElfBugDebugger* dbg);
 
 ELFBUG_EXPORT bool ElfBugIsPaused(const ElfBugDebugger* dbg);
 
@@ -194,12 +196,10 @@ ELFBUG_EXPORT bool ElfBugSetRegister(ElfBugDebugger* dbg, const char* name, uint
 ELFBUG_EXPORT bool ElfBugSetBreakpoint(ElfBugDebugger* dbg, uint64_t addr);
 ELFBUG_EXPORT bool ElfBugDeleteBreakpoint(ElfBugDebugger* dbg, uint64_t addr);
 
-// True if `addr` has a breakpoint.
 ELFBUG_EXPORT bool ElfBugIsBreakpointEffective(const ElfBugDebugger* dbg, uint64_t addr);
 
-// Resets every signal to its default. Thread-safe.
 ELFBUG_EXPORT void ElfBugResetSignalFilters(ElfBugDebugger* dbg);
-// Sets the filter for one signal. False if dbg or filter is null or the signal is not filterable. Thread-safe.
+// False if dbg or filter is null, or the signal is not filterable.
 ELFBUG_EXPORT bool ElfBugSetSignalFilter(ElfBugDebugger* dbg, int signal, const ElfBugSignalFilter* filter);
 // False for a signal outside 1 to 64, or when dbg or filter is null.
 ELFBUG_EXPORT bool ElfBugGetSignalFilter(const ElfBugDebugger* dbg, int signal, ElfBugSignalFilter* filter);

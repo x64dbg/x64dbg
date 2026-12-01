@@ -455,6 +455,7 @@ namespace ElfBug
                 return false;
             if(!mProcess->SetBreakpoint(address))
                 return false;
+            // Promote any active step-over/step-resume breakpoint at this address to user-owned.
             if(mStepOver.active && mStepOver.planted && mStepOver.target == address)
                 mStepOver.planted = false;
             if(mStepResume.active && mStepResume.planted && mStepResume.address == address)
@@ -469,6 +470,7 @@ namespace ElfBug
         {
             if(!mProcess || !mProcess->HasUserBreakpoint(address))
                 return false;
+            // Keep the trap armed as internal if an active step-over or step-resume still needs it.
             if((mStepOver.active && !mStepOver.planted && mStepOver.target == address) ||
                     (mStepResume.active && !mStepResume.planted && mStepResume.address == address))
             {

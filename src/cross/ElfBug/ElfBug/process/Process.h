@@ -65,7 +65,7 @@ namespace ElfBug
         void ResetMemFd() const;
 
     private:
-        // Guards the breakpoint maps, which any thread touches while the tracee is paused.
+        // Guards mBreakpoints; accessed from both the tracer and caller threads.
         mutable std::shared_mutex mBreakpointMutex;
         SoftwareBreakpointMap mBreakpoints;
         SoftwareBreakpoint* setBreakpointLocked(uint64_t address, bool singleshot, bool internal);

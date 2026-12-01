@@ -18,6 +18,8 @@ namespace ElfBug
 {
     namespace
     {
+        // Each active debug loop claims a fixed slot so the async-signal-safe SIGCHLD handler can wake
+        // poll() via eventfd. Slot fds stay open for the process lifetime so the handler never races close().
         constexpr size_t kMaxSigchldSlots = 32;
 
         struct SigchldSlot
