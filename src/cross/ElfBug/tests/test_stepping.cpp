@@ -46,10 +46,11 @@ TEST_CASE("StepInto lifts an armed breakpoint byte the thread never hit", "[step
 
     std::promise<uint64_t> sitePromise;
     auto siteFuture = sitePromise.get_future();
+    bool armed = false;
     dbg.OnSystemBreakpoint([&]
     {
         const uint64_t site = dbg.currentThread()->registers.Rip();
-        dbg.process()->SetBreakpoint(site, false);
+        armed = dbg.process()->SetBreakpoint(site, false);
         sitePromise.set_value(site);
     });
 
@@ -57,6 +58,8 @@ TEST_CASE("StepInto lifts an armed breakpoint byte the thread never hit", "[step
     dbg.WaitForSystemBreakpoint();
     const auto site = siteFuture.get();
     REQUIRE(site != 0);
+    REQUIRE(armed);
+    REQUIRE(ReadProcessByte(dbg.process(), site) == 0xCC);
 
     dbg.StepInto();
     dbg.WaitForStep();
@@ -66,6 +69,7 @@ TEST_CASE("StepInto lifts an armed breakpoint byte the thread never hit", "[step
     REQUIRE(stepped != site + 1);
     REQUIRE(stepped != site);
     REQUIRE(dbg.count(EventType::Breakpoint) == 0);
+    REQUIRE(ReadProcessByte(dbg.process(), site) == 0xCC);
 
     dbg.Continue();
     const auto exit_ev = dbg.WaitForExit();

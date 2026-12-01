@@ -162,6 +162,7 @@ TEST_CASE("C API sets and deletes breakpoints synchronously while the target run
     REQUIRE(s.Started());
     REQUIRE(s.WaitForSystemBreakpoint());
     const auto site = s.Symbol("ts_worker_tick");
+    const auto idleSite = s.Symbol("ts_fault_site");
 
     ElfBugContinue(s.dbg);
     REQUIRE(s.events.WaitFor([&] { return s.events.createdTids.size() == 4; }, std::chrono::seconds(10)));
@@ -169,6 +170,13 @@ TEST_CASE("C API sets and deletes breakpoints synchronously while the target run
 
     REQUIRE_FALSE(ElfBugSetRegister(s.dbg, "r15", 0x1234));
     REQUIRE_FALSE(ElfBugSetBreakpoint(s.dbg, 0));
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, idleSite));
+    REQUIRE(ElfBugIsBreakpointEffective(s.dbg, idleSite));
+    REQUIRE_FALSE(ElfBugIsPaused(s.dbg));
+    REQUIRE(ElfBugDeleteBreakpoint(s.dbg, idleSite));
+    REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, idleSite));
+    REQUIRE_FALSE(ElfBugIsPaused(s.dbg));
+
     REQUIRE(ElfBugSetBreakpoint(s.dbg, site));
     REQUIRE(ElfBugIsBreakpointEffective(s.dbg, site));
 
@@ -547,6 +555,7 @@ TEST_CASE("C API shows Suspended as the wait reason for a thread suspended while
             if(t.tid == tid)
                 return t.wait_reason;
         }
+        FAIL("tid missing from the thread list");
         return {};
     };
 
@@ -684,27 +693,51 @@ TEST_CASE("ElfBugGetRegisters is safe to poll concurrently while stepping", "[ap
     const auto site = s.Symbol("so_plain_site");
     REQUIRE(ElfBugSetBreakpoint(s.dbg, site));
 
-    std::atomic<bool> stopPolling{false};
-    std::thread reader([&]
+    std::atomic<int> reads{0};
+    std::atomic<int> badReads{0};
+    std::jthread reader([&](std::stop_token stop)
     {
-        while(!stopPolling.load(std::memory_order_relaxed))
+        while(!stop.stop_requested())
         {
             ElfBugRegisters regs{};
-            (void)ElfBugGetRegisters(s.dbg, &regs);
+            if(ElfBugGetRegisters(s.dbg, &regs))
+            {
+                if(regs.rip == 0)
+                    badReads.fetch_add(1, std::memory_order_relaxed);
+                reads.fetch_add(1, std::memory_order_relaxed);
+            }
         }
     });
+
+    REQUIRE(WaitUntil([&] { return reads.load(std::memory_order_relaxed) > 0; }));
 
     ElfBugContinue(s.dbg);
     REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress == site; }));
 
+    ElfBugRegisters before{};
+    REQUIRE(ElfBugGetRegisters(s.dbg, &before));
+    uint64_t previousRip = before.rip;
     for(int i = 0; i < 8; ++i)
     {
+        std::size_t beforeSteps = 0;
+        {
+            std::lock_guard lock(s.events.mutex);
+            beforeSteps = s.events.stepCount;
+        }
         ElfBugStepInto(s.dbg);
-        REQUIRE(WaitUntil([&] { return ElfBugIsPaused(s.dbg); }));
+        REQUIRE(s.WaitForStep(beforeSteps));
+        REQUIRE(ElfBugIsPaused(s.dbg));
+
+        ElfBugRegisters after{};
+        REQUIRE(ElfBugGetRegisters(s.dbg, &after));
+        REQUIRE(after.rip != previousRip);
+        previousRip = after.rip;
     }
 
-    stopPolling.store(true, std::memory_order_relaxed);
+    reader.request_stop();
     reader.join();
+    REQUIRE(reads.load(std::memory_order_relaxed) > 0);
+    REQUIRE(badReads.load(std::memory_order_relaxed) == 0);
 
     ElfBugContinue(s.dbg);
     REQUIRE(s.WaitForExit());

@@ -373,6 +373,7 @@ TEST_CASE("A signal parked on a thread suspended at resume is delivered when it 
     dbg.Continue();
     REQUIRE(WaitForEverySlotPast(dbg.process(), *s.counters, since));
     REQUIRE_FALSE(dbg.IsPaused());
+    REQUIRE(ReadTraceeValue<int>(mainTid, *s.handlerTid) == 0);
 
     REQUIRE(dbg.SetThreadSuspended(mainTid, false));
     REQUIRE(WaitForTraceeValue(dbg.process()->pid, *s.handlerTid, mainTid));
@@ -418,15 +419,23 @@ TEST_CASE("A resume issued right before a running suspend lands is not lost", "[
     s.dbg.Continue();
     REQUIRE(s.dbg.WaitForRunning());
 
-    for(const pid_t tid : s.workers)
+    for(int round = 0; round < 16; ++round)
     {
-        REQUIRE(s.dbg.SetThreadSuspended(tid, true));
-        REQUIRE(s.dbg.SetThreadSuspended(tid, false));
+        for(const pid_t tid : s.workers)
+        {
+            REQUIRE(s.dbg.SetThreadSuspended(tid, true));
+            if(round > 0)
+                std::this_thread::sleep_for(std::chrono::microseconds(round * 2));
+            REQUIRE(s.dbg.SetThreadSuspended(tid, false));
+        }
     }
 
+    // Let any in-flight PTRACE_INTERRUPT land before sampling counters.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const auto settled = s.Read();
     for(const pid_t tid : s.workers)
         REQUIRE(WaitForTaskRunning(s.mainTid, tid));
-    REQUIRE(WaitForEverySlotPast(s.dbg.process(), s.counters, s.Read()));
+    REQUIRE(WaitForEverySlotPast(s.dbg.process(), s.counters, settled));
     REQUIRE_FALSE(s.dbg.IsPaused());
 }
 

@@ -270,7 +270,10 @@ TEST_CASE("MemoryMap keeps data files and anonymous memory out of modules", "[me
     REQUIRE(file.type == RegionType::Mapped);
     REQUIRE_FALSE(file.module);
 
-    REQUIRE(map.FindModule(target.Published<uintptr_t>("mm_heap")) == nullptr);
+    const MemoryRegion & heap = RequireRegion(map, target.Published<uintptr_t>("mm_heap"));
+    REQUIRE(heap.type == RegionType::Private);
+    REQUIRE_FALSE(heap.module);
+    REQUIRE(map.FindModule(heap.start) == nullptr);
 }
 
 TEST_CASE("MemoryMap loads section names only through AttachImages", "[memorymap]")
@@ -741,6 +744,8 @@ TEST_CASE("Section view lists every byte of region view exactly once", "[memorym
     target.Build(map);
     const auto regions = map.Pages(false);
     const auto pieces = map.Pages(true);
+    REQUIRE_FALSE(regions.empty());
+    REQUIRE(pieces.size() > regions.size());
 
     size_t next = 0;
     for(const auto & region : regions)
@@ -769,12 +774,26 @@ TEST_CASE("Section view names every module row", "[memorymap][pages]")
     MemoryMap map;
     target.Build(map);
 
+    const auto gapMappings = MappingsOf(target.Pid(), "/libmm_gap.so");
+    REQUIRE_FALSE(gapMappings.empty());
+    const auto* gapBase = map.FindModule(gapMappings.front().start);
+    REQUIRE(gapBase != nullptr);
+
+    size_t moduleRows = 0;
+    size_t gapRows = 0;
     for(const auto & piece : map.Pages(true))
     {
         CAPTURE(piece.base, piece.perms);
         if(piece.moduleBase != 0)
+        {
+            ++moduleRows;
+            if(piece.moduleBase == gapBase->base)
+                ++gapRows;
             REQUIRE_FALSE((piece.info.empty() && piece.sections.empty()));
+        }
     }
+    REQUIRE(moduleRows > 0);
+    REQUIRE(gapRows > 0);
 }
 
 TEST_CASE("Section view attributes every byte of every section to it", "[memorymap][pages]")
@@ -828,6 +847,8 @@ TEST_CASE("Pages name every section however long the info gets", "[memorymap][pa
 
     const auto regions = map.Pages(false);
     const auto pieces = map.Pages(true);
+    REQUIRE_FALSE(regions.empty());
+    REQUIRE(pieces.size() > regions.size());
     for(const auto & section : longSections)
     {
         CAPTURE(section.name);

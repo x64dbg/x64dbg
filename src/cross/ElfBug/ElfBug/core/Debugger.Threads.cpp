@@ -1,10 +1,13 @@
 #include <ElfBug/core/Debugger.h>
 #include <ElfBug/process/ProcFs.h>
+#include <ElfBug/process/ProcessList.h>
 #include <sys/ptrace.h>
 #include <sys/wait.h>
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -88,6 +91,9 @@ namespace ElfBug
                 return true;
             }
 
+            // Interrupt every running thread up front and reap with waitpid(-1) so dying
+            // non-leader threads are reaped before the group leader (delay_group_leader).
+            std::unordered_set<pid_t> waiting;
             for(const pid_t tid : running)
             {
                 Thread* thread = nullptr;
@@ -98,13 +104,6 @@ namespace ElfBug
                 if(!thread)
                     continue;
 
-                const auto markStopped = [&]
-                {
-                    std::unique_lock lock(mProcessMutex);
-                    if(Thread* stopped = mProcess->FindThread(tid))
-                        stopped->SetRunning(false);
-                };
-
                 {
                     const std::string reason = procfs::ReadWaitReason(tgid, tid);
                     std::unique_lock lock(mProcessMutex);
@@ -114,24 +113,61 @@ namespace ElfBug
                 if(ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == -1)
                 {
                     reportPtraceError("PTRACE_INTERRUPT", errno);
-                    markStopped();
+                    std::unique_lock lock(mProcessMutex);
+                    if(Thread* stopped = mProcess->FindThread(tid))
+                        stopped->SetRunning(false);
+                    continue;
+                }
+                waiting.insert(tid);
+            }
+
+            auto deadline = std::chrono::steady_clock::now() + kStopWaitTimeout;
+            std::chrono::microseconds backoff = kStopPollMin;
+            int idlePolls = 0;
+
+            while(!waiting.empty())
+            {
+                int status = 0;
+                const pid_t tid = waitpid(-1, &status, __WALL | WNOHANG);
+                if(tid == -1 && errno == EINTR)
+                    continue;
+                if(tid == -1 && errno == ECHILD)
+                {
+                    std::unique_lock lock(mProcessMutex);
+                    for(const pid_t gone : waiting)
+                    {
+                        if(Thread* stopped = mProcess->FindThread(gone))
+                            stopped->SetRunning(false);
+                    }
+                    waiting.clear();
+                    break;
+                }
+                if(tid == 0)
+                {
+                    if(std::chrono::steady_clock::now() >= deadline)
+                    {
+                        for(const pid_t stuck : waiting)
+                        {
+                            timedOut.insert(stuck);
+                            cbInternalError("thread " + std::to_string(stuck) +
+                                            " did not stop; it may be stuck in uninterruptible I/O");
+                        }
+                        break;
+                    }
+                    if(idlePolls++ < kStopPollYields)
+                    {
+                        std::this_thread::yield();
+                        continue;
+                    }
+                    std::this_thread::sleep_for(backoff);
+                    backoff = std::min<std::chrono::microseconds>(backoff * 2, kPollInterval);
                     continue;
                 }
 
-                int status = 0;
-                const WaitResult waited = WaitForStop(tid, status);
-                if(waited == WaitResult::TimedOut)
-                {
-                    timedOut.insert(tid);
-                    cbInternalError("thread " + std::to_string(tid) +
-                                    " did not stop; it may be stuck in uninterruptible I/O");
-                    continue;
-                }
-                if(waited == WaitResult::Gone)
-                {
-                    markStopped();
-                    continue;
-                }
+                deadline = std::chrono::steady_clock::now() + kStopWaitTimeout;
+                backoff = kStopPollMin;
+                idlePolls = 0;
+                waiting.erase(tid);
 
                 if(WIFEXITED(status) || WIFSIGNALED(status))
                 {
@@ -141,9 +177,44 @@ namespace ElfBug
                         reportLeaderExit(code);
                         return false;
                     }
-                    exitThreadEvent(tid);
+                    bool ours = false;
+                    {
+                        std::shared_lock lock(mProcessMutex);
+                        ours = mProcess && mProcess->FindThread(tid) != nullptr;
+                    }
+                    if(ours)
+                        exitThreadEvent(tid);
                     continue;
                 }
+
+                Thread* thread = nullptr;
+                {
+                    std::shared_lock lock(mProcessMutex);
+                    thread = mProcess ? mProcess->FindThread(tid) : nullptr;
+                }
+                if(!thread)
+                {
+                    if(ThreadGroupId(tid) == tgid)
+                    {
+                        createThreadEvent(tid, tgid, false);
+                        std::shared_lock lock(mProcessMutex);
+                        thread = mProcess ? mProcess->FindThread(tid) : nullptr;
+                    }
+                    else
+                    {
+                        mPendingStops.push_back({tid, status});
+                        continue;
+                    }
+                }
+                if(!thread)
+                    continue;
+
+                const auto markStopped = [&]
+                {
+                    std::unique_lock lock(mProcessMutex);
+                    if(Thread* stopped = mProcess->FindThread(tid))
+                        stopped->SetRunning(false);
+                };
 
                 const StopInfo stop = InspectStop(tid, status);
                 if(stop.kind == StopKind::PtraceEvent)
@@ -163,7 +234,13 @@ namespace ElfBug
                     if(!ptraceCont(tid))
                         markStopped();
                     else if(stop.ptraceEvent == PTRACE_EVENT_EXIT)
-                        markStopped();
+                        waiting.insert(tid);
+                    continue;
+                }
+
+                if(tid == except)
+                {
+                    mPendingStops.push_back({tid, status});
                     continue;
                 }
 

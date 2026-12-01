@@ -151,16 +151,20 @@ namespace ElfBug::test
         }
     }
 
-    // Only meaningful from OnDetach.
-    inline std::vector<pid_t> TracedTasks(const pid_t pid)
+    // Only meaningful from OnDetach. Empty optional means /proc couldn't be read.
+    inline std::optional<std::vector<pid_t>> TracedTasks(const pid_t pid)
     {
         std::vector<pid_t> tids;
+        if(!ElfBug::ReadTaskList(pid, tids) || tids.empty())
+            return std::nullopt;
         std::vector<pid_t> traced;
-        ElfBug::ReadTaskList(pid, tids);
         for(const pid_t tid : tids)
         {
             const std::string status = procfs::ReadFile(procfs::TaskPath(pid, tid, "status"));
-            if(procfs::ParseNumber<pid_t>(procfs::FindValue(status, "TracerPid:")).value_or(0) != 0)
+            const auto tracer = procfs::ParseNumber<pid_t>(procfs::FindValue(status, "TracerPid:"));
+            if(!tracer)
+                return std::nullopt;
+            if(*tracer != 0)
                 traced.push_back(tid);
         }
         return traced;

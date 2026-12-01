@@ -182,6 +182,11 @@ TEST_CASE("C API rows carry section names, parties and module bases", "[memoryma
     REQUIRE(codeRow.party == ElfBugParty_User);
     REQUIRE(codeRow.module_base == exeBase);
 
+    const ElfBugMemoryPage* libcRow = HeaderRow(regions, "libc.so.6");
+    REQUIRE(libcRow != nullptr);
+    REQUIRE(libcRow->type == ElfBugRegionType_Image);
+    REQUIRE(libcRow->party == ElfBugParty_System);
+
     const ElfBugMemoryPage & tail = RequirePage(regions, bssEnd);
     REQUIRE(tail.type == ElfBugRegionType_Image);
     REQUIRE(tail.module_base == exeBase);

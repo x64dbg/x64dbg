@@ -42,7 +42,8 @@ TEST_CASE("Breakpoint on a hot path does not lose thread-creation events", "[mul
 TEST_CASE("Killing the group leader during a pause always reports the process exit", "[multithread][exit]")
 {
     using namespace ElfBug::test;
-    for(int attempt = 0; attempt < 8; ++attempt)
+    bool beatPause = false;
+    for(int attempt = 0; attempt < 16; ++attempt)
     {
         RecordingDebugger dbg;
         REQUIRE(dbg.Init(FIXTURE("clone_relay").c_str()));
@@ -54,16 +55,17 @@ TEST_CASE("Killing the group leader during a pause always reports the process ex
         const pid_t leader = dbg.process()->pid;
 
         std::vector<pid_t> tids;
-        for(int i = 0; i < 200 && tids.size() < 24; ++i)
+        REQUIRE(WaitUntil([&]
         {
             ElfBug::ReadTaskList(leader, tids);
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
+            return tids.size() >= 24;
+        }, std::chrono::seconds(5)));
         CAPTURE(tids.size());
 
         std::thread killer([leader, attempt]
         {
-            std::this_thread::sleep_for(std::chrono::microseconds(100 + 150 * attempt));
+            if(attempt > 0)
+                std::this_thread::sleep_for(std::chrono::microseconds(50 * attempt));
             kill(leader, SIGKILL);
         });
         dbg.Pause();
@@ -72,7 +74,9 @@ TEST_CASE("Killing the group leader during a pause always reports the process ex
         CAPTURE(attempt);
         const auto first = dbg.WaitForAny({EventType::ExitProcess, EventType::Paused},
                                           std::chrono::seconds(10));
-        if(first.type == EventType::Paused)
+        if(first.type == EventType::ExitProcess)
+            beatPause = true;
+        else
             dbg.Continue();
 
         const auto exit_ev = first.type == EventType::ExitProcess
@@ -80,7 +84,10 @@ TEST_CASE("Killing the group leader during a pause always reports the process ex
                              : dbg.WaitFor(EventType::ExitProcess, std::chrono::seconds(10));
         dbg.JoinThread();
         REQUIRE(exit_ev.exitCode == -SIGKILL);
+        if(beatPause && attempt >= 7)
+            break;
     }
+    REQUIRE(beatPause);
 }
 
 TEST_CASE("Pause freezes every thread and Continue resumes them all", "[multithread]")

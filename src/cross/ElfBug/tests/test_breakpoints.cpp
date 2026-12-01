@@ -514,29 +514,37 @@ TEST_CASE("MemRead never returns a breakpoint byte while breakpoints change", "[
     REQUIRE(site.has_value());
 
     auto* process = dbg.process();
-    std::atomic<bool> stop{false};
-    std::atomic<int> leaked{0};
+    std::uint8_t original = 0;
+    REQUIRE(process->MemRead(*site, &original, 1));
+    REQUIRE(original != 0xCC);
 
-    std::thread reader([&]
+    std::atomic<int> reads{0};
+    std::atomic<int> wrong{0};
+
+    std::jthread reader([&](std::stop_token stop)
     {
-        while(!stop.load(std::memory_order_relaxed))
+        while(!stop.stop_requested())
         {
             std::uint8_t byte = 0;
-            if(process->MemRead(*site, &byte, 1) && byte == 0xCC)
-                leaked.fetch_add(1, std::memory_order_relaxed);
+            if(!process->MemRead(*site, &byte, 1) || byte != original)
+                wrong.fetch_add(1, std::memory_order_relaxed);
+            reads.fetch_add(1, std::memory_order_relaxed);
         }
     });
 
+    REQUIRE(WaitUntil([&] { return reads.load(std::memory_order_relaxed) > 0; }));
+
     for(int i = 0; i < 3000; ++i)
     {
-        process->SetBreakpoint(*site, false);
-        process->DeleteBreakpoint(*site);
+        REQUIRE(process->SetBreakpoint(*site, false));
+        REQUIRE(process->DeleteBreakpoint(*site));
     }
 
-    stop.store(true, std::memory_order_relaxed);
+    reader.request_stop();
     reader.join();
 
-    REQUIRE(leaked.load() == 0);
+    REQUIRE(reads.load(std::memory_order_relaxed) > 0);
+    REQUIRE(wrong.load(std::memory_order_relaxed) == 0);
 
     dbg.Continue();
     dbg.WaitForExit();

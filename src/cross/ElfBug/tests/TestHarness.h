@@ -123,6 +123,9 @@ namespace ElfBug::test
             mLoopThread.join();
             if(!stuck.empty())
                 throw std::runtime_error("debug loop did not exit on its own: " + stuck);
+            if(mLoopDone.valid())
+                mLoopDone.get();
+            throwIfUnconsumedInternalError();
         }
 
         ~RecordingDebugger() override
@@ -159,7 +162,6 @@ namespace ElfBug::test
 
         Process* process() const { return mProcess; }
         Thread* currentThread() const { return mThread; }
-        bool DeleteBreakpoint(const uint64_t address) { return deleteBreakpoint(address); }
 
         // Runs on the tracer thread.
         void OnSystemBreakpoint(std::function<void()> fn)
@@ -193,7 +195,11 @@ namespace ElfBug::test
 
         bool WaitForRunning(const std::chrono::milliseconds timeout = std::chrono::seconds(5)) const
         {
-            const pid_t pid = mProcess ? mProcess->pid : 0;
+            pid_t pid = 0;
+            {
+                std::shared_lock lock(mProcessMutex);
+                pid = mProcess ? mProcess->pid : 0;
+            }
             if(pid <= 0) return false;
             return WaitUntil([&]
             {
@@ -366,6 +372,14 @@ namespace ElfBug::test
             for(const auto & e : mEvents)
                 if(e.type == EventType::InternalError)
                     throwInternalError(e);
+        }
+
+        void throwIfUnconsumedInternalError() const
+        {
+            std::lock_guard lock(mMutex);
+            for(std::size_t i = mConsumedUpto; i < mEvents.size(); ++i)
+                if(mEvents[i].type == EventType::InternalError)
+                    throwInternalError(mEvents[i]);
         }
 
         template<typename Pred>

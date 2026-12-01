@@ -8,7 +8,7 @@ TEST_CASE("Detach leaves an attached process running", "[detach]")
     REQUIRE(target.WaitForThreads(5));
 
     ElfBug::test::RecordingDebugger dbg;
-    std::vector<pid_t> stillTraced;
+    std::optional<std::vector<pid_t>> stillTraced;
     dbg.OnDetach([&] { stillTraced = ElfBug::test::TracedTasks(target.pid); });
     REQUIRE(dbg.Attach(target.pid));
     dbg.StartOnThread();
@@ -18,7 +18,8 @@ TEST_CASE("Detach leaves an attached process running", "[detach]")
     dbg.WaitForDetach();
     dbg.JoinThread();
 
-    REQUIRE(stillTraced.empty());
+    REQUIRE(stillTraced.has_value());
+    REQUIRE(stillTraced->empty());
     REQUIRE(ElfBug::test::StaysRunning(target.pid));
 }
 
@@ -98,7 +99,7 @@ TEST_CASE("Detach requested while running arrives as a pause and then detaches",
     REQUIRE(target.WaitForThreads(5));
 
     ElfBug::test::RecordingDebugger dbg;
-    std::vector<pid_t> stillTraced;
+    std::optional<std::vector<pid_t>> stillTraced;
     dbg.OnDetach([&] { stillTraced = ElfBug::test::TracedTasks(target.pid); });
     REQUIRE(dbg.Attach(target.pid));
     dbg.StartOnThread();
@@ -120,7 +121,8 @@ TEST_CASE("Detach requested while running arrives as a pause and then detaches",
     REQUIRE(detached != log.end());
     REQUIRE(paused < detached);
 
-    REQUIRE(stillTraced.empty());
+    REQUIRE(stillTraced.has_value());
+    REQUIRE(stillTraced->empty());
     REQUIRE(ElfBug::test::StaysRunning(target.pid));
 }
 
@@ -130,23 +132,47 @@ TEST_CASE("Detach during a signal storm leaves the target running and untraced",
     REQUIRE(target.pid > 0);
     REQUIRE(ElfBug::test::WaitForExeced(target.pid, FIXTURE("signal_storm")));
     REQUIRE(target.WaitForThreads(9));
+    const auto handled = ElfBug::test::ResolveRuntimeAddress(FIXTURE("signal_storm"), target.pid, "ss_handled");
+    REQUIRE(handled.has_value());
 
     for(int attempt = 0; attempt < 20; ++attempt)
     {
         ElfBug::test::RecordingDebugger dbg;
-        std::vector<pid_t> stillTraced;
+        std::optional<std::vector<pid_t>> stillTraced;
         dbg.OnDetach([&] { stillTraced = ElfBug::test::TracedTasks(target.pid); });
 
         REQUIRE(dbg.Attach(target.pid));
         dbg.StartOnThread();
         dbg.WaitForAttachBreakpoint();
 
+        if(attempt % 2 == 1)
+        {
+            dbg.Signals().Set(SIGUSR1, {false, false, true});
+            const int beforeRun = ElfBug::test::ReadTraceeValue<int>(target.pid, *handled).value_or(-1);
+            REQUIRE(beforeRun >= 0);
+            dbg.Continue();
+            REQUIRE(ElfBug::test::WaitUntil([&]
+            {
+                const auto now = ElfBug::test::ReadTraceeValue<int>(target.pid, *handled);
+                return now.has_value() && *now > beforeRun;
+            }));
+        }
+
+        const int beforeDetach = ElfBug::test::ReadTraceeValue<int>(target.pid, *handled).value_or(-1);
+        REQUIRE(beforeDetach >= 0);
+
         dbg.Detach();
         dbg.WaitForDetach();
         dbg.JoinThread();
 
-        REQUIRE(stillTraced.empty());
+        REQUIRE(stillTraced.has_value());
+        REQUIRE(stillTraced->empty());
         REQUIRE(ElfBug::test::StaysRunning(target.pid));
+        REQUIRE(ElfBug::test::WaitUntil([&]
+        {
+            const auto now = ElfBug::test::ReadTraceeValue<int>(target.pid, *handled);
+            return now.has_value() && *now > beforeDetach;
+        }));
     }
 }
 
@@ -168,7 +194,7 @@ TEST_CASE("Detach releases a thread the user suspended", "[detach]")
                 worker = tid;
         }
     });
-    std::vector<pid_t> stillTraced;
+    std::optional<std::vector<pid_t>> stillTraced;
     dbg.OnDetach([&] { stillTraced = ElfBug::test::TracedTasks(target.pid); });
 
     REQUIRE(dbg.Attach(target.pid));
@@ -182,7 +208,8 @@ TEST_CASE("Detach releases a thread the user suspended", "[detach]")
     dbg.WaitForDetach();
     dbg.JoinThread();
 
-    REQUIRE(stillTraced.empty());
+    REQUIRE(stillTraced.has_value());
+    REQUIRE(stillTraced->empty());
     REQUIRE(ElfBug::test::StaysRunning(target.pid));
     REQUIRE(ElfBug::test::WaitForTaskRunning(target.pid, worker));
 }
@@ -205,7 +232,7 @@ TEST_CASE("Detach releases a thread suspended while the process runs", "[detach]
                 worker = tid;
         }
     });
-    std::vector<pid_t> stillTraced;
+    std::optional<std::vector<pid_t>> stillTraced;
     dbg.OnDetach([&] { stillTraced = ElfBug::test::TracedTasks(target.pid); });
 
     REQUIRE(dbg.Attach(target.pid));
@@ -217,12 +244,14 @@ TEST_CASE("Detach releases a thread suspended while the process runs", "[detach]
     dbg.Continue();
     REQUIRE(dbg.WaitForRunning());
     REQUIRE(dbg.SetThreadSuspended(worker, true));
+    REQUIRE(ElfBug::test::WaitForTaskStopped(target.pid, worker));
 
     dbg.Detach();
     dbg.WaitForDetach();
     dbg.JoinThread();
 
-    REQUIRE(stillTraced.empty());
+    REQUIRE(stillTraced.has_value());
+    REQUIRE(stillTraced->empty());
     REQUIRE(ElfBug::test::StaysRunning(target.pid));
     REQUIRE(ElfBug::test::WaitForTaskRunning(target.pid, worker));
 }

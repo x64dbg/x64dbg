@@ -191,6 +191,7 @@ TEST_CASE("ElfImage parses only the headers when asked to", "[elf]")
     const auto headers = ParseBytes(bytes, ElfImage::Parts::Headers);
     REQUIRE(full.has_value());
     REQUIRE(headers.has_value());
+    REQUIRE_FALSE(full->Sections().empty());
     REQUIRE(headers->Sections().empty());
     REQUIRE(headers->Segments().size() == full->Segments().size());
     REQUIRE(headers->SameHeaders(*full));
@@ -350,7 +351,9 @@ TEST_CASE("ElfImage ends a segment past its file part even when memsz is smaller
 TEST_CASE("ElfImage leaves out empty sections and lld's .relro_padding", "[elf]")
 {
     auto bytes = ReadFileBytes(FIXTURE("hello_elfbug"));
-    REQUIRE(ParseBytes(bytes).has_value());
+    const auto before = ParseBytes(bytes);
+    REQUIRE(before.has_value());
+    REQUIRE(HasSection(*before, ".bss"));
 
     SECTION("lld's .relro_padding is left out, so the padding folds into the section before it")
     {
@@ -384,7 +387,10 @@ TEST_CASE("ElfImageCache parses a mapped file once and shares it", "[elf]")
     REQUIRE(first[0].exact == MapFilesOpenable());
     REQUIRE(cache.Load(getpid(), cache.Generation(), {request})[0].image == first[0].image);
     cache.Clear();
-    REQUIRE(cache.Load(getpid(), cache.Generation(), {request})[0].image != first[0].image);
+    const auto reloaded = cache.Load(getpid(), cache.Generation(), {request});
+    REQUIRE(reloaded.size() == 1);
+    REQUIRE(reloaded[0].image);
+    REQUIRE(reloaded[0].image != first[0].image);
 }
 
 TEST_CASE("ElfImageCache opens a file again when its device and inode come back with other headers", "[elf]")
