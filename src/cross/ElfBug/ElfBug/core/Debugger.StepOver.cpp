@@ -80,7 +80,7 @@ namespace ElfBug
         bool planted = false;
         if(!mProcess->HasBreakpoint(target))
         {
-            if(!mProcess->SetBreakpoint(target, false, SoftwareType::ShortInt3))
+            if(!mProcess->SetInternalBreakpoint(target))
             {
                 char message[64];
                 snprintf(message, sizeof(message), "step-over: failed to set breakpoint at 0x%" PRIx64, target);
@@ -150,7 +150,7 @@ namespace ElfBug
 
         const ptr rip = mThread->registers.Gip();
         const bool planted = !mProcess->HasBreakpoint(rip);
-        if(planted && !mProcess->SetBreakpoint(rip, false, SoftwareType::ShortInt3))
+        if(planted && !mProcess->SetInternalBreakpoint(rip))
         {
             char message[64];
             snprintf(message, sizeof(message), "step: failed to set breakpoint at 0x%" PRIx64, rip);

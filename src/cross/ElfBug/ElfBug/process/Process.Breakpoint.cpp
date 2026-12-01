@@ -17,13 +17,39 @@ namespace ElfBug
     {
         (void)type;
         std::unique_lock lock(mBreakpointMutex);
-        return setBreakpointLocked(address, singleshot) != nullptr;
+        return setBreakpointLocked(address, singleshot, false) != nullptr;
     }
 
-    SoftwareBreakpoint* Process::setBreakpointLocked(const ptr address, const bool singleshot)
+    bool Process::SetInternalBreakpoint(const ptr address)
     {
-        if(mBreakpoints.count(address))
+        std::unique_lock lock(mBreakpointMutex);
+        return setBreakpointLocked(address, false, true) != nullptr;
+    }
+
+    bool Process::MarkBreakpointInternal(const ptr address)
+    {
+        std::unique_lock lock(mBreakpointMutex);
+        const auto it = mBreakpoints.find(address);
+        if(it == mBreakpoints.end())
+            return false;
+        it->second.internal = true;
+        it->second.info.singleshot = false;
+        it->second.callback = {};
+        return true;
+    }
+
+    SoftwareBreakpoint* Process::setBreakpointLocked(const ptr address, const bool singleshot, const bool internal)
+    {
+        if(const auto it = mBreakpoints.find(address); it != mBreakpoints.end())
+        {
+            if(!internal && it->second.internal)
+            {
+                it->second.internal = false;
+                it->second.info.singleshot = singleshot;
+                return &it->second;
+            }
             return nullptr;
+        }
 
         uint8 savedByte = 0;
         if(!MemReadRaw(address, &savedByte, 1))
@@ -38,6 +64,7 @@ namespace ElfBug
         bp.info.armed = true;
         bp.info.type = BreakpointType::Software;
         bp.info.savedByte = savedByte;
+        bp.internal = internal;
         return &bp;
     }
 
@@ -45,7 +72,7 @@ namespace ElfBug
     {
         (void)type;
         std::unique_lock lock(mBreakpointMutex);
-        SoftwareBreakpoint* bp = setBreakpointLocked(address, singleshot);
+        SoftwareBreakpoint* bp = setBreakpointLocked(address, singleshot, false);
         if(!bp)
             return false;
 
@@ -160,6 +187,13 @@ namespace ElfBug
     {
         std::shared_lock lock(mBreakpointMutex);
         return mBreakpoints.count(address) != 0;
+    }
+
+    bool Process::HasUserBreakpoint(const ptr address) const
+    {
+        std::shared_lock lock(mBreakpointMutex);
+        const auto it = mBreakpoints.find(address);
+        return it != mBreakpoints.end() && !it->second.internal;
     }
 
     bool Process::HasBreakpointCallback(const ptr address) const

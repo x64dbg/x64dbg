@@ -40,6 +40,8 @@ namespace ElfBug
         // Only ShortInt3 is implemented so far (eventually will be parity with Windows)
         bool SetBreakpoint(ptr address, bool singleshot = false, SoftwareType type = SoftwareType::ShortInt3);
         bool SetBreakpoint(ptr address, const BreakpointCallback & cbBreakpoint, bool singleshot = false, SoftwareType type = SoftwareType::ShortInt3);
+        bool SetInternalBreakpoint(ptr address);
+        bool MarkBreakpointInternal(ptr address);
         bool DeleteBreakpoint(ptr address);
 
         bool DisarmBreakpointByte(ptr address);
@@ -58,6 +60,7 @@ namespace ElfBug
         bool DeleteMemoryBreakpoint(ptr address);
 
         [[nodiscard]] bool HasBreakpoint(ptr address) const;
+        [[nodiscard]] bool HasUserBreakpoint(ptr address) const;
         [[nodiscard]] bool HasBreakpointCallback(ptr address) const;
         // Copies out what a hit needs so the callback runs without holding the lock.
         [[nodiscard]] bool TakeBreakpointDispatch(ptr address, BreakpointInfo & info, BreakpointCallback & callback) const;
@@ -70,7 +73,7 @@ namespace ElfBug
         // Guards the breakpoint maps, which any thread touches while the tracee is paused.
         mutable std::shared_mutex mBreakpointMutex;
         SoftwareBreakpointMap mBreakpoints;
-        SoftwareBreakpoint* setBreakpointLocked(ptr address, bool singleshot);
+        SoftwareBreakpoint* setBreakpointLocked(ptr address, bool singleshot, bool internal);
         bool pokeByte(ptr address, uint8 byte);
         BreakpointInfo* findSoftwareBreakpoint(ptr address);
         void unpatchBreakpointBytesLocked(ptr address, void* buffer, ptr size) const;

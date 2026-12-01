@@ -136,6 +136,80 @@ TEST_CASE("C API arms a breakpoint queued right before Continue", "[api][breakpo
     REQUIRE(s.WaitForExit());
 }
 
+TEST_CASE("C API breakpoint operations return real errors synchronously", "[api][breakpoint]")
+{
+    ApiSession s(FIXTURE("segfault"));
+    REQUIRE(s.Started());
+    REQUIRE(s.WaitForSystemBreakpoint());
+    const auto site = s.Symbol("sf_fault_site");
+
+    REQUIRE_FALSE(ElfBugSetBreakpoint(s.dbg, 0));
+    REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, 0));
+    REQUIRE_FALSE(ElfBugDeleteBreakpoint(s.dbg, site));
+
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, site));
+    REQUIRE(ElfBugIsBreakpointEffective(s.dbg, site));
+    REQUIRE_FALSE(ElfBugSetBreakpoint(s.dbg, site));
+
+    REQUIRE(ElfBugDeleteBreakpoint(s.dbg, site));
+    REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, site));
+    REQUIRE_FALSE(ElfBugDeleteBreakpoint(s.dbg, site));
+}
+
+TEST_CASE("C API sets and deletes breakpoints synchronously while the target runs", "[api][breakpoint]")
+{
+    ApiSession s(FIXTURE("threads_spin"));
+    REQUIRE(s.Started());
+    REQUIRE(s.WaitForSystemBreakpoint());
+    const auto site = s.Symbol("ts_worker_tick");
+
+    ElfBugContinue(s.dbg);
+    REQUIRE(s.events.WaitFor([&] { return s.events.createdTids.size() == 4; }, std::chrono::seconds(10)));
+    REQUIRE_FALSE(ElfBugIsPaused(s.dbg));
+
+    REQUIRE_FALSE(ElfBugSetRegister(s.dbg, "r15", 0x1234));
+    REQUIRE_FALSE(ElfBugSetBreakpoint(s.dbg, 0));
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, site));
+    REQUIRE(ElfBugIsBreakpointEffective(s.dbg, site));
+
+    REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress == site; }, std::chrono::seconds(10)));
+    REQUIRE(ElfBugDeleteBreakpoint(s.dbg, site));
+    REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, site));
+
+    REQUIRE(ElfBugStop(s.dbg));
+    REQUIRE(s.WaitForExit(std::chrono::seconds(10)));
+
+    REQUIRE_FALSE(ElfBugSetBreakpoint(s.dbg, site));
+    REQUIRE_FALSE(ElfBugDeleteBreakpoint(s.dbg, site));
+    REQUIRE_FALSE(ElfBugSetRegister(s.dbg, "r15", 0x5678));
+}
+
+TEST_CASE("C API breakpoint set works from inside a stop callback", "[api][breakpoint]")
+{
+    bool setOk = false;
+    bool effective = false;
+    uint64_t site = 0;
+
+    ApiSession s(FIXTURE("segfault"), [&](ElfBugDebugger* dbg)
+    {
+        const auto resolved = ResolveRuntimeAddress(FIXTURE("segfault"), ElfBugGetPid(dbg), "sf_fault_site");
+        if(resolved)
+        {
+            site = *resolved;
+            setOk = ElfBugSetBreakpoint(dbg, site);
+            effective = ElfBugIsBreakpointEffective(dbg, site);
+        }
+    });
+    REQUIRE(s.Started());
+    REQUIRE(s.WaitForSystemBreakpoint());
+
+    REQUIRE(setOk);
+    REQUIRE(effective);
+
+    ElfBugContinue(s.dbg);
+    REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress == site; }));
+}
+
 TEST_CASE("C API reports no current thread while the debuggee runs", "[api][thread]")
 {
     ApiSession s(FIXTURE("run_endlessly"));
@@ -529,6 +603,16 @@ TEST_CASE("ElfBugSetRegister reaches the tracee", "[api][registers]")
     CHECK(after.r15 == kValue);
 
     CHECK_FALSE(ElfBugSetRegister(s.dbg, "nonesuch", 1));
+
+    // Sequential writes should wake the tracer immediately instead of waiting on a pause tick.
+    const auto start = std::chrono::steady_clock::now();
+    for(uint64_t i = 0; i < 20; ++i)
+        REQUIRE(ElfBugSetRegister(s.dbg, "r15", kValue + i));
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    CHECK(elapsed < std::chrono::milliseconds(100));
+
+    REQUIRE(ElfBugGetRegisters(s.dbg, &after));
+    CHECK(after.r15 == kValue + 19);
 }
 
 TEST_CASE("ElfBugSetRegister works from inside a stop callback", "[api][registers]")

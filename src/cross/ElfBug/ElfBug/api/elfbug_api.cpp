@@ -10,16 +10,12 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
-#include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstring>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <shared_mutex>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -28,7 +24,6 @@ namespace
     namespace procfs = ElfBug::procfs;
 
     constexpr std::size_t kNoRegister = static_cast<std::size_t>(-1);
-    constexpr auto kRegisterWriteTimeout = std::chrono::seconds(1);
 
     std::size_t registerOffset(const char* name)
     {
@@ -158,37 +153,9 @@ namespace
 
 struct ElfBugDebugger : ElfBug::Debugger
 {
-    enum class BreakpointAction
-    {
-        Set,
-        Delete
-    };
-
-    struct BreakpointRequest
-    {
-        uint64_t addr = 0;
-        BreakpointAction action = BreakpointAction::Set;
-    };
-
-    struct RegisterRequest
-    {
-        std::size_t offset = 0;
-        uint64_t value = 0;
-        bool done = false;
-        bool ok = false;
-        bool abandoned = false;
-    };
-
     void SetCallbacks(const ElfBugCallbacks & callbacks)
     {
         mCb = callbacks;
-    }
-
-    void RunLoop()
-    {
-        mLoopThread.store(std::this_thread::get_id(), std::memory_order_release);
-        Start();
-        mLoopThread.store({}, std::memory_order_release);
     }
 
     [[nodiscard]] bool IsActive() const
@@ -332,31 +299,6 @@ struct ElfBugDebugger : ElfBug::Debugger
         return true;
     }
 
-    bool QueueBreakpoint(const uint64_t addr, const BreakpointAction action)
-    {
-        if(!IsActive())
-            return false;
-
-        std::lock_guard lock(mBreakpointQueueMutex);
-        mPendingBreakpoints.push_back({addr, action});
-        return true;
-    }
-
-    [[nodiscard]] bool IsBreakpointEffective(const uint64_t addr) const
-    {
-        {
-            std::lock_guard lock(mBreakpointQueueMutex);
-            for(auto it = mPendingBreakpoints.rbegin(); it != mPendingBreakpoints.rend(); ++it)
-            {
-                if(it->addr == addr)
-                    return it->action == BreakpointAction::Set;
-            }
-        }
-
-        std::lock_guard lock(mBreakpointMutex);
-        return mBreakpointAddresses.contains(addr);
-    }
-
     void SampleWaitReasonsForPause()
     {
         std::lock_guard threads(mThreadMutex);
@@ -487,33 +429,6 @@ struct ElfBugDebugger : ElfBug::Debugger
         return mProcess->MemWrite(static_cast<ElfBug::ptr>(addr), src, static_cast<ElfBug::ptr>(size));
     }
 
-    bool SetRegister(const char* name, const uint64_t value)
-    {
-        if(!mActive.load(std::memory_order_acquire) || !IsPaused())
-            return false;
-        const std::size_t offset = registerOffset(name);
-        if(offset == kNoRegister)
-            return false;
-        if(mLoopThread.load(std::memory_order_acquire) == std::this_thread::get_id())
-            return writeRegisterOnTracer(offset, value);
-
-        auto request = std::make_shared<RegisterRequest>();
-        request->offset = offset;
-        request->value = value;
-
-        std::unique_lock lock(mRegisterQueueMutex);
-        mPendingRegisters.push_back(request);
-        if(!mRegisterQueueCv.wait_for(lock, kRegisterWriteTimeout, [&] { return request->done; }))
-        {
-            request->abandoned = true;
-            const auto it = std::find(mPendingRegisters.begin(), mPendingRegisters.end(), request);
-            if(it != mPendingRegisters.end())
-                mPendingRegisters.erase(it);
-            return false;
-        }
-        return request->ok;
-    }
-
 
 protected:
     void cbCreateProcess(const pid_t pid, const ElfBug::ptr ep) override
@@ -540,17 +455,6 @@ protected:
 
     void cbExec() override
     {
-        {
-            std::lock_guard lock(mBreakpointQueueMutex);
-            mPendingBreakpoints.clear();
-        }
-        {
-            std::lock_guard lock(mBreakpointMutex);
-            std::erase_if(mBreakpointAddresses, [this](const uint64_t addr)
-            {
-                return !mProcess || !mProcess->HasBreakpoint(static_cast<ElfBug::ptr>(addr));
-            });
-        }
         {
             std::lock_guard lock(mMapMutex);
             mMemoryMap.Clear();
@@ -588,10 +492,7 @@ protected:
     void cbSystemBreakpoint() override
     {
         if(mThread)
-        {
-            processPendingBreakpoints();
             snapshotStop(true);
-        }
         if(mCb.onSystemBreakpoint)
             mCb.onSystemBreakpoint(mCb.userdata);
     }
@@ -599,10 +500,7 @@ protected:
     void cbAttachBreakpoint() override
     {
         if(mThread)
-        {
-            processPendingBreakpoints();
             snapshotStop(true);
-        }
         if(mCb.onAttachBreakpoint)
             mCb.onAttachBreakpoint(mCb.userdata);
     }
@@ -616,7 +514,6 @@ protected:
 
     void cbBreakpoint(const ElfBug::BreakpointInfo & info) override
     {
-        processPendingBreakpoints();
         snapshotStop(true);
         if(mCb.onBreakpoint)
             mCb.onBreakpoint(info.address, mCb.userdata);
@@ -624,7 +521,6 @@ protected:
 
     void cbStep() override
     {
-        processPendingBreakpoints();
         snapshotStop(true);
         if(mCb.onStep)
             mCb.onStep(mCb.userdata);
@@ -632,7 +528,6 @@ protected:
 
     void cbPaused() override
     {
-        processPendingBreakpoints();
         snapshotStop(true);
         if(mCb.onPaused)
             mCb.onPaused(mCb.userdata);
@@ -640,7 +535,6 @@ protected:
 
     void cbException(const int signal, const ElfBug::ptr address) override
     {
-        processPendingBreakpoints();
         snapshotStop(true);
         if(mCb.onException)
             mCb.onException(signal, address, mCb.userdata);
@@ -650,12 +544,6 @@ protected:
     {
         if(mCb.onSignalFiltered)
             mCb.onSignalFiltered(signal, tid, passed, mCb.userdata);
-    }
-
-    void cbPauseTick() override
-    {
-        processPendingBreakpoints();
-        processPendingRegisters();
     }
 
     void cbInternalError(const std::string & error) override
@@ -784,77 +672,6 @@ private:
             mMemoryMap.AttachImages(images);
     }
 
-    void processPendingBreakpoints()
-    {
-        std::lock_guard queueLock(mBreakpointQueueMutex);
-        for(const auto & req : mPendingBreakpoints)
-        {
-            if(!mProcess)
-                continue;
-
-            const auto addr = static_cast<ElfBug::ptr>(req.addr);
-            if(req.action == BreakpointAction::Set)
-            {
-                if(mProcess->SetBreakpoint(addr))
-                {
-                    std::lock_guard lock(mBreakpointMutex);
-                    mBreakpointAddresses.insert(req.addr);
-                }
-            }
-            else
-            {
-                if(deleteBreakpoint(addr))
-                {
-                    std::lock_guard lock(mBreakpointMutex);
-                    mBreakpointAddresses.erase(req.addr);
-                }
-            }
-        }
-        mPendingBreakpoints.clear();
-    }
-
-    bool writeRegisterOnTracer(const std::size_t offset, const uint64_t value)
-    {
-        std::unique_lock lock(mProcessMutex);
-        if(!mThread)
-            return false;
-
-        const ElfBug::ptr previousRip = mThread->registers.Gip();
-        if(ptrace(PTRACE_POKEUSER, mThread->tid, reinterpret_cast<void*>(offset), ElfBug::PtraceData(value)) == -1)
-            return false;
-
-        if(!mThread->registers.Read())
-            return false;
-
-        if(offset == offsetof(user_regs_struct, rip) && value != previousRip)
-        {
-            mThread->SetAtBreakpoint(false);
-            mThread->ClearPendingBreakpoint();
-        }
-        return true;
-    }
-
-    void processPendingRegisters()
-    {
-        std::vector<std::shared_ptr<RegisterRequest>> requests;
-        {
-            std::lock_guard lock(mRegisterQueueMutex);
-            if(mPendingRegisters.empty())
-                return;
-            requests.swap(mPendingRegisters);
-        }
-
-        for(const auto & request : requests)
-        {
-            std::lock_guard lock(mRegisterQueueMutex);
-            if(request->abandoned)
-                continue;
-            request->ok = writeRegisterOnTracer(request->offset, request->value);
-            request->done = true;
-        }
-        mRegisterQueueCv.notify_all();
-    }
-
     void clearSessionSnapshot()
     {
         mActivePid.store(0, std::memory_order_release);
@@ -866,21 +683,6 @@ private:
             mImages.Clear();
         }
         {
-            std::lock_guard lock(mBreakpointMutex);
-            mBreakpointAddresses.clear();
-        }
-        {
-            std::lock_guard lock(mBreakpointQueueMutex);
-            mPendingBreakpoints.clear();
-        }
-        {
-            std::lock_guard lock(mRegisterQueueMutex);
-            for(const auto & request : mPendingRegisters)
-                request->done = true;
-            mPendingRegisters.clear();
-        }
-        mRegisterQueueCv.notify_all();
-        {
             std::lock_guard lock(mThreadMutex);
             mThreadNumbers.clear();
             mThreadList.clear();
@@ -889,7 +691,6 @@ private:
     }
 
     ElfBugCallbacks mCb = {};
-    std::atomic<std::thread::id> mLoopThread{};
     std::atomic<bool> mActive{false};
     std::atomic<pid_t> mActivePid{0};
 
@@ -898,16 +699,6 @@ private:
     // The last stop's stack and TLS anchors, which label rebuilds while the target runs.
     std::vector<ElfBug::ThreadPointers> mThreadPointers;
     mutable ElfBug::ElfImageCache mImages;
-
-    mutable std::mutex mBreakpointMutex;
-    std::set<uint64_t> mBreakpointAddresses;
-
-    mutable std::mutex mBreakpointQueueMutex;
-    std::vector<BreakpointRequest> mPendingBreakpoints;
-
-    std::mutex mRegisterQueueMutex;
-    std::condition_variable mRegisterQueueCv;
-    std::vector<std::shared_ptr<RegisterRequest>> mPendingRegisters;
 
     mutable std::mutex mThreadMutex;
     std::unordered_map<pid_t, uint32_t> mThreadNumbers;
@@ -974,7 +765,7 @@ extern "C" {
     {
         if(!dbg)
             return;
-        dbg->RunLoop();
+        dbg->Start();
     }
 
     void ElfBugContinue(ElfBugDebugger* dbg)
@@ -1110,9 +901,12 @@ extern "C" {
 
     bool ElfBugSetRegister(ElfBugDebugger* dbg, const char* name, const uint64_t value)
     {
-        if(!dbg || !name)
+        if(!dbg || !name || !dbg->IsActive())
             return false;
-        return dbg->SetRegister(name, value);
+        const std::size_t offset = registerOffset(name);
+        if(offset == kNoRegister)
+            return false;
+        return dbg->SetRegister(offset, value);
     }
 
     bool ElfBugMemFindBaseAddr(const ElfBugDebugger* dbg, const uint64_t addr, uint64_t* base, uint64_t* size)
@@ -1166,25 +960,25 @@ extern "C" {
         return true;
     }
 
-    bool ElfBugSetBreakpoint(ElfBugDebugger* dbg, uint64_t addr)
+    bool ElfBugSetBreakpoint(ElfBugDebugger* dbg, const uint64_t addr)
     {
-        if(!dbg)
+        if(!dbg || !dbg->IsActive())
             return false;
-        return dbg->QueueBreakpoint(addr, ElfBugDebugger::BreakpointAction::Set);
+        return dbg->SetBreakpoint(static_cast<ElfBug::ptr>(addr));
     }
 
     bool ElfBugDeleteBreakpoint(ElfBugDebugger* dbg, const uint64_t addr)
     {
-        if(!dbg)
+        if(!dbg || !dbg->IsActive())
             return false;
-        return dbg->QueueBreakpoint(addr, ElfBugDebugger::BreakpointAction::Delete);
+        return dbg->DeleteBreakpoint(static_cast<ElfBug::ptr>(addr));
     }
 
     bool ElfBugIsBreakpointEffective(const ElfBugDebugger* dbg, const uint64_t addr)
     {
-        if(!dbg)
+        if(!dbg || !dbg->IsActive())
             return false;
-        return dbg->IsBreakpointEffective(addr);
+        return dbg->HasBreakpoint(static_cast<ElfBug::ptr>(addr));
     }
 
     void ElfBugSetSignalFilters(ElfBugDebugger* dbg, const char* text)

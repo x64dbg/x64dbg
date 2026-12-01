@@ -27,6 +27,8 @@ namespace ElfBug
     {
         BreakpointInfo info;
         BreakpointCallback callback;
+        // True for temporary engine breakpoints (step-over, step-resume) hidden from user queries.
+        bool internal = false;
     };
 
     // Ordered so a memory access can visit only the breakpoints inside its range.

@@ -5,10 +5,12 @@
 #include <sys/eventfd.h>
 #include <sys/ptrace.h>
 #include <sys/stat.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <cerrno>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -67,6 +69,7 @@ namespace ElfBug
             mPendingInterrupts.clear();
             mPendingResume.clear();
         }
+        cancelPendingCommands();
         if(mCmdEventFd >= 0)
         {
             uint64_t drained = 0;
@@ -389,6 +392,147 @@ namespace ElfBug
         (void)ignored;
     }
 
+    bool Debugger::runOnTracer(std::function<bool()> fn)
+    {
+        if(!mIsRunning.load(std::memory_order_acquire) ||
+                mMainPid.load(std::memory_order_acquire) <= 0)
+            return false;
+
+        if(mTracerThread.load(std::memory_order_acquire) == std::this_thread::get_id())
+            return fn();
+
+        auto cmd = std::make_shared<TracerCommand>();
+        cmd->fn = std::move(fn);
+
+        {
+            std::lock_guard lock(mCommandMutex);
+            if(!mIsRunning.load(std::memory_order_acquire))
+                return false;
+            mCommands.push_back(cmd);
+        }
+
+        {
+            std::lock_guard pauseLock(mPauseMutex);
+            mPauseCv.notify_one();
+        }
+        wakeTracer();
+
+        std::unique_lock lock(mCommandMutex);
+        mCommandCv.wait(lock, [&] { return cmd->done; });
+        return cmd->ok;
+    }
+
+    bool Debugger::hasPendingCommands()
+    {
+        std::lock_guard lock(mCommandMutex);
+        return !mCommands.empty();
+    }
+
+    void Debugger::drainCommands()
+    {
+        std::deque<std::shared_ptr<TracerCommand>> pending;
+        {
+            std::lock_guard lock(mCommandMutex);
+            if(mCommands.empty())
+                return;
+            pending.swap(mCommands);
+        }
+
+        for(const auto & cmd : pending)
+        {
+            const bool ok = cmd->fn();
+            {
+                std::lock_guard lock(mCommandMutex);
+                cmd->ok = ok;
+                cmd->done = true;
+            }
+            mCommandCv.notify_all();
+        }
+    }
+
+    void Debugger::cancelPendingCommands()
+    {
+        std::lock_guard lock(mCommandMutex);
+        if(mCommands.empty())
+            return;
+        for(const auto & cmd : mCommands)
+        {
+            cmd->ok = false;
+            cmd->done = true;
+        }
+        mCommands.clear();
+        mCommandCv.notify_all();
+    }
+
+    bool Debugger::SetBreakpoint(const ptr address)
+    {
+        return runOnTracer([this, address]
+        {
+            if(!mProcess)
+                return false;
+            if(!mProcess->SetBreakpoint(address))
+                return false;
+            if(mStepOver.active && mStepOver.planted && mStepOver.target == address)
+                mStepOver.planted = false;
+            if(mStepResume.active && mStepResume.planted && mStepResume.address == address)
+                mStepResume.planted = false;
+            return true;
+        });
+    }
+
+    bool Debugger::DeleteBreakpoint(const ptr address)
+    {
+        return runOnTracer([this, address]
+        {
+            if(!mProcess || !mProcess->HasUserBreakpoint(address))
+                return false;
+            if((mStepOver.active && !mStepOver.planted && mStepOver.target == address) ||
+                    (mStepResume.active && !mStepResume.planted && mStepResume.address == address))
+            {
+                mProcess->MarkBreakpointInternal(address);
+                if(mStepOver.active && mStepOver.target == address)
+                    mStepOver.planted = true;
+                if(mStepResume.active && mStepResume.address == address)
+                    mStepResume.planted = true;
+                return true;
+            }
+            return deleteBreakpoint(address);
+        });
+    }
+
+    bool Debugger::HasBreakpoint(const ptr address) const
+    {
+        std::shared_lock lock(mProcessMutex);
+        return mProcess && mProcess->HasUserBreakpoint(address);
+    }
+
+    bool Debugger::SetRegister(const std::size_t offset, const uint64 value)
+    {
+        if(!IsPaused())
+            return false;
+
+        return runOnTracer([this, offset, value]
+        {
+            std::unique_lock lock(mProcessMutex);
+            if(!mThread || mThread->IsRunning())
+                return false;
+
+            const ptr previousRip = mThread->registers.Gip();
+            if(ptrace(PTRACE_POKEUSER, mThread->tid, reinterpret_cast<void*>(offset), PtraceData(value)) == -1)
+                return false;
+
+            if(!mThread->registers.Read())
+                return false;
+
+            if(offset == offsetof(user_regs_struct, rip) && value != previousRip)
+            {
+                mThread->SetAtBreakpoint(false);
+                mThread->ClearPendingBreakpoint();
+            }
+            return true;
+        });
+    }
+
     void Debugger::Pause()
     {
         const pid_t pid = mMainPid.load(std::memory_order_acquire);
@@ -466,6 +610,5 @@ namespace ElfBug
     void Debugger::cbInternalError(const std::string & error) { (void)error; }
     void Debugger::cbDebugString(const std::string & text) { (void)text; }
     void Debugger::cbPaused() {}
-    void Debugger::cbPauseTick() {}
     void Debugger::cbSignalFiltered(const int signal, const pid_t tid, const bool passed) { (void)signal; (void)tid; (void)passed; }
 }

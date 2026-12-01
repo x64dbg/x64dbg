@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
-#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstring>
@@ -19,7 +18,6 @@ namespace ElfBug
 {
     namespace
     {
-        constexpr auto kPauseTickInterval = std::chrono::milliseconds(10);
         constexpr std::size_t kMaxSigchldSlots = 32;
 
         struct SigchldSlot
@@ -325,22 +323,27 @@ namespace ElfBug
         pid_t reportedTid = reported;
         for(;;)
         {
-            std::unique_lock lock(mPauseMutex);
+            drainCommands();
 
+            std::unique_lock lock(mPauseMutex);
             while(mPaused.load(std::memory_order_acquire) && mIsRunning.load(std::memory_order_acquire) &&
                     !mStopRequested.load(std::memory_order_acquire) &&
-                    !mDetachRequested.load(std::memory_order_acquire))
+                    !mDetachRequested.load(std::memory_order_acquire) &&
+                    !hasPendingCommands())
             {
-                if(mPauseCv.wait_for(lock, kPauseTickInterval) == std::cv_status::timeout)
-                {
-                    lock.unlock();
-                    cbPauseTick();
-                    lock.lock();
-                }
+                mPauseCv.wait(lock);
             }
 
+            const bool stillPaused = mPaused.load(std::memory_order_acquire) &&
+                                     mIsRunning.load(std::memory_order_acquire) &&
+                                     !mStopRequested.load(std::memory_order_acquire) &&
+                                     !mDetachRequested.load(std::memory_order_acquire);
             lock.unlock();
-            cbPauseTick();
+
+            if(stillPaused)
+                continue;
+
+            drainCommands();
 
             if(mStopRequested.load(std::memory_order_acquire))
                 return;
@@ -684,6 +687,8 @@ namespace ElfBug
 
     void Debugger::drainTracerRequests()
     {
+        drainCommands();
+
         if(!mProcess || mStopRequested.load(std::memory_order_acquire))
             return;
 
@@ -808,6 +813,21 @@ namespace ElfBug
 
     void Debugger::debugLoop()
     {
+        struct ScopedTracer
+        {
+            Debugger & self;
+            explicit ScopedTracer(Debugger & dbg) : self(dbg)
+            {
+                self.mTracerThread.store(std::this_thread::get_id(), std::memory_order_release);
+            }
+            ~ScopedTracer()
+            {
+                self.mTracerThread.store({}, std::memory_order_release);
+                self.mIsRunning.store(false, std::memory_order_release);
+                self.cancelPendingCommands();
+            }
+        } scopedTracer(*this);
+
         sigset_t chldSet;
         sigemptyset(&chldSet);
         sigaddset(&chldSet, SIGCHLD);
@@ -818,15 +838,11 @@ namespace ElfBug
         if(childEventFd < 0)
         {
             cbInternalError("failed to initialize SIGCHLD eventfd");
-            mIsRunning.store(false, std::memory_order_release);
             return;
         }
 
         if(!(mAttachPid != 0 ? attachToProcess() : startLaunchedProcess()))
-        {
-            mIsRunning.store(false, std::memory_order_release);
             return;
-        }
 
         const pid_t mainPid = mMainPid.load(std::memory_order_relaxed);
 

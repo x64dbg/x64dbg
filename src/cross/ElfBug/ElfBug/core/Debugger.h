@@ -5,12 +5,16 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <deque>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <condition_variable>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -114,6 +118,11 @@ namespace ElfBug
         bool SwitchThread(pid_t tid);
         bool SetThreadSuspended(pid_t tid, bool suspended);
 
+        bool SetBreakpoint(ptr address);
+        bool DeleteBreakpoint(ptr address);
+        [[nodiscard]] bool HasBreakpoint(ptr address) const;
+        bool SetRegister(std::size_t offset, uint64 value);
+
         [[nodiscard]] SignalFilters & Signals() { return mSignals; }
         [[nodiscard]] const SignalFilters & Signals() const { return mSignals; }
 
@@ -132,7 +141,6 @@ namespace ElfBug
         virtual void cbInternalError(const std::string & error);
         virtual void cbDebugString(const std::string & text);
         virtual void cbPaused();
-        virtual void cbPauseTick();
         // A signal that did not stop and has log on.
         virtual void cbSignalFiltered(int signal, pid_t tid, bool passed);
 
@@ -156,12 +164,23 @@ namespace ElfBug
             int status = 0;
         };
 
+        struct TracerCommand
+        {
+            std::function<bool()> fn;
+            bool done = false;
+            bool ok = false;
+        };
+
         void debugLoop();
         void resetSessionState();
         bool launchChild();
         bool startLaunchedProcess();
         bool attachToProcess();
         void wakeTracer() const;
+        bool runOnTracer(std::function<bool()> fn);
+        bool hasPendingCommands();
+        void drainCommands();
+        void cancelPendingCommands();
         void drainTracerRequests();
         pid_t waitForNextEvent(int childEventFd, int & status);
         void reapDetachedChildren();
@@ -331,6 +350,10 @@ namespace ElfBug
         std::vector<pid_t> mDetachedChildren;
         std::mutex mPauseMutex;
         std::condition_variable mPauseCv;
+        std::mutex mCommandMutex;
+        std::condition_variable mCommandCv;
+        std::deque<std::shared_ptr<TracerCommand>> mCommands;
+        std::atomic<std::thread::id> mTracerThread{};
         SignalFilters mSignals;
 
         std::string mFilePath;
