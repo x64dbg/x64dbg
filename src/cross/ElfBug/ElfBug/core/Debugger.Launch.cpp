@@ -17,9 +17,18 @@ namespace ElfBug
         struct ChildFailure
         {
             int err;
-            bool traceme;
             char step[60];
         };
+
+        int reapSeizedChild(const pid_t pid)
+        {
+            kill(pid, SIGKILL);
+            int status = 0;
+            while(WaitPidNoIntr(pid, &status, __WALL) == pid &&
+                    !WIFEXITED(status) && !WIFSIGNALED(status))
+                ptrace(PTRACE_CONT, pid, nullptr, nullptr);
+            return status;
+        }
     }
 
     bool Debugger::launchChild()
@@ -37,31 +46,57 @@ namespace ElfBug
             argv.push_back(arg.data());
         argv.push_back(nullptr);
 
-        int pipeFds[2];
-        if(pipe2(pipeFds, O_CLOEXEC) == -1)
+        int errorPipe[2];
+        if(pipe2(errorPipe, O_CLOEXEC) == -1)
         {
             cbInternalError("pipe2() failed: " + std::string(strerror(errno)));
+            return false;
+        }
+
+        int goPipe[2];
+        if(pipe2(goPipe, O_CLOEXEC) == -1)
+        {
+            const std::string err = strerror(errno);
+            close(errorPipe[0]);
+            close(errorPipe[1]);
+            cbInternalError("pipe2() failed: " + err);
             return false;
         }
 
         const pid_t pid = fork();
         if(pid == -1)
         {
-            close(pipeFds[0]);
-            close(pipeFds[1]);
-            cbInternalError("fork() failed: " + std::string(strerror(errno)));
+            const std::string err = strerror(errno);
+            close(errorPipe[0]);
+            close(errorPipe[1]);
+            close(goPipe[0]);
+            close(goPipe[1]);
+            cbInternalError("fork() failed: " + err);
             return false;
         }
 
         if(pid == 0)
         {
-            close(pipeFds[0]);
+            close(errorPipe[0]);
+            close(goPipe[1]);
 
-            auto childError = [&](const char* step, const bool traceme = false)
+            char go = 0;
+            ssize_t ready = 0;
+            do
             {
-                ChildFailure failure = { errno, traceme, {} };
+                ready = read(goPipe[0], &go, 1);
+            }
+            while(ready == -1 && errno == EINTR);
+            close(goPipe[0]);
+            if(ready <= 0)
+                _exit(1);
+
+            auto childError = [&](const char* step)
+            {
+                ChildFailure failure = { errno, {} };
                 strncpy(failure.step, step, sizeof(failure.step) - 1);
-                write(pipeFds[1], &failure, sizeof(failure));
+                const ssize_t ignored = write(errorPipe[1], &failure, sizeof(failure));
+                (void)ignored;
                 _exit(1);
             };
 
@@ -78,42 +113,64 @@ namespace ElfBug
             if(persona != -1)
                 (void)personality(static_cast<unsigned long>(persona) | ADDR_NO_RANDOMIZE);
 
-            if(ptrace(PTRACE_TRACEME, 0, nullptr, nullptr) == -1)
-                childError("PTRACE_TRACEME failed", true);
-
             execv(mFilePath.c_str(), argv.data());
             childError("execv failed");
         }
 
-        close(pipeFds[1]);
+        close(errorPipe[1]);
+        close(goPipe[0]);
+
+        if(ptrace(PTRACE_SEIZE, pid, nullptr, PtraceData(kLaunchPtraceOptions)) == -1)
+        {
+            const int err = errno;
+            close(goPipe[1]);
+            close(errorPipe[0]);
+            kill(pid, SIGKILL);
+            WaitPidNoIntr(pid, nullptr, __WALL);
+            const int scope = ReadPtraceScope();
+            cbInternalError("PTRACE_SEIZE failed: " + PtraceErrorMessage(err, scope >= 2 ? scope : 0));
+            return false;
+        }
+
+        const char go = 1;
+        ssize_t written = 0;
+        do
+        {
+            written = write(goPipe[1], &go, 1);
+        }
+        while(written == -1 && errno == EINTR);
+        close(goPipe[1]);
+        if(written != 1)
+        {
+            const std::string err = strerror(errno);
+            close(errorPipe[0]);
+            reapSeizedChild(pid);
+            cbInternalError("write() to launch sync pipe failed: " + err);
+            return false;
+        }
 
         ChildFailure failure = {};
         ssize_t n;
         do
         {
-            n = read(pipeFds[0], &failure, sizeof(failure));
+            n = read(errorPipe[0], &failure, sizeof(failure));
         }
         while(n == -1 && errno == EINTR);
-        close(pipeFds[0]);
+        close(errorPipe[0]);
 
         if(n == -1)
         {
             const std::string err = strerror(errno);
-            WaitPidNoIntr(pid, nullptr, 0);
+            reapSeizedChild(pid);
             cbInternalError("read() from child pipe failed: " + err);
             return false;
         }
 
         if(n > 0)
         {
-            WaitPidNoIntr(pid, nullptr, 0);
-            std::string reason = strerror(failure.err);
-            if(failure.traceme)
-            {
-                const int scope = ReadPtraceScope();
-                reason = PtraceErrorMessage(failure.err, scope >= 2 ? scope : 0);
-            }
-            cbInternalError("child process failed: " + std::string(failure.step) + ": " + reason);
+            reapSeizedChild(pid);
+            cbInternalError("child process failed: " + std::string(failure.step) + ": " +
+                            std::string(strerror(failure.err)));
             return false;
         }
 
@@ -129,9 +186,41 @@ namespace ElfBug
         const pid_t mainPid = mMainPid.load(std::memory_order_relaxed);
 
         int status = 0;
-        if(WaitPidNoIntr(mainPid, &status, __WALL) == -1)
+        for(;;)
         {
-            cbInternalError("initial waitpid() failed: " + std::string(strerror(errno)));
+            if(WaitPidNoIntr(mainPid, &status, __WALL) == -1)
+            {
+                cbInternalError("initial waitpid() failed: " + std::string(strerror(errno)));
+                return false;
+            }
+
+            if(!WIFSTOPPED(status))
+            {
+                const int code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
+                mMainPid.store(0, std::memory_order_release);
+                cbInternalError("child exited before reaching first stop (code " + std::to_string(code) + ")");
+                cbExitProcess(code);
+                return false;
+            }
+
+            if(PtraceEvent(status) == PTRACE_EVENT_EXEC)
+                break;
+
+            const int sig = PtraceEvent(status) == 0 ? WSTOPSIG(status) : 0;
+            if(ptrace(PTRACE_CONT, mainPid, nullptr, PtraceData(sig)) == -1)
+            {
+                cbInternalError("initial PTRACE_CONT failed: " + std::string(strerror(errno)));
+                return false;
+            }
+        }
+
+        // PTRACE_EVENT_EXEC stops mid-syscall before execve returns; one PTRACE_SINGLESTEP
+        // finishes the syscall exit and stops right at the entry point (0 instructions run)
+        // so the user's first StepInto executes the entry instruction instead of trapping in place.
+        if(ptrace(PTRACE_SINGLESTEP, mainPid, nullptr, nullptr) == -1 ||
+                WaitPidNoIntr(mainPid, &status, __WALL) == -1)
+        {
+            cbInternalError("post-exec step failed: " + std::string(strerror(errno)));
             return false;
         }
 
@@ -139,14 +228,8 @@ namespace ElfBug
         {
             const int code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
             mMainPid.store(0, std::memory_order_release);
-            cbInternalError("child exited before reaching first stop (code " + std::to_string(code) + ")");
+            cbInternalError("child exited before reaching entry point (code " + std::to_string(code) + ")");
             cbExitProcess(code);
-            return false;
-        }
-
-        if(ptrace(PTRACE_SETOPTIONS, mainPid, nullptr, kLaunchPtraceOptions) == -1)
-        {
-            cbInternalError("PTRACE_SETOPTIONS failed: " + std::string(strerror(errno)));
             return false;
         }
 
@@ -154,9 +237,7 @@ namespace ElfBug
         if(detectedArch != Arch::X86_64)
         {
             cbInternalError("cannot debug " + mFilePath + ": " + ArchRejectMessage(detectedArch));
-            kill(mainPid, SIGKILL);
-            int killStatus = 0;
-            WaitPidNoIntr(mainPid, &killStatus, __WALL);
+            const int killStatus = reapSeizedChild(mainPid);
             mMainPid.store(0, std::memory_order_release);
             const int exitCode = WIFEXITED(killStatus) ? WEXITSTATUS(killStatus)
                                  : -WTERMSIG(killStatus);

@@ -56,32 +56,6 @@ namespace ElfBug
             else if(stop.IsForeignTrap() && !rewindOwnTrap(tid, process))
                 addReleaseSignal(signals, OwedSignal(SIGTRAP, ParkedSignal::Unreported, stop.Info()));
         }
-
-        WaitResult drainQueuedSigstop(const pid_t tid, const Process* process, std::vector<OwedSignal> & signals,
-                                      std::vector<pid_t> & clones)
-        {
-            for(;;)
-            {
-                if(ptrace(PTRACE_CONT, tid, nullptr, nullptr) == -1)
-                    return WaitResult::Gone;
-
-                int status = 0;
-                const WaitResult waited = WaitForStop(tid, status);
-                if(waited != WaitResult::Stopped)
-                    return waited;
-
-                if(WIFEXITED(status) || WIFSIGNALED(status))
-                    return WaitResult::Gone;
-                if(!WIFSTOPPED(status))
-                    continue;
-
-                if(WSTOPSIG(status) == SIGSTOP)
-                    return WaitResult::Stopped;
-
-                collectClonedChild(tid, status, clones);
-                keepReleaseSignal(tid, status, process, signals);
-            }
-        }
     }
 
     int ReadPtraceScope()
@@ -108,35 +82,24 @@ namespace ElfBug
         const pid_t pid = mAttachPid;
         std::vector<pid_t> attached;
         std::vector<pid_t> acquired;
-        std::vector<pid_t> owesSigstop;
         std::vector<pid_t> unstopped;
         std::unordered_map<pid_t, OwedSignal> attachPendingSignals;
 
         auto rollback = [&]
         {
-            // The sweep's own SIGSTOPs are still queued on these threads; detaching
-            // without taking them back freezes the process we failed to attach to.
-            std::unordered_set<pid_t> leftRunning(unstopped.begin(), unstopped.end());
-            std::unordered_map<pid_t, std::vector<OwedSignal>> signals;
-            std::vector<pid_t> clones;
-            for(const pid_t tid : owesSigstop)
-            {
-                auto & kept = signals[tid];
-                const auto pending = attachPendingSignals.find(tid);
-                if(pending != attachPendingSignals.end())
-                    addReleaseSignal(kept, pending->second);
-                if(drainQueuedSigstop(tid, nullptr, kept, clones) == WaitResult::TimedOut)
-                    leftRunning.insert(tid);
-            }
+            const std::unordered_set<pid_t> leftRunning(unstopped.begin(), unstopped.end());
             for(const pid_t tid : attached)
             {
+                std::vector<OwedSignal> signals;
+                const auto pending = attachPendingSignals.find(tid);
+                if(pending != attachPendingSignals.end())
+                    addReleaseSignal(signals, pending->second);
+
                 if(leftRunning.count(tid) > 0)
-                    releaseRunningThread(tid, pid, true, signals[tid]);
+                    releaseRunningThread(tid, pid, false, std::move(signals));
                 else
-                    releaseThread(tid, pid, signals[tid]);
+                    releaseThread(tid, pid, signals);
             }
-            for(const pid_t child : clones)
-                releaseForeignClone(child, pid, false);
         };
 
         // Rescan until a pass finds nothing new. Only a running thread can clone and every pass
@@ -161,7 +124,8 @@ namespace ElfBug
                     continue;
                 added = true;
 
-                if(ptrace(PTRACE_ATTACH, tid, nullptr, nullptr) == -1)
+                // Seize with no options first so clone/exec/exit events cannot fire before every task is acquired.
+                if(ptrace(PTRACE_SEIZE, tid, nullptr, nullptr) == -1)
                 {
                     const int err = errno;
                     if(err == ESRCH)
@@ -175,6 +139,17 @@ namespace ElfBug
                     return false;
                 }
                 attached.push_back(tid);
+
+                if(ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == -1)
+                {
+                    const int err = errno;
+                    if(err == ESRCH)
+                        continue;
+                    rollback();
+                    cbInternalError("PTRACE_INTERRUPT failed for thread " +
+                                    std::to_string(tid) + ": " + std::string(strerror(err)));
+                    return false;
+                }
 
                 int status = 0;
                 const WaitResult waited = WaitForStop(tid, status);
@@ -192,7 +167,7 @@ namespace ElfBug
 
                 acquired.push_back(tid);
 
-                if(ptrace(PTRACE_SETOPTIONS, tid, nullptr, kPtraceOptions) == -1)
+                if(ptrace(PTRACE_SETOPTIONS, tid, nullptr, PtraceData(kPtraceOptions)) == -1)
                 {
                     const std::string err = strerror(errno);
                     rollback();
@@ -201,13 +176,9 @@ namespace ElfBug
                     return false;
                 }
 
-                if(WSTOPSIG(status) != SIGSTOP)
-                {
-                    const StopInfo stop = InspectStop(tid, status);
-                    if(stop.ShouldQueueOnSweep() || stop.IsForeignTrap())
-                        attachPendingSignals[tid] = OwedSignal(stop.code, ParkedSignal::Unreported, stop.Info(), stop.faultAddress);
-                    owesSigstop.push_back(tid);
-                }
+                const StopInfo stop = InspectStop(tid, status);
+                if(stop.ShouldQueueOnSweep() || stop.IsForeignTrap())
+                    attachPendingSignals[tid] = OwedSignal(stop.code, ParkedSignal::Unreported, stop.Info(), stop.faultAddress);
             }
         }
 
@@ -244,57 +215,51 @@ namespace ElfBug
                 createThreadEvent(tid, pid, false);
         }
 
-        for(const pid_t tid : owesSigstop)
+        if(!attachPendingSignals.empty())
         {
             std::unique_lock lock(mProcessMutex);
-            Thread* thread = mProcess->FindThread(tid);
-            if(!thread)
-                continue;
-
-            thread->SetPendingSigstop(true);
-
-            const auto pending = attachPendingSignals.find(tid);
-            if(pending != attachPendingSignals.end())
-                thread->SetPendingSignal(pending->second);
+            for(const auto & [tid, pending] : attachPendingSignals)
+            {
+                if(Thread* thread = mProcess->FindThread(tid))
+                    thread->SetPendingSignal(pending);
+            }
         }
 
         return true;
     }
 
-    WaitResult Debugger::restopForDetach(const pid_t tid, const pid_t tgid, const bool owed, std::vector<OwedSignal> & signals)
+    WaitResult Debugger::restopForDetach(const pid_t tid, const pid_t tgid, const bool sendInterrupt,
+                                         std::vector<OwedSignal> & signals)
     {
-        if(!owed && tgkill(tgid, tid, SIGSTOP) == -1)
+        if(sendInterrupt && ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == -1)
             return WaitResult::Gone;
 
         int status = 0;
         const WaitResult waited = WaitForStop(tid, status);
         if(waited != WaitResult::Stopped)
             return waited;
-        if(WIFEXITED(status) || WIFSIGNALED(status))
+        if(WIFEXITED(status) || WIFSIGNALED(status) || !WIFSTOPPED(status))
             return WaitResult::Gone;
-        if(WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP)
-            return WaitResult::Stopped;
 
         std::vector<pid_t> clones;
         collectClonedChild(tid, status, clones);
         keepReleaseSignal(tid, status, mProcess, signals);
-        const WaitResult drained = drainQueuedSigstop(tid, mProcess, signals, clones);
         for(const pid_t child : clones)
             releaseForeignClone(child, tgid, false);
-        return drained;
+        return WaitResult::Stopped;
     }
 
-    void Debugger::releaseRunningThread(const pid_t tid, const pid_t tgid, bool owed, std::vector<OwedSignal> signals)
+    void Debugger::releaseRunningThread(const pid_t tid, const pid_t tgid, bool sendInterrupt, std::vector<OwedSignal> signals)
     {
         bool reported = false;
         for(;;)
         {
-            const WaitResult result = restopForDetach(tid, tgid, owed, signals);
+            const WaitResult result = restopForDetach(tid, tgid, sendInterrupt, signals);
             if(result == WaitResult::Gone)
                 return;
             if(result == WaitResult::Stopped)
                 break;
-            owed = true;
+            sendInterrupt = false;
             if(!reported)
             {
                 cbDebugString("thread " + std::to_string(tid) + " has not stopped yet, "
@@ -321,7 +286,7 @@ namespace ElfBug
 
     void Debugger::releaseForeignClone(const pid_t tid, const pid_t tgid, const bool running)
     {
-        releaseRunningThread(tid, tgid, !running, {});
+        releaseRunningThread(tid, tgid, running, {});
     }
 
     void Debugger::detachFromProcess()
@@ -349,27 +314,6 @@ namespace ElfBug
         if(!mProcess->DisarmAllBreakpointBytes())
             cbInternalError("could not restore every breakpoint byte before detaching");
 
-        std::vector<pid_t> acquired;
-        std::vector<pid_t> owesSigstop;
-        {
-            std::shared_lock lock(mProcessMutex);
-            for(const auto & [tid, thread] : mProcess->threads)
-            {
-                acquired.push_back(tid);
-                if(thread->PendingSigstop())
-                    owesSigstop.push_back(tid);
-            }
-        }
-        for(const pid_t tid : owesSigstop)
-        {
-            swallowPendingSigstop(tid);
-            if(!mProcess)
-                break;
-        }
-
-        std::vector<std::pair<pid_t, OwedSignal>> targets;
-        std::unordered_set<pid_t> leftRunning;
-        std::unordered_set<pid_t> owedSigstop;
         for(const pid_t tid : mUnregisteredRunning)
         {
             const pid_t tgid = ThreadGroupId(tid);
@@ -377,36 +321,29 @@ namespace ElfBug
         }
         mUnregisteredRunning.clear();
 
-        if(mProcess)
+        struct DetachTarget
+        {
+            pid_t tid = 0;
+            OwedSignal signal;
+            bool running = false;
+        };
+        std::vector<DetachTarget> targets;
         {
             std::shared_lock lock(mProcessMutex);
             for(const auto & [tid, thread] : mProcess->threads)
-            {
-                targets.emplace_back(tid, thread->Owed());
-                if(thread->IsRunning())
-                {
-                    leftRunning.insert(tid);
-                    if(thread->PendingSigstop())
-                        owedSigstop.insert(tid);
-                }
-            }
-        }
-        else
-        {
-            for(const pid_t tid : acquired)
-                targets.emplace_back(tid, OwedSignal());
+                targets.push_back({tid, thread->Owed(), thread->IsRunning()});
         }
 
         mMainPid.store(0, std::memory_order_release);
 
-        for(const auto & [tid, signal] : targets)
+        for(const DetachTarget & target : targets)
         {
             std::vector<OwedSignal> signals;
-            addReleaseSignal(signals, signal);
-            if(leftRunning.count(tid) > 0)
-                releaseRunningThread(tid, pid, owedSigstop.count(tid) > 0, std::move(signals));
+            addReleaseSignal(signals, target.signal);
+            if(target.running)
+                releaseRunningThread(target.tid, pid, true, std::move(signals));
             else
-                releaseThread(tid, pid, signals);
+                releaseThread(target.tid, pid, signals);
         }
 
         {

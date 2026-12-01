@@ -228,24 +228,12 @@ TEST_CASE("A signal already pending at attach is reported before the tracee runs
 
     RecordingDebugger dbg;
 
-    bool pending = false;
-    dbg.OnAttachBreakpoint([&]
-    {
-        for(const auto & [tid, thread] : dbg.process()->threads)
-        {
-            if(thread->PendingSignal() == SIGUSR1)
-                pending = true;
-        }
-    });
-
     REQUIRE(dbg.Attach(target.pid));
     dbg.StartOnThread();
 
     REQUIRE(WaitUntil([&] { return ElfBug::TracerPid(target.pid) != 0; }, std::chrono::seconds(2)));
     REQUIRE(kill(child, SIGKILL) == 0);
     dbg.WaitForAttachBreakpoint();
-
-    REQUIRE(pending);
 
     const auto handled = ResolveRuntimeAddress(FIXTURE("vfork_signal"), dbg.process()->pid, "vs_handled");
     REQUIRE(handled.has_value());

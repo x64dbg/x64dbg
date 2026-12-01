@@ -363,46 +363,127 @@ TEST_CASE("A step after a thread switch keeps the reported signal on its thread"
     dbg.JoinThread();
 }
 
-TEST_CASE("StopShouldQueue keeps kernel-raised non-fault signals", "[signal]")
+TEST_CASE("DecodeStop classifies stops and sweep queueing under PTRACE_SEIZE", "[signal]")
 {
     const auto stopped = [](const int sig, const int event = 0)
     {
         return (event << 16) | (sig << 8) | 0x7f;
     };
-    const auto ask = [&](const int status, const bool haveInfo, const int code,
-                         const void* addr = nullptr)
+    const auto decode = [&](const int status, const bool haveInfo, const int code,
+                            const void* addr = nullptr, const int err = 0)
     {
         siginfo_t info{};
         info.si_code = code;
         info.si_addr = const_cast<void*>(addr);
-        int signal = -1;
-        ElfBug::ptr address = 0xdeadbeef;
-        const bool keep = ElfBug::StopShouldQueue(status, haveInfo, info, signal, address);
-        return std::make_tuple(keep, signal, address);
+        return ElfBug::DecodeStop(status, haveInfo, info, err);
     };
 
-    auto [keepChld, sigChld, addrChld] = ask(stopped(SIGCHLD), true, CLD_EXITED);
-    REQUIRE(keepChld);
-    REQUIRE(sigChld == SIGCHLD);
-    REQUIRE(addrChld == 0);
+    const auto chld = decode(stopped(SIGCHLD), true, CLD_EXITED);
+    REQUIRE(chld.kind == ElfBug::StopKind::Signal);
+    REQUIRE(chld.ShouldQueueOnSweep());
+    REQUIRE(chld.code == SIGCHLD);
+    REQUIRE(chld.faultAddress == 0);
 
-    REQUIRE_FALSE(std::get<0>(ask(stopped(SIGTRAP), true, SI_KERNEL)));
-    REQUIRE_FALSE(std::get<0>(ask(stopped(SIGTRAP), true, TRAP_TRACE)));
-    REQUIRE(std::get<0>(ask(stopped(SIGTRAP), true, SI_TKILL)));
+    REQUIRE_FALSE(decode(stopped(SIGTRAP), true, SI_KERNEL).ShouldQueueOnSweep());
+    REQUIRE_FALSE(decode(stopped(SIGTRAP), true, TRAP_TRACE).ShouldQueueOnSweep());
+    REQUIRE(decode(stopped(SIGTRAP), true, SI_TKILL).ShouldQueueOnSweep());
 
     int page = 0;
-    REQUIRE_FALSE(std::get<0>(ask(stopped(SIGSEGV), true, SEGV_MAPERR, &page)));
-    REQUIRE(std::get<0>(ask(stopped(SIGSEGV), true, SI_TKILL)));
-    REQUIRE_FALSE(std::get<0>(ask(stopped(SIGSTOP), true, SI_USER)));
+    const auto segvFault = decode(stopped(SIGSEGV), true, SEGV_MAPERR, &page);
+    REQUIRE_FALSE(segvFault.ShouldQueueOnSweep());
+    REQUIRE(segvFault.kernelFault);
+    REQUIRE(segvFault.faultAddress == reinterpret_cast<ElfBug::ptr>(&page));
+    REQUIRE(decode(stopped(SIGSEGV), true, SI_TKILL).ShouldQueueOnSweep());
 
-    REQUIRE_FALSE(std::get<0>(ask(stopped(SIGTRAP, PTRACE_EVENT_CLONE), true, SI_USER)));
-    REQUIRE_FALSE(std::get<0>(ask(stopped(SIGCHLD), false, CLD_EXITED)));
+    // Under PTRACE_SEIZE, a real SIGSTOP is a signal-delivery-stop, while debugger
+    // PTRACE_INTERRUPT and group-stop arrive as PTRACE_EVENT_STOP.
+    const auto realSigstop = decode(stopped(SIGSTOP), true, SI_USER);
+    REQUIRE(realSigstop.kind == ElfBug::StopKind::Signal);
+    REQUIRE(realSigstop.ShouldQueueOnSweep());
 
-    REQUIRE(std::get<0>(ask(stopped(SIGIO), true, POLL_IN)));
-    REQUIRE(std::get<0>(ask(stopped(SIGALRM), true, SI_TIMER)));
+    const auto interrupt = decode(stopped(SIGTRAP, PTRACE_EVENT_STOP), false, 0);
+    REQUIRE(interrupt.kind == ElfBug::StopKind::Interrupt);
+    REQUIRE_FALSE(interrupt.ShouldQueueOnSweep());
 
-    auto [keepNo, sigNo, addrNo] = ask(stopped(SIGTRAP), true, SI_KERNEL);
-    REQUIRE_FALSE(keepNo);
-    REQUIRE(sigNo == -1);
-    REQUIRE(addrNo == 0xdeadbeef);
+    const auto groupStop = decode(stopped(SIGSTOP, PTRACE_EVENT_STOP), false, 0);
+    REQUIRE(groupStop.kind == ElfBug::StopKind::GroupStop);
+    REQUIRE_FALSE(groupStop.ShouldQueueOnSweep());
+
+    const auto tstpGroupStop = decode(stopped(SIGTSTP, PTRACE_EVENT_STOP), false, 0);
+    REQUIRE(tstpGroupStop.kind == ElfBug::StopKind::GroupStop);
+    REQUIRE_FALSE(tstpGroupStop.ShouldQueueOnSweep());
+
+    REQUIRE_FALSE(decode(stopped(SIGTRAP, PTRACE_EVENT_CLONE), true, SI_USER).ShouldQueueOnSweep());
+    REQUIRE_FALSE(decode(stopped(SIGCHLD), false, CLD_EXITED).ShouldQueueOnSweep());
+
+    REQUIRE(decode(stopped(SIGIO), true, POLL_IN).ShouldQueueOnSweep());
+    REQUIRE(decode(stopped(SIGALRM), true, SI_TIMER).ShouldQueueOnSweep());
+}
+
+TEST_CASE("External SIGSTOP is reported once as an exception and resumes cleanly", "[signal]")
+{
+    using namespace ElfBug::test;
+    RecordingDebugger dbg;
+    REQUIRE(dbg.Init(FIXTURE("run_endlessly").c_str()));
+    dbg.StartOnThread();
+    dbg.WaitForSystemBreakpoint();
+
+    const pid_t pid = dbg.process()->pid;
+    dbg.Continue();
+    REQUIRE(dbg.WaitForRunning());
+
+    REQUIRE(kill(pid, SIGSTOP) == 0);
+    const Event stopEv = dbg.WaitForException(SIGSTOP, std::chrono::seconds(5));
+    REQUIRE(stopEv.signal == SIGSTOP);
+    REQUIRE(dbg.IsPaused());
+
+    // Continuing delivers SIGSTOP and ends the resulting group-stop without a second exception.
+    dbg.Continue();
+    REQUIRE(dbg.WaitForRunning());
+    REQUIRE_THROWS_AS(dbg.WaitFor(EventType::Exception, std::chrono::milliseconds(50)), WaitTimeout);
+    REQUIRE(dbg.count(EventType::Exception) == 1);
+
+    REQUIRE(dbg.Stop());
+    dbg.WaitForExit();
+    dbg.JoinThread();
+}
+
+TEST_CASE("External SIGSTOP on a multithreaded process reports once and resumes every thread", "[signal][multithread]")
+{
+    using namespace ElfBug::test;
+    RecordingDebugger dbg;
+    const std::string path = FIXTURE("threads_spin");
+    REQUIRE(dbg.Init(path.c_str()));
+
+    std::promise<std::optional<ElfBug::ptr>> promise;
+    auto future = promise.get_future();
+    dbg.OnSystemBreakpoint([&]
+    {
+        promise.set_value(ResolveRuntimeAddress(path, dbg.process()->pid, "ts_counters"));
+    });
+
+    dbg.StartOnThread();
+    dbg.WaitForSystemBreakpoint();
+    const auto counters = future.get();
+    REQUIRE(counters.has_value());
+
+    const pid_t pid = dbg.process()->pid;
+    dbg.Continue();
+    for(int i = 0; i < 4; ++i)
+        dbg.WaitFor(EventType::CreateThread);
+
+    REQUIRE(kill(pid, SIGSTOP) == 0);
+    const Event stopEv = dbg.WaitForException(SIGSTOP, std::chrono::seconds(5));
+    REQUIRE(stopEv.signal == SIGSTOP);
+    REQUIRE(dbg.IsPaused());
+
+    const auto before = ReadSpinSlots(dbg.process(), *counters);
+    dbg.Continue();
+    REQUIRE(WaitForEverySlotPast(dbg.process(), *counters, before));
+    REQUIRE(dbg.count(EventType::Exception) == 1);
+    REQUIRE(dbg.count(EventType::InternalError) == 0);
+
+    REQUIRE(dbg.Stop());
+    dbg.WaitForExit();
+    dbg.JoinThread();
 }

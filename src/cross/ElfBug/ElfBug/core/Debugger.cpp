@@ -2,17 +2,22 @@
 #include <ElfBug/process/ProcessArch.h>
 #include <ElfBug/process/ProcessList.h>
 #include <ElfBug/process/ProcFs.h>
+#include <sys/eventfd.h>
 #include <sys/ptrace.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <cerrno>
 #include <csignal>
+#include <cstdint>
 #include <cstring>
 
 namespace ElfBug
 {
-    Debugger::Debugger() = default;
+    Debugger::Debugger()
+        : mCmdEventFd(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC))
+    {
+    }
 
     Debugger::~Debugger()
     {
@@ -23,6 +28,8 @@ namespace ElfBug
             WaitPidNoIntr(pid, nullptr, __WALL);
         }
         reapDetachedChildren();
+        if(mCmdEventFd >= 0)
+            close(mCmdEventFd);
     }
 
     void Debugger::reapDetachedChildren()
@@ -57,7 +64,15 @@ namespace ElfBug
         {
             std::lock_guard pauseLock(mPauseMutex);
             mPendingSuspend.clear();
+            mPendingInterrupts.clear();
             mPendingResume.clear();
+        }
+        if(mCmdEventFd >= 0)
+        {
+            uint64_t drained = 0;
+            while(read(mCmdEventFd, &drained, sizeof(drained)) == -1 && errno == EINTR)
+            {
+            }
         }
         mAllStopped = false;
         mPauseRequested.store(false, std::memory_order_release);
@@ -252,7 +267,7 @@ namespace ElfBug
                 return true;
 
             mPendingResume.insert(tid);
-            interruptRunningThreadLocked(tgid, tid);
+            wakeTracer();
             return true;
         }
 
@@ -266,18 +281,9 @@ namespace ElfBug
         thread->Suspend();
         thread->SetWaitReason("Suspended");
         mPendingSuspend.insert(tid);
-
-        if(tgkill(tgid, tid, SIGSTOP) == 0)
-        {
-            thread->SetPendingSigstop(true);
-            return true;
-        }
-
-        mPendingSuspend.erase(tid);
-        thread->Resume();
-        if(!thread->IsSuspended())
-            thread->SetWaitReason({});
-        return false;
+        mPendingInterrupts.insert(tid);
+        wakeTracer();
+        return true;
     }
 
     std::string Debugger::readWaitReason(const pid_t tgid, const pid_t tid)
@@ -374,38 +380,13 @@ namespace ElfBug
             mProcess->ResetMemFd();
     }
 
-    bool Debugger::interruptRunningThreadLocked(const pid_t tgid, const pid_t except)
+    void Debugger::wakeTracer() const
     {
-        if(!mProcess)
-            return false;
-
-        bool owed = false;
-        for(const auto & [tid, thread] : mProcess->threads)
-        {
-            if(tid == except || !thread->IsRunning())
-                continue;
-
-            if(thread->PendingSigstop())
-            {
-                owed = true;
-                continue;
-            }
-            if(tgkill(tgid, tid, SIGSTOP) == -1)
-                continue;
-            thread->SetPendingSigstop(true);
-            return true;
-        }
-        return owed;
-    }
-
-    void Debugger::interruptRunningThread(const pid_t tgid)
-    {
-        {
-            std::unique_lock lock(mProcessMutex);
-            if(interruptRunningThreadLocked(tgid, 0))
-                return;
-        }
-        kill(tgid, SIGSTOP);
+        if(mCmdEventFd < 0)
+            return;
+        constexpr uint64_t one = 1;
+        const ssize_t ignored = write(mCmdEventFd, &one, sizeof(one));
+        (void)ignored;
     }
 
     void Debugger::Pause()
@@ -419,7 +400,7 @@ namespace ElfBug
                 return;
             mPauseRequested.store(true, std::memory_order_release);
         }
-        interruptRunningThread(pid);
+        wakeTracer();
     }
 
     bool Debugger::Stop()
@@ -434,6 +415,7 @@ namespace ElfBug
             mPaused.store(false, std::memory_order_release);
         }
         mPauseCv.notify_one();
+        wakeTracer();
 
         return kill(pid, SIGKILL) == 0;
     }
@@ -446,6 +428,7 @@ namespace ElfBug
             if(!mIsRunning.load(std::memory_order_acquire))
                 return false;
             mDetachRequested.store(true, std::memory_order_release);
+            wakeTracer();
             return true;
         }
 
@@ -457,15 +440,14 @@ namespace ElfBug
 
             wasPaused = mPaused.load(std::memory_order_acquire);
             if(!wasPaused)
-            {
                 mPauseRequested.store(true, std::memory_order_release);
-                interruptRunningThread(pid);
-            }
             mDetachRequested.store(true, std::memory_order_release);
         }
 
         if(wasPaused)
             mPauseCv.notify_one();
+        else
+            wakeTracer();
 
         return true;
     }

@@ -110,16 +110,6 @@ namespace
             return std::nullopt;
         return procfs::ParseNumber<ElfBug::ptr>(fields.back().substr(2), 16);
     }
-
-    bool WaitForSigstopTaken(const pid_t tgid, const pid_t tid)
-    {
-        return ElfBug::test::WaitUntil([&]
-        {
-            const std::string status = procfs::ReadFile(procfs::TaskPath(tgid, tid, "status"));
-            const auto pending = procfs::ParseNumber<std::uint64_t>(procfs::FindValue(status, "SigPnd:"), 16);
-            return pending && (*pending & (1ull << (SIGSTOP - 1))) == 0;
-        });
-    }
 }
 
 TEST_CASE("Suspended threads stay frozen across Continue", "[multithread][suspend]")
@@ -435,7 +425,7 @@ TEST_CASE("A resume issued right before a running suspend lands is not lost", "[
     }
 
     for(const pid_t tid : s.workers)
-        REQUIRE(WaitForSigstopTaken(s.mainTid, tid));
+        REQUIRE(WaitForTaskRunning(s.mainTid, tid));
     REQUIRE(WaitForEverySlotPast(s.dbg.process(), s.counters, s.Read()));
     REQUIRE_FALSE(s.dbg.IsPaused());
 }

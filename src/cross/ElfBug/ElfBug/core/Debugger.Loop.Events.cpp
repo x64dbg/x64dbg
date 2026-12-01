@@ -27,6 +27,7 @@ namespace ElfBug
         {
             std::lock_guard pauseLock(mPauseMutex);
             mPendingSuspend.erase(pid);
+            mPendingInterrupts.erase(pid);
             mPendingResume.erase(pid);
         }
 
@@ -45,7 +46,7 @@ namespace ElfBug
         if(!mProcess)
             return;
 
-        // Already resumed if its own SIGSTOP was seen before this clone notification.
+        // Already resumed if its own initial stop was seen before this clone notification.
         const bool alreadyRunning = mUnregisteredRunning.erase(tid) > 0;
 
         if(tgid != 0 && tgid != mMainPid.load(std::memory_order_relaxed))
@@ -59,13 +60,10 @@ namespace ElfBug
             std::unique_lock lock(mProcessMutex);
             const auto result = mProcess->threads.emplace(tid, std::make_unique<Thread>(tid));
             inserted = result.second;
-            if(alreadyRunning)
-                result.first->second->SetRunning(true);
-            else if(inserted && fromClone)
+            if(alreadyRunning || (inserted && fromClone))
             {
-                // Not in ptrace-stop until the kernel's initial SIGSTOP lands.
+                // Not in ptrace-stop until the kernel's initial PTRACE_EVENT_STOP lands.
                 result.first->second->SetRunning(true);
-                result.first->second->SetPendingSigstop(true);
             }
         }
 
@@ -98,6 +96,7 @@ namespace ElfBug
         {
             std::lock_guard pauseLock(mPauseMutex);
             mPendingSuspend.erase(tid);
+            mPendingInterrupts.erase(tid);
             mPendingResume.erase(tid);
         }
 

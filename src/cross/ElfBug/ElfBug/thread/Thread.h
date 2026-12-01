@@ -109,10 +109,6 @@ namespace ElfBug
             return mWaitReason;
         }
 
-        // Our SIGSTOP queued behind the thread's own stop; consume before single-stepping.
-        void SetPendingSigstop(const bool pending) { mPendingSigstop = pending; }
-        [[nodiscard]] bool PendingSigstop() const { return mPendingSigstop; }
-
         // Hit just before the sweep froze it; reported on the next resume.
         void SetPendingBreakpoint(const ptr address)
         {
@@ -153,7 +149,6 @@ namespace ElfBug
         std::atomic<uint32> mSuspendCount{0};
         mutable std::mutex mWaitReasonMutex;
         std::string mWaitReason;
-        bool mPendingSigstop = false;
         bool mHasPendingBreakpoint = false;
         ptr mPendingBreakpoint = 0;
         std::optional<ptr> mLiftedBreakpoint;

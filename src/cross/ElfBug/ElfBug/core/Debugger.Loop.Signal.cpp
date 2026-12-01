@@ -61,8 +61,6 @@ namespace ElfBug
     {
         switch(signal)
         {
-        case SIGSTOP:
-            return false;
         case SIGSEGV:
         case SIGBUS:
         case SIGFPE:
@@ -107,21 +105,6 @@ namespace ElfBug
         }
     }
 
-    bool StopShouldQueue(const int status, const bool haveInfo, const siginfo_t & info,
-                         int & signal, ptr & address)
-    {
-        if(PtraceEvent(status) != 0 || !haveInfo)
-            return false;
-
-        const int sig = WSTOPSIG(status);
-        if(!SweepShouldQueue(sig, info.si_code > 0))
-            return false;
-
-        signal = sig;
-        address = FaultAddress(sig, info);
-        return true;
-    }
-
     bool StopInfo::IsForeignTrap() const
     {
         return kind == StopKind::Trap && haveSiginfo && ForeignTrapShouldQueue(code, siginfo);
@@ -132,7 +115,7 @@ namespace ElfBug
         return kind == StopKind::Signal && haveSiginfo && SweepShouldQueue(code, siginfo.si_code > 0);
     }
 
-    StopInfo InspectStop(const pid_t tid, const int status)
+    StopInfo DecodeStop(const int status, const bool haveSiginfo, const siginfo_t & info, const int siginfoErrno)
     {
         StopInfo stop;
         if(WIFEXITED(status))
@@ -152,28 +135,28 @@ namespace ElfBug
 
         stop.code = WSTOPSIG(status);
         stop.ptraceEvent = PtraceEvent(status);
+        if(stop.ptraceEvent == PTRACE_EVENT_STOP)
+        {
+            stop.kind = stop.code == SIGTRAP ? StopKind::Interrupt : StopKind::GroupStop;
+            return stop;
+        }
         if(stop.ptraceEvent != 0)
         {
             stop.kind = StopKind::PtraceEvent;
             return stop;
         }
-        if(stop.code == SIGSTOP)
-        {
-            stop.kind = StopKind::Sigstop;
-            return stop;
-        }
 
-        errno = 0;
-        if(ptrace(PTRACE_GETSIGINFO, tid, nullptr, &stop.siginfo) != -1)
+        if(haveSiginfo)
         {
             stop.haveSiginfo = true;
+            stop.siginfo = info;
             stop.kernelFault = KernelFault(stop.code, stop.siginfo);
             stop.faultAddress = FaultAddress(stop.code, stop.siginfo);
             stop.kind = (stop.code == SIGTRAP && stop.siginfo.si_code > 0) ? StopKind::Trap : StopKind::Signal;
             return stop;
         }
 
-        if(errno == EINVAL)
+        if(siginfoErrno == EINVAL)
         {
             stop.kind = StopKind::GroupStop;
             return stop;
@@ -181,6 +164,21 @@ namespace ElfBug
 
         stop.kind = stop.code == SIGTRAP ? StopKind::Trap : StopKind::Signal;
         return stop;
+    }
+
+    StopInfo InspectStop(const pid_t tid, const int status)
+    {
+        if(!WIFSTOPPED(status) || PtraceEvent(status) != 0)
+        {
+            const siginfo_t empty{};
+            return DecodeStop(status, false, empty, 0);
+        }
+
+        siginfo_t info{};
+        errno = 0;
+        const bool haveInfo = ptrace(PTRACE_GETSIGINFO, tid, nullptr, &info) != -1;
+        const int err = haveInfo ? 0 : errno;
+        return DecodeStop(status, haveInfo, info, err);
     }
 
     bool Debugger::claimBreakpointTrap(Thread* thread, const StopInfo & stop)
@@ -209,6 +207,9 @@ namespace ElfBug
             return;
 
         const StopInfo stop = InspectStop(thread->tid, status);
+        if(thread->IsSingleStepping() && thread->StepsPushf() && stop.kind == StopKind::Trap)
+            maskPushedTrapFlag(thread);
+
         const bool ours = claimBreakpointTrap(thread, stop);
 
         if(stop.ShouldQueueOnSweep())
@@ -228,151 +229,6 @@ namespace ElfBug
         }
         const pid_t child = static_cast<pid_t>(newTid);
         createThreadEvent(child, ThreadGroupId(child), true);
-    }
-
-    bool Debugger::swallowPendingSigstop(const pid_t tid)
-    {
-        if(!mProcess)
-            return true;
-
-        Thread* thread = nullptr;
-        {
-            std::shared_lock lock(mProcessMutex);
-            thread = mProcess->FindThread(tid);
-        }
-        if(!thread || !thread->PendingSigstop())
-            return true;
-
-        // Restarting a thread that is not in ptrace-stop fails. Never clear the flag on a path
-        // that did not see the signal: the caller reads it to decide on the SIGCONT.
-        bool inPtraceStop = false;
-        {
-            std::shared_lock lock(mProcessMutex);
-            inPtraceStop = !thread->IsRunning();
-        }
-
-        constexpr int kDrainAttempts = 32;
-        for(int attempt = 0; attempt < kDrainAttempts; attempt++)
-        {
-            if(inPtraceStop && ptrace(PTRACE_CONT, tid, nullptr, nullptr) == -1)
-            {
-                if(errno != ESRCH)
-                    return true;
-                inPtraceStop = false;
-            }
-
-            int status = 0;
-            const WaitResult waited = WaitForStop(tid, status);
-            if(waited == WaitResult::TimedOut)
-            {
-                std::unique_lock lock(mProcessMutex);
-                thread->SetRunning(true);
-                return false;
-            }
-            if(waited != WaitResult::Stopped)
-                return false;
-
-            inPtraceStop = true;
-
-            if(WIFEXITED(status) || WIFSIGNALED(status))
-            {
-                const int code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
-                if(tid == mMainPid.load(std::memory_order_relaxed))
-                {
-                    exitProcessEvent(tid, code);
-                    mIsRunning.store(false, std::memory_order_release);
-                }
-                else
-                {
-                    exitThreadEvent(tid);
-                }
-                return false;
-            }
-
-            if(!WIFSTOPPED(status))
-                continue;
-
-            const int sig = WSTOPSIG(status);
-            if(sig == SIGSTOP)
-            {
-                std::unique_lock lock(mProcessMutex);
-                thread->SetPendingSigstop(false);
-                thread->SetRunning(false);
-                return true;
-            }
-
-            const int event = PtraceEvent(status);
-            if(event == PTRACE_EVENT_CLONE)
-            {
-                registerClone(tid);
-                continue;
-            }
-            if(event == PTRACE_EVENT_EXEC)
-            {
-                const bool followed = applyExec(tid);
-                Thread* current = nullptr;
-                {
-                    std::shared_lock lock(mProcessMutex);
-                    if(mProcess)
-                        current = mProcess->FindThread(tid);
-                }
-                // A sibling's exec replaces the leader record, and the owed SIGSTOP dies with the old leader.
-                const bool replaced = current != thread;
-                if(!followed)
-                {
-                    if(replaced)
-                        tgkill(mMainPid.load(std::memory_order_relaxed), tid, SIGSTOP);
-                    mPauseRequested.store(true, std::memory_order_release);
-                    if(ptrace(PTRACE_CONT, tid, nullptr, nullptr) != -1 && current)
-                    {
-                        std::unique_lock lock(mProcessMutex);
-                        current->SetPendingSigstop(false);
-                        current->SetRunning(true);
-                    }
-                    return false;
-                }
-                if(replaced)
-                    return true;
-                continue;
-            }
-            if(event != 0)
-                continue;
-
-            const StopInfo stop = InspectStop(tid, status);
-            bool ours = false;
-            if(stop.kind == StopKind::Trap && readRegisters(thread))
-                ours = claimBreakpointTrap(thread, stop);
-
-            if(thread->PendingSignal() == 0)
-            {
-                int signal = 0;
-                ptr address = 0;
-                if(stop.ShouldQueueOnSweep())
-                {
-                    signal = stop.code;
-                    address = stop.faultAddress;
-                }
-                else if(!ours && stop.IsForeignTrap())
-                {
-                    signal = SIGTRAP;
-                }
-                if(signal != 0)
-                {
-                    const SignalDecision decision = decideSignal(signal, tid, stop.kernelFault, false);
-                    const ParkedSignal state = decision.stop ? ParkedSignal::Reported : ParkedSignal::Filtered;
-                    if(decision.deliver != 0)
-                        thread->SetPendingSignal(OwedSignal(decision.deliver, state, stop.Info(), address));
-                }
-            }
-        }
-
-        cbInternalError("timed out draining pending SIGSTOP for thread " + std::to_string(tid));
-        if(inPtraceStop && ptrace(PTRACE_CONT, tid, nullptr, nullptr) != -1)
-        {
-            std::unique_lock lock(mProcessMutex);
-            thread->SetRunning(true);
-        }
-        return false;
     }
 
     void Debugger::reportLeaderExit(const int exitCode)
@@ -433,18 +289,16 @@ namespace ElfBug
                         stopped->SetRunning(false);
                 };
 
-                bool alreadyOwed = false;
                 {
                     const std::string reason = readWaitReason(tgid, tid);
                     std::unique_lock lock(mProcessMutex);
                     if(!thread->IsSuspended())
                         thread->SetWaitReason(reason);
-                    alreadyOwed = thread->PendingSigstop();
                 }
-                if(!alreadyOwed && tgkill(tgid, tid, SIGSTOP) == -1)
+                if(ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == -1)
                 {
                     if(errno != ESRCH)
-                        cbInternalError("tgkill() failed: " + std::string(strerror(errno)));
+                        cbInternalError("PTRACE_INTERRUPT failed: " + std::string(strerror(errno)));
                     markStopped();
                     continue;
                 }
@@ -456,10 +310,6 @@ namespace ElfBug
                     timedOut.insert(tid);
                     cbInternalError("thread " + std::to_string(tid) +
                                     " did not stop; it may be stuck in uninterruptible I/O");
-                    {
-                        std::unique_lock lock(mProcessMutex);
-                        thread->SetPendingSigstop(true);
-                    }
                     continue;
                 }
                 if(waited == WaitResult::Gone)
@@ -480,21 +330,18 @@ namespace ElfBug
                     continue;
                 }
 
-                const int event = PtraceEvent(status);
-                if(WSTOPSIG(status) == SIGTRAP && event != 0)
+                const StopInfo stop = InspectStop(tid, status);
+                if(stop.kind == StopKind::PtraceEvent)
                 {
-                    if(event == PTRACE_EVENT_CLONE)
+                    if(stop.ptraceEvent == PTRACE_EVENT_CLONE)
                         registerClone(tid);
-                    else if(event == PTRACE_EVENT_EXEC && tid == tgid)
+                    else if(stop.ptraceEvent == PTRACE_EVENT_EXEC && tid == tgid)
                     {
                         if(!applyExec(tid))
                             rejectedExec = true;
                         std::unique_lock lock(mProcessMutex);
                         if(Thread* execed = mProcess->FindThread(tid))
-                        {
                             execed->SetRunning(false);
-                            execed->SetPendingSigstop(execed == thread);
-                        }
                         continue;
                     }
 
@@ -504,26 +351,19 @@ namespace ElfBug
                             cbInternalError("PTRACE_CONT failed: " + std::string(strerror(errno)));
                         markStopped();
                     }
-                    else if(event == PTRACE_EVENT_EXIT)
+                    else if(stop.ptraceEvent == PTRACE_EVENT_EXIT)
                     {
                         markStopped();
-                    }
-                    else
-                    {
-                        std::unique_lock lock(mProcessMutex);
-                        if(Thread* owed = mProcess->FindThread(tid))
-                            owed->SetPendingSigstop(true);
                     }
                     continue;
                 }
 
-                const bool ownReason = WSTOPSIG(status) != SIGSTOP;
+                const bool ownReason = stop.kind == StopKind::Trap || stop.kind == StopKind::Signal;
                 {
                     std::unique_lock lock(mProcessMutex);
                     thread->SetRunning(false);
                     if(ownReason && !thread->IsSuspended())
                         thread->SetWaitReason({});
-                    thread->SetPendingSigstop(ownReason);
                 }
                 if(ownReason)
                     repairStoppedThread(thread, status);
@@ -634,7 +474,7 @@ namespace ElfBug
     {
         const StopInfo stop = InspectStop(tid, status);
 
-        if(stop.kind == StopKind::Sigstop && mProcess)
+        if(stop.kind == StopKind::Interrupt && mProcess)
         {
             bool known = false;
             {
@@ -659,8 +499,6 @@ namespace ElfBug
                 wasRunning = mThread->IsRunning();
                 suspended = mThread->IsSuspended();
                 mThread->SetRunning(false);
-                if(stop.kind == StopKind::Sigstop)
-                    mThread->SetPendingSigstop(false);
             }
         }
 
@@ -672,11 +510,11 @@ namespace ElfBug
         case StopKind::Trap:
             handleTrap(tid, stop, wasRunning);
             break;
-        case StopKind::Sigstop:
-            handleSigstop(tid, wasRunning, suspended);
+        case StopKind::Interrupt:
+        case StopKind::GroupStop:
+            handleInterrupt(tid, wasRunning, suspended);
             break;
         case StopKind::Signal:
-        case StopKind::GroupStop:
             reportSignal(tid, stop, wasRunning);
             break;
         default:
@@ -684,7 +522,7 @@ namespace ElfBug
         }
     }
 
-    void Debugger::handleSigstop(const pid_t tid, const bool wasRunning, const bool suspended)
+    void Debugger::handleInterrupt(const pid_t tid, const bool wasRunning, const bool suspended)
     {
         {
             bool requestedStop = false;
@@ -705,7 +543,6 @@ namespace ElfBug
                 {
                     if(!anyThreadRunning())
                     {
-                        mPauseRequested.store(false, std::memory_order_release);
                         readRegisters(mThread);
                         beginPause();
                         cbPaused();
@@ -765,7 +602,7 @@ namespace ElfBug
         }
         else if(mThread && mThread->IsSingleStepping())
         {
-            // Not our SIGSTOP: the step is still owed, so re-issue it.
+            // Leftover interrupt or group-stop before the step ran: re-issue the step.
             reissueStep(tid, 0);
         }
         else if(!suspended && (!mAllStopped || wasRunning || !mThread))
@@ -774,18 +611,18 @@ namespace ElfBug
         }
     }
 
-    Debugger::SignalDecision Debugger::decideSignal(const int signal, const pid_t tid, const bool fault, const bool groupStop)
+    Debugger::SignalDecision Debugger::decideSignal(const int signal, const pid_t tid, const bool fault)
     {
         const SignalFilter filter = mSignals.Get(signal);
-        const bool deliver = !groupStop && (filter.pass || (fault && !filter.stop));
-        if(!filter.stop && filter.log && !groupStop)
+        const bool deliver = filter.pass || (fault && !filter.stop);
+        if(!filter.stop && filter.log)
             cbSignalFiltered(signal, tid, deliver);
         return {filter.stop, deliver ? signal : 0};
     }
 
     Debugger::SignalDecision Debugger::decideParkedSignal(const Thread* thread)
     {
-        return decideSignal(thread->PendingSignal(), thread->tid, false, false);
+        return decideSignal(thread->PendingSignal(), thread->tid, false);
     }
 
     void Debugger::resolveUndecidedSignal(Thread* thread)
@@ -805,8 +642,7 @@ namespace ElfBug
     void Debugger::reportSignal(const pid_t tid, const StopInfo & stop, const bool wasRunning)
     {
         const int sig = stop.code;
-        const bool groupStop = stop.kind == StopKind::GroupStop;
-        const SignalDecision decision = decideSignal(sig, tid, stop.kernelFault, groupStop);
+        const SignalDecision decision = decideSignal(sig, tid, stop.kernelFault);
         const int deliver = decision.deliver;
         const siginfo_t* info = stop.Info();
         if(!decision.stop)
@@ -934,25 +770,6 @@ namespace ElfBug
         const bool stepsPushf = mProcess->ClassifyStepOverAt(addr, next) == StepOverKind::Pushf;
         const bool lifted = mProcess->DisarmBreakpointByte(addr);
 
-        if(!swallowPendingSigstop(tid))
-        {
-            if(lifted && mProcess)
-                mProcess->RearmBreakpointByte(addr);
-            return StepOff::Consumed;
-        }
-
-        if(owed.Signal() == 0 && thread->Owed().Decided() && !OwedFault(thread->Owed()))
-        {
-            OwedSignal drained;
-            {
-                std::unique_lock lock(mProcessMutex);
-                drained = thread->TakePendingSignal();
-            }
-            if(lifted)
-                mProcess->RearmBreakpointByte(addr);
-            return deferStepOff(thread, addr, drained.Signal(), drained.Info());
-        }
-
         for(;;)
         {
             bool leftStopped = false;
@@ -1062,8 +879,9 @@ namespace ElfBug
                     return StepOff::Consumed;
                 }
 
-                if(stop.kind == StopKind::Sigstop)
+                if(stop.kind == StopKind::Interrupt || stop.kind == StopKind::GroupStop)
                 {
+                    owed = {};
                     bool requestedSuspend = false;
                     bool suspended = false;
                     {
@@ -1076,8 +894,7 @@ namespace ElfBug
                         }
                     }
                     {
-                        std::unique_lock lock(mProcessMutex);
-                        thread->SetPendingSigstop(false);
+                        std::shared_lock lock(mProcessMutex);
                         suspended = thread->IsSuspended();
                     }
                     if(mPauseRequested.load(std::memory_order_acquire))
@@ -1087,8 +904,6 @@ namespace ElfBug
                         {
                             std::unique_lock lock(mProcessMutex);
                             thread->SetAtBreakpoint(thread->registers.Gip() == addr);
-                            if(owed.Signal() != 0)
-                                thread->SetPendingSignal(owed);
                         }
                         mPendingStops.push_back({tid, stepStatus});
                         return StepOff::Interrupted;
@@ -1100,8 +915,6 @@ namespace ElfBug
                         {
                             std::unique_lock lock(mProcessMutex);
                             thread->SetAtBreakpoint(thread->registers.Gip() == addr);
-                            if(owed.Signal() != 0)
-                                thread->SetPendingSignal(owed);
                         }
                         return StepOff::Parked;
                     }
@@ -1113,9 +926,9 @@ namespace ElfBug
                     return StepOff::Stepped;
                 }
 
-                if(stop.kind == StopKind::Signal || stop.kind == StopKind::GroupStop)
+                if(stop.kind == StopKind::Signal)
                 {
-                    const SignalDecision decision = decideSignal(stop.code, tid, stop.kernelFault, stop.kind == StopKind::GroupStop);
+                    const SignalDecision decision = decideSignal(stop.code, tid, stop.kernelFault);
                     if(!decision.stop)
                     {
                         owed = {};

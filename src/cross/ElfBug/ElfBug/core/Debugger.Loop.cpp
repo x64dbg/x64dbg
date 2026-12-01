@@ -1,11 +1,17 @@
 #include <ElfBug/core/Debugger.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/ptrace.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -14,6 +20,104 @@ namespace ElfBug
     namespace
     {
         constexpr auto kPauseTickInterval = std::chrono::milliseconds(10);
+        constexpr std::size_t kMaxSigchldSlots = 32;
+
+        struct SigchldSlot
+        {
+            std::atomic<bool> inUse{false};
+            std::atomic<int> fd{-1};
+        };
+
+        SigchldSlot gSigchldSlots[kMaxSigchldSlots];
+        struct sigaction gPrevSigchld{};
+        bool gSigchldInstalled = false;
+        std::mutex gSigchldMutex;
+
+        void drainEventFd(const int fd)
+        {
+            uint64_t value = 0;
+            while(read(fd, &value, sizeof(value)) == -1 && errno == EINTR)
+            {
+            }
+        }
+
+        void sigchldHandler(const int sig, siginfo_t* info, void* uctx)
+        {
+            const int savedErrno = errno;
+            constexpr uint64_t one = 1;
+            for(const SigchldSlot & slot : gSigchldSlots)
+            {
+                if(!slot.inUse.load(std::memory_order_acquire))
+                    continue;
+                const int fd = slot.fd.load(std::memory_order_relaxed);
+                if(fd >= 0)
+                {
+                    const ssize_t ignored = write(fd, &one, sizeof(one));
+                    (void)ignored;
+                }
+            }
+
+            if((gPrevSigchld.sa_flags & SA_SIGINFO) != 0 && gPrevSigchld.sa_sigaction)
+                gPrevSigchld.sa_sigaction(sig, info, uctx);
+            else if(gPrevSigchld.sa_handler && gPrevSigchld.sa_handler != SIG_DFL && gPrevSigchld.sa_handler != SIG_IGN)
+                gPrevSigchld.sa_handler(sig);
+
+            errno = savedErrno;
+        }
+
+        class ScopedSigchldSlot
+        {
+        public:
+            ScopedSigchldSlot()
+            {
+                std::lock_guard lock(gSigchldMutex);
+                if(!gSigchldInstalled)
+                {
+                    sigaction(SIGCHLD, nullptr, &gPrevSigchld);
+                    struct sigaction sa{};
+                    sa.sa_sigaction = sigchldHandler;
+                    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+                    sigemptyset(&sa.sa_mask);
+                    sigaction(SIGCHLD, &sa, nullptr);
+                    gSigchldInstalled = true;
+                }
+
+                for(std::size_t i = 0; i < kMaxSigchldSlots; ++i)
+                {
+                    if(gSigchldSlots[i].inUse.load(std::memory_order_relaxed))
+                        continue;
+
+                    int fd = gSigchldSlots[i].fd.load(std::memory_order_relaxed);
+                    if(fd < 0)
+                    {
+                        fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+                        if(fd < 0)
+                            return;
+                        gSigchldSlots[i].fd.store(fd, std::memory_order_release);
+                    }
+                    drainEventFd(fd);
+                    gSigchldSlots[i].inUse.store(true, std::memory_order_release);
+                    mIndex = i;
+                    mFd = fd;
+                    return;
+                }
+            }
+
+            ~ScopedSigchldSlot()
+            {
+                if(mIndex < kMaxSigchldSlots)
+                    gSigchldSlots[mIndex].inUse.store(false, std::memory_order_release);
+            }
+
+            ScopedSigchldSlot(const ScopedSigchldSlot &) = delete;
+            ScopedSigchldSlot & operator=(const ScopedSigchldSlot &) = delete;
+
+            [[nodiscard]] int Fd() const { return mFd; }
+
+        private:
+            std::size_t mIndex = kMaxSigchldSlots;
+            int mFd = -1;
+        };
     }
 
     void Debugger::beginPause()
@@ -24,6 +128,10 @@ namespace ElfBug
         mAllStopped = true;
 
         std::lock_guard lock(mPauseMutex);
+        mPauseRequested.store(false, std::memory_order_release);
+        mPendingSuspend.clear();
+        mPendingInterrupts.clear();
+        mPendingResume.clear();
         mPaused.store(true, std::memory_order_release);
     }
 
@@ -445,13 +553,6 @@ namespace ElfBug
             {
                 mStepPending.store(false, std::memory_order_release);
                 resolveUndecidedSignal(mThread);
-
-                if(!swallowPendingSigstop(pid))
-                {
-                    restoreSourceByte(pid);
-                    abandonAllStop(pid);
-                    return;
-                }
             }
 
             if(stepping && HidesHandler(mThread->Owed()))
@@ -581,8 +682,146 @@ namespace ElfBug
         }
     }
 
+    void Debugger::drainTracerRequests()
+    {
+        if(!mProcess || mStopRequested.load(std::memory_order_acquire))
+            return;
+
+        auto pickActiveThread = [&]() -> Thread*
+        {
+            std::unique_lock lock(mProcessMutex);
+            if(!mProcess || mProcess->threads.empty())
+            {
+                mThread = nullptr;
+                return nullptr;
+            }
+            if(mThread && mProcess->FindThread(mThread->tid) == mThread && !mThread->IsSuspended())
+                return mThread;
+            if(Thread* leader = mProcess->FindThread(mMainPid.load(std::memory_order_relaxed)); leader && !leader->IsSuspended())
+            {
+                mThread = leader;
+                return mThread;
+            }
+            for(const auto & [tid, thread] : mProcess->threads)
+            {
+                if(!thread->IsSuspended())
+                {
+                    mThread = thread.get();
+                    return mThread;
+                }
+            }
+            if(!mThread || mProcess->FindThread(mThread->tid) != mThread)
+                mThread = mProcess->threads.begin()->second.get();
+            return mThread;
+        };
+
+        if(mPauseRequested.exchange(false, std::memory_order_acq_rel))
+        {
+            {
+                std::lock_guard pauseLock(mPauseMutex);
+                mPendingSuspend.clear();
+                mPendingInterrupts.clear();
+            }
+            if(!stopAllThreads(0))
+                return;
+
+            Thread* active = pickActiveThread();
+            if(active)
+            {
+                readRegisters(active);
+                abandonSingleStep(active->tid);
+                cancelStepOverIfOwner(active->tid);
+                beginPause();
+                cbPaused();
+                requestPause(active->tid);
+            }
+            return;
+        }
+
+        std::vector<pid_t> interrupts;
+        {
+            std::lock_guard pauseLock(mPauseMutex);
+            interrupts.assign(mPendingInterrupts.begin(), mPendingInterrupts.end());
+            mPendingInterrupts.clear();
+        }
+        for(const pid_t tid : interrupts)
+        {
+            bool shouldInterrupt = false;
+            {
+                std::shared_lock lock(mProcessMutex);
+                Thread* thread = mProcess ? mProcess->FindThread(tid) : nullptr;
+                shouldInterrupt = thread && thread->IsRunning();
+            }
+            if(shouldInterrupt && ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == -1 && errno != ESRCH)
+                cbInternalError("PTRACE_INTERRUPT failed: " + std::string(strerror(errno)));
+        }
+
+        bool hasResumes = false;
+        {
+            std::lock_guard pauseLock(mPauseMutex);
+            hasResumes = !mPendingResume.empty();
+        }
+        if(hasResumes)
+        {
+            if(pendingResumeNeedsAllStop())
+            {
+                {
+                    std::lock_guard pauseLock(mPauseMutex);
+                    mPendingResume.clear();
+                }
+                if(!stopAllThreads(0))
+                    return;
+                if(Thread* active = pickActiveThread())
+                    requestPause(active->tid);
+                return;
+            }
+            drainPendingResumes();
+        }
+    }
+
+    pid_t Debugger::waitForNextEvent(const int childEventFd, int & status)
+    {
+        const pid_t pid = WaitPidNoIntr(-1, &status, __WALL | __WNOTHREAD | WNOHANG);
+        if(pid > 0)
+            return pid;
+        if(pid == -1)
+        {
+            if(errno == ECHILD)
+                mIsRunning.store(false, std::memory_order_release);
+            return -1;
+        }
+
+        struct pollfd fds[2] = {
+            { childEventFd, POLLIN, 0 },
+            { mCmdEventFd, POLLIN, 0 },
+        };
+        const nfds_t count = mCmdEventFd >= 0 ? 2 : 1;
+        if(poll(fds, count, -1) > 0)
+        {
+            if((fds[0].revents & POLLIN) != 0)
+                drainEventFd(childEventFd);
+            if(count > 1 && (fds[1].revents & POLLIN) != 0)
+                drainEventFd(mCmdEventFd);
+        }
+        return 0;
+    }
+
     void Debugger::debugLoop()
     {
+        sigset_t chldSet;
+        sigemptyset(&chldSet);
+        sigaddset(&chldSet, SIGCHLD);
+        pthread_sigmask(SIG_UNBLOCK, &chldSet, nullptr);
+
+        ScopedSigchldSlot sigchldSlot;
+        const int childEventFd = sigchldSlot.Fd();
+        if(childEventFd < 0)
+        {
+            cbInternalError("failed to initialize SIGCHLD eventfd");
+            mIsRunning.store(false, std::memory_order_release);
+            return;
+        }
+
         if(!(mAttachPid != 0 ? attachToProcess() : startLaunchedProcess()))
         {
             mIsRunning.store(false, std::memory_order_release);
@@ -623,16 +862,13 @@ namespace ElfBug
             }
             else
             {
-                pid = waitpid(-1, &status, __WALL | __WNOTHREAD);
-                if(pid == -1)
-                {
-                    if(errno == ECHILD)
-                    {
-                        mIsRunning.store(false, std::memory_order_release);
-                        break;
-                    }
+                drainTracerRequests();
+                if(mPendingPauseTid != 0 || !mIsRunning.load(std::memory_order_acquire))
                     continue;
-                }
+
+                pid = waitForNextEvent(childEventFd, status);
+                if(pid <= 0)
+                    continue;
             }
 
             if(WIFEXITED(status) || WIFSIGNALED(status))

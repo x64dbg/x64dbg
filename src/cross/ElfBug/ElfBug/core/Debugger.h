@@ -62,15 +62,12 @@ namespace ElfBug
 
     WaitResult WaitForStop(pid_t tid, int & status);
 
-    bool StopShouldQueue(int status, bool haveInfo, const siginfo_t & info,
-                         int & signal, ptr & address);
-
     enum class StopKind
     {
         Exited,
         Terminated,
         PtraceEvent,
-        Sigstop,
+        Interrupt,
         GroupStop,
         Trap,
         Signal,
@@ -92,6 +89,7 @@ namespace ElfBug
         [[nodiscard]] bool ShouldQueueOnSweep() const;
     };
 
+    StopInfo DecodeStop(int status, bool haveSiginfo, const siginfo_t & info, int siginfoErrno = 0);
     StopInfo InspectStop(pid_t tid, int status);
 
     class Debugger
@@ -163,12 +161,13 @@ namespace ElfBug
         bool launchChild();
         bool startLaunchedProcess();
         bool attachToProcess();
-        void interruptRunningThread(pid_t tgid);
-        bool interruptRunningThreadLocked(pid_t tgid, pid_t except);
+        void wakeTracer() const;
+        void drainTracerRequests();
+        pid_t waitForNextEvent(int childEventFd, int & status);
         void reapDetachedChildren();
         void detachFromProcess();
         void handleSignal(pid_t tid, int status);
-        void handleSigstop(pid_t tid, bool wasRunning, bool suspended);
+        void handleInterrupt(pid_t tid, bool wasRunning, bool suspended);
         void handlePtraceEvent(pid_t tid, int event);
         void handleTrap(pid_t tid, const StopInfo & stop, bool wasRunning);
         void pauseAndResume(pid_t reported);
@@ -204,7 +203,6 @@ namespace ElfBug
         bool resumeStoppedThread(pid_t tid);
         void continueUnlessSuspended(pid_t tid);
         void leaveParked(pid_t tid);
-        bool swallowPendingSigstop(pid_t tid);
         enum class ContinueResult
         {
             Continued,
@@ -239,7 +237,7 @@ namespace ElfBug
             int deliver = 0; // the signal to inject on resume, or 0
         };
         // Logs a signal that does not stop and has log on.
-        [[nodiscard]] SignalDecision decideSignal(int signal, pid_t tid, bool fault, bool groupStop);
+        [[nodiscard]] SignalDecision decideSignal(int signal, pid_t tid, bool fault);
         // A sweep never parks a kernel fault, so it is decided as no fault.
         [[nodiscard]] SignalDecision decideParkedSignal(const Thread* thread);
         // Before a step, resolves an undecided parked signal in place unless it should stop.
@@ -300,10 +298,10 @@ namespace ElfBug
         void registerClone(pid_t parent);
         void exitThreadEvent(pid_t tid);
         void releaseForeignClone(pid_t tid, pid_t tgid, bool running);
-        // Brings a thread a failed drain left running back to a stop we waited on.
-        WaitResult restopForDetach(pid_t tid, pid_t tgid, bool owed, std::vector<OwedSignal> & signals);
+        // Stops a running thread so it can be detached.
+        WaitResult restopForDetach(pid_t tid, pid_t tgid, bool sendInterrupt, std::vector<OwedSignal> & signals);
         // Keeps the thread traced until it reaches a stop it can be detached from.
-        void releaseRunningThread(pid_t tid, pid_t tgid, bool owed, std::vector<OwedSignal> signals);
+        void releaseRunningThread(pid_t tid, pid_t tgid, bool sendInterrupt, std::vector<OwedSignal> signals);
         void releaseThread(pid_t tid, pid_t tgid, const std::vector<OwedSignal> & signals);
 
         std::atomic<bool> mIsRunning{false};
@@ -317,10 +315,13 @@ namespace ElfBug
         pid_t mPendingPauseTid = 0;
         std::unordered_set<pid_t> mUnregisteredRunning;
         bool mAllStopped = false;
-        // Tids whose next SIGSTOP came from SetThreadSuspended. Guarded by mPauseMutex.
+        // Tids whose next PTRACE_INTERRUPT stop came from SetThreadSuspended. Guarded by mPauseMutex.
         std::unordered_set<pid_t> mPendingSuspend;
+        // Tids waiting for the tracer thread to issue PTRACE_INTERRUPT. Guarded by mPauseMutex.
+        std::unordered_set<pid_t> mPendingInterrupts;
         // Resume requests for a tid whose count reached zero while running. Guarded by mPauseMutex.
         std::unordered_set<pid_t> mPendingResume;
+        int mCmdEventFd = -1;
         std::atomic<bool> mPauseRequested{false};
         std::atomic<bool> mStopRequested{false};
         std::atomic<bool> mDetachRequested{false};
