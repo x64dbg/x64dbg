@@ -55,7 +55,8 @@ namespace ElfBug
 
         ResolvedImage openImage(const pid_t pid, const ImageRequest & request, bool & mapFilesDenied)
         {
-            ResolvedImage result{request.file};
+            ResolvedImage result;
+            result.file = request.file;
             int fd = -1;
             if(!mapFilesDenied)
             {

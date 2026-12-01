@@ -410,12 +410,12 @@ void MainWindow::startDebugSession(const bool attached, std::function<bool()> in
     mSessionCancelled = std::make_shared<std::atomic<bool>>(false);
 
     // Init/Attach and Start must run on the same thread (ptrace tracer affinity).
-    mDebugThread = QThread::create([provider = mAdapter, cancelled = mSessionCancelled, init = std::move(init)]()
+    mDebugThread = QThread::create([adapter = mAdapter, cancelled = mSessionCancelled, init = std::move(init)]()
     {
         if(init() && !cancelled->load())
-            provider->start();
+            adapter->start();
         // A loop that never reached a session fires no terminal event, so nothing
-        // else takes the provider back down.
+        // else takes the memory provider back down.
         DbgSetMemoryProvider(nullptr);
     });
     mDebugThread->start();
@@ -429,11 +429,11 @@ void MainWindow::onOpen()
 
     onLogMessage(QString("[x64dbg] Launching: %1").arg(path));
     const QByteArray pathBytes = path.toUtf8();
-    startDebugSession(false, [provider = mAdapter, pathBytes]()
+    startDebugSession(false, [adapter = mAdapter, pathBytes]()
     {
-        if(provider->launch(pathBytes.constData()))
+        if(adapter->launch(pathBytes.constData()))
             return true;
-        emit provider->logMessage("[x64dbg] Failed to launch process");
+        emit adapter->logMessage("[x64dbg] Failed to launch process");
         return false;
     });
 }
@@ -448,9 +448,9 @@ void MainWindow::onAttach()
     if(!endCurrentSession() || !canStartSession())
         return;
 
-    startDebugSession(true, [provider = mAdapter, pid]()
+    startDebugSession(true, [adapter = mAdapter, pid]()
     {
-        return provider->attach(pid);
+        return adapter->attach(pid);
     });
 }
 

@@ -29,7 +29,7 @@ namespace ElfBug
         };
 
         SigchldSlot gSigchldSlots[kMaxSigchldSlots];
-        struct sigaction gPrevSigchld{};
+        struct sigaction gPrevSigchld {};
         bool gSigchldInstalled = false;
         std::mutex gSigchldMutex;
 
@@ -74,7 +74,7 @@ namespace ElfBug
                 if(!gSigchldInstalled)
                 {
                     sigaction(SIGCHLD, nullptr, &gPrevSigchld);
-                    struct sigaction sa{};
+                    struct sigaction sa {};
                     sa.sa_sigaction = sigchldHandler;
                     sa.sa_flags = SA_SIGINFO | SA_RESTART;
                     sigemptyset(&sa.sa_mask);
@@ -645,7 +645,8 @@ namespace ElfBug
             return -1;
         }
 
-        struct pollfd fds[2] = {
+        struct pollfd fds[2] =
+        {
             { childEventFd, POLLIN, 0 },
             { mCmdEventFd, POLLIN, 0 },
         };

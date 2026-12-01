@@ -53,7 +53,8 @@ namespace
         {
             const size_t comma = text.find(',');
             std::string_view entry = text.substr(0, comma);
-            text = comma == std::string_view::npos ? std::string_view{} : text.substr(comma + 1);
+            text = comma == std::string_view::npos ? std::string_view{} :
+                   text.substr(comma + 1);
             if(entry.empty())
                 continue;
 
@@ -63,7 +64,8 @@ namespace
             {
                 const size_t colon = entry.find(':');
                 parts[count++] = trimWs(entry.substr(0, colon));
-                entry = colon == std::string_view::npos ? std::string_view{} : entry.substr(colon + 1);
+                entry = colon == std::string_view::npos ? std::string_view{} :
+                        entry.substr(colon + 1);
             }
             if(count != 4 || !entry.empty())
                 continue;
