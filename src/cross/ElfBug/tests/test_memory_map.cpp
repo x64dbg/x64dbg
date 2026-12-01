@@ -709,26 +709,27 @@ TEST_CASE("Region view names the sections in each module region", "[memorymap][p
 
     const auto sections = ReadImageSections(target.Path());
     const uint64_t bias = target.Bias();
-    const auto expectedInfo = [&](const MemoryPage & page)
+    const auto expectedSections = [&](const MemoryPage & page)
     {
-        std::string info = page.base == exeBase ? "mem_map_target" : "";
+        std::string out;
         for(const auto & section : sections)
         {
             const uint64_t start = bias + section.address;
             if(start + section.size <= page.base || start >= page.base + page.size)
                 continue;
-            if(!info.empty())
-                info += ",";
-            info += " \"" + section.name + "\"";
+            if(!out.empty())
+                out += ", ";
+            out += "\"" + section.name + "\"";
         }
-        return info;
+        return out;
     };
 
     for(const ptr address : {code, exeBase, target.Symbol("mm_data"), target.BssEnd()})
     {
         const MemoryPage & page = RequirePage(pages, address);
         CAPTURE(page.base);
-        REQUIRE(page.info == expectedInfo(page));
+        REQUIRE(page.info == (page.base == exeBase ? "mem_map_target" : ""));
+        REQUIRE(page.sections == expectedSections(page));
     }
     REQUIRE(RequirePage(pages, code).section == ".text");
 }
@@ -772,7 +773,7 @@ TEST_CASE("Section view names every module row", "[memorymap][pages]")
     {
         CAPTURE(piece.base, piece.perms);
         if(piece.moduleBase != 0)
-            REQUIRE_FALSE(piece.info.empty());
+            REQUIRE_FALSE((piece.info.empty() && piece.sections.empty()));
     }
 }
 
@@ -807,6 +808,7 @@ TEST_CASE("Section view attributes every byte of every section to it", "[memorym
     const MemoryPage & header = RequirePage(pieces, RequireModule(map, target.Symbol("mm_code")).base);
     REQUIRE(header.info == "mem_map_target");
     REQUIRE(header.section.empty());
+    REQUIRE(header.sections.empty());
 }
 
 TEST_CASE("Pages name every section however long the info gets", "[memorymap][pages]")
@@ -830,8 +832,9 @@ TEST_CASE("Pages name every section however long the info gets", "[memorymap][pa
     {
         CAPTURE(section.name);
         const uint64_t address = bias + section.address;
-        REQUIRE(RequirePage(regions, address).info.find("\"" + section.name + "\"") != std::string::npos);
-        REQUIRE(RequirePage(pieces, address).info == " \"" + section.name + "\"");
+        REQUIRE(RequirePage(regions, address).sections.find("\"" + section.name + "\"") != std::string::npos);
+        REQUIRE(RequirePage(pieces, address).sections == "\"" + section.name + "\"");
+        REQUIRE(RequirePage(pieces, address).info.empty());
     }
 }
 
@@ -900,4 +903,24 @@ TEST_CASE("MemoryRegion permission queries handle empty or short strings", "[mem
     REQUIRE(region.Readable());
     REQUIRE_FALSE(region.Executable());
     REQUIRE_FALSE(region.Shared());
+}
+
+TEST_CASE("MemoryModule ShortName strips .so and file extensions", "[memorymap]")
+{
+    MemoryModule module;
+    module.path = "/usr/lib/x86_64-linux-gnu/libc.so.6";
+    REQUIRE(module.FileName() == "libc.so.6");
+    REQUIRE(module.ShortName() == "libc.6");
+
+    module.path = "/tmp/libfoo.so";
+    REQUIRE(module.ShortName() == "libfoo");
+
+    module.path = "/tmp/app.elf";
+    REQUIRE(module.ShortName() == "app");
+
+    module.path = "/tmp/.hidden";
+    REQUIRE(module.ShortName() == ".hidden");
+
+    module.path = "[vdso]";
+    REQUIRE(module.ShortName() == "[vdso]");
 }

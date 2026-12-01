@@ -96,6 +96,7 @@ typedef struct
     ElfBugParty party;
     char perms[ELFBUG_PERMS_SIZE]; // "r-xp"
     char section[ELFBUG_SECTION_NAME_SIZE]; // largest section in the row, empty outside module images
+    char sections[ELFBUG_MEMORY_INFO_SIZE]; // quoted sections overlapping the row, empty if none
     char info[ELFBUG_MEMORY_INFO_SIZE];
 } ElfBugMemoryPage;
 
@@ -196,8 +197,10 @@ ELFBUG_EXPORT bool ElfBugDeleteBreakpoint(ElfBugDebugger* dbg, uint64_t addr);
 // True if `addr` has a breakpoint.
 ELFBUG_EXPORT bool ElfBugIsBreakpointEffective(const ElfBugDebugger* dbg, uint64_t addr);
 
-// Resets every signal to its default, then applies `text`. Thread-safe.
-ELFBUG_EXPORT void ElfBugSetSignalFilters(ElfBugDebugger* dbg, const char* text);
+// Resets every signal to its default. Thread-safe.
+ELFBUG_EXPORT void ElfBugResetSignalFilters(ElfBugDebugger* dbg);
+// Sets the filter for one signal. False if dbg or filter is null or the signal is not filterable. Thread-safe.
+ELFBUG_EXPORT bool ElfBugSetSignalFilter(ElfBugDebugger* dbg, int signal, const ElfBugSignalFilter* filter);
 // False for a signal outside 1 to 64, or when dbg or filter is null.
 ELFBUG_EXPORT bool ElfBugGetSignalFilter(const ElfBugDebugger* dbg, int signal, ElfBugSignalFilter* filter);
 

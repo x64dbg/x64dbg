@@ -1,6 +1,7 @@
 #pragma once
 
 #include <BasicView/HexDump.h>
+#include <QHash>
 #include <memory>
 
 #include "core/DbgAdapter.h"
@@ -46,6 +47,13 @@ public:
     void mouseDoubleClickEvent(QMouseEvent* event) override;
 
 private:
+    struct SlotComment
+    {
+        bool valid = false;
+        bool isReturnTo = false;
+        QString text;
+    };
+
     void setupColumns();
     void setupContextMenu();
     void refreshActionState() const;
@@ -54,6 +62,7 @@ private:
 
     std::unique_ptr<QZydis> mDisasm;
     DbgAdapter* mAdapter = nullptr;
+    mutable QHash<duint, SlotComment> mCommentCache;
     duint mCsp = 0;
     duint mCbp = 0;
     bool mStackFrozen = false;

@@ -3,7 +3,6 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
-#include <string_view>
 
 namespace ElfBug
 {
@@ -27,8 +26,8 @@ namespace ElfBug
         // Any thread, any time. A signal that is not filterable reads as stop, log, pass.
         [[nodiscard]] SignalFilter Get(int signal) const;
         void Set(int signal, SignalFilter filter);
-        // Resets every signal to its default, then applies text. A concurrent reader can see a mix of old and new.
-        void Load(std::string_view text);
+        // Resets every signal to its default.
+        void Reset();
 
     private:
         std::array<std::atomic<uint8_t>, kMaxSignal + 1> mFilters;

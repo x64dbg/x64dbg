@@ -114,14 +114,4 @@ namespace ElfBug
         uint8 byte;
         return MemRead(address, &byte, 1);
     }
-
-    bool Process::MemProtect(const ptr address, const ptr size, const uint32 newProtect, const uint32* oldProtect)
-    {
-        // TODO: implement via ptrace or /proc/pid/mem mprotect
-        (void)address;
-        (void)size;
-        (void)newProtect;
-        (void)oldProtect;
-        return false;
-    }
 }

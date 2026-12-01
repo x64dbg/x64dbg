@@ -41,6 +41,7 @@ struct DbgMemoryPage
     ElfBugParty party = ElfBugParty_User;
     QString perms;
     QString section;
+    QString sections;
     QString info;
 };
 

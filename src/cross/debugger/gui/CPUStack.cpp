@@ -127,21 +127,19 @@ void CPUStack::refreshActionState() const
 void CPUStack::stackDumpAt(const duint addr, const duint csp)
 {
     mCsp = csp;
+    if(!addr)
+        return;
 
     const duint viewStartVa = mMemPage->va(getTableOffsetRva());
     const duint viewEndVa = mMemPage->va(getTableOffsetRva() + getViewableRowsCount() * getBytePerRowCount());
     const bool isInvisible = (addr < viewStartVa) || (addr >= viewEndVa);
-
-    // Window the page around addr so scrolling a few rows doesn't refetch.
-    constexpr duint kWindowHalf = 0x1000;
-    const duint windowBase = addr > kWindowHalf ? addr - kWindowHalf : 0;
-    mMemPage->setAttributes(windowBase, kWindowHalf * 2);
 
     printDumpAt(addr, true, true, isInvisible || addr == csp);
 }
 
 void CPUStack::onRegistersUpdated(const REGDUMP & regs)
 {
+    mCommentCache.clear();
     mCbp = regs.regcontext.cbp;
 
     if(mStackFrozen && regs.regcontext.csp != 0)
@@ -156,6 +154,7 @@ void CPUStack::onRegistersUpdated(const REGDUMP & regs)
 
 void CPUStack::onProcessStarted()
 {
+    mCommentCache.clear();
     mStackFrozen = false;
     if(mFreezeAction)
         mFreezeAction->setChecked(false);
@@ -165,6 +164,7 @@ void CPUStack::onProcessStarted()
 
 void CPUStack::onSessionEnded()
 {
+    mCommentCache.clear();
     mCsp = 0;
     mCbp = 0;
     mStackFrozen = false;
@@ -233,6 +233,7 @@ void CPUStack::modifySlot()
 
     const duint newValue = editDialog.getVal();
     mMemPage->write(&newValue, alignedRva, sizeof(duint));
+    mCommentCache.clear();
     GuiUpdateAllViews();
 }
 
@@ -252,7 +253,7 @@ void CPUStack::copyPtrColumnSlot() const
     for(duint i = 0; i < wordCount; i++)
     {
         if(i > 0)
-            clipboard += "\r\n";
+            clipboard += QLatin1Char('\n');
         clipboard += ToPtrString(data[i]);
     }
     Bridge::CopyToClipboard(clipboard);
@@ -275,7 +276,7 @@ void CPUStack::copyCommentsColumnSlot() const
             colText += r.text;
 
         if(i > 0)
-            clipboard += "\r\n";
+            clipboard += QLatin1Char('\n');
         clipboard += colText;
     }
     Bridge::CopyToClipboard(clipboard);
@@ -403,33 +404,54 @@ bool CPUStack::resolveSlotComment(const duint rva, QString & out, bool & isRetur
     if(!mMemPage->read(&ptr, rva, sizeof(duint)))
         return false;
 
-    char modName[MAX_MODULE_SIZE] = {};
-    if(!DbgFunctions()->ModNameFromAddr(ptr, modName, false))
-        return false;
-
-    duint fromAddr;
-    isReturnTo = resolveReturnTo(ptr, fromAddr);
-
-    const QString mod = QString::fromUtf8(modName);
-    const QString addr = QString("%1").arg(ptr, sizeof(duint) * 2, 16, QLatin1Char('0')).toUpper();
-
-    if(!isReturnTo)
+    if(const auto cached = mCommentCache.constFind(ptr); cached != mCommentCache.constEnd())
     {
-        out = QString("%1.%2").arg(mod, addr);
+        if(!cached->valid)
+            return false;
+        out = cached->text;
+        isReturnTo = cached->isReturnTo;
         return true;
     }
 
-    QString fromPart = QStringLiteral("???");
-    if(fromAddr != 0)
+    SlotComment comment;
+    char modName[MAX_MODULE_SIZE] = {};
+    if(DbgFunctions()->ModNameFromAddr(ptr, modName, false))
     {
-        const QString fromAddrStr = QString("%1").arg(fromAddr, sizeof(duint) * 2, 16, QLatin1Char('0')).toUpper();
-        fromPart = fromAddrStr;
-        char fromModName[MAX_MODULE_SIZE] = {};
-        if(DbgFunctions()->ModNameFromAddr(fromAddr, fromModName, false))
-            fromPart = QString("%1.%2").arg(QString::fromUtf8(fromModName), fromAddrStr);
+        duint fromAddr = 0;
+        comment.valid = true;
+        comment.isReturnTo = resolveReturnTo(ptr, fromAddr);
+
+        const QString mod = QString::fromUtf8(modName);
+        const QString addr = QString("%1").arg(ptr, sizeof(duint) * 2, 16, QLatin1Char('0')).toUpper();
+
+        if(!comment.isReturnTo)
+        {
+            comment.text = QString("%1.%2").arg(mod, addr);
+        }
+        else
+        {
+            QString fromPart = QStringLiteral("???");
+            if(fromAddr != 0)
+            {
+                const QString fromAddrStr = QString("%1").arg(fromAddr, sizeof(duint) * 2, 16, QLatin1Char('0')).toUpper();
+                fromPart = fromAddrStr;
+                char fromModName[MAX_MODULE_SIZE] = {};
+                if(DbgFunctions()->ModNameFromAddr(fromAddr, fromModName, false))
+                    fromPart = QString("%1.%2").arg(QString::fromUtf8(fromModName), fromAddrStr);
+            }
+            comment.text = QString("return to %1.%2 from %3").arg(mod, addr, fromPart);
+        }
     }
 
-    out = QString("return to %1.%2 from %3").arg(mod, addr, fromPart);
+    constexpr int kMaxCommentCache = 4096;
+    if(mCommentCache.size() >= kMaxCommentCache)
+        mCommentCache.clear();
+    mCommentCache.insert(ptr, comment);
+
+    if(!comment.valid)
+        return false;
+    out = comment.text;
+    isReturnTo = comment.isReturnTo;
     return true;
 }
 
@@ -458,16 +480,16 @@ bool CPUStack::resolveReturnTo(const duint returnAddress, duint & fromAddress) c
     if(readStart + readSize > regionEnd)
         readSize = regionEnd - readStart;
 
-    std::vector<uint8_t> buf(readSize);
-    if(!DbgMemRead(readStart, buf.data(), readSize))
+    uint8_t buf[kLookback + kExtra];
+    if(!DbgMemRead(readStart, buf, readSize))
         return false;
 
-    const duint prevOffset = mDisasm->DisassembleBack(buf.data(), readStart, readSize, lookback, 1);
+    const duint prevOffset = mDisasm->DisassembleBack(buf, readStart, readSize, lookback, 1);
     if(prevOffset >= lookback)
         return false;
 
     const duint prevVa = readStart + prevOffset;
-    const Instruction_t instr = mDisasm->DisassembleAt(buf.data() + prevOffset, readSize - prevOffset,
+    const Instruction_t instr = mDisasm->DisassembleAt(buf + prevOffset, readSize - prevOffset,
                                 readStart, prevOffset, false);
     if(instr.length <= 0)
         return false;

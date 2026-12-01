@@ -49,6 +49,7 @@ private slots:
 private:
     bool endCurrentSession();
     bool canStartSession();
+    void startDebugSession(bool attached, std::function<bool()> init);
     void stopDebugThread();
     void detachDebugThread();
     void finishDebugThread();

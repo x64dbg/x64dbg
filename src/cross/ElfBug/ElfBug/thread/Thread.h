@@ -135,12 +135,6 @@ namespace ElfBug
         [[nodiscard]] const OwedSignal & Owed() const { return mPendingSignal; }
         [[nodiscard]] int PendingSignal() const { return mPendingSignal.Signal(); }
 
-        // TODO: implement via PTRACE_POKEUSER on debug register offsets
-        [[nodiscard]] bool FreeHardwareBreakpointSlot(const HardwareSlot & slot) const;
-        bool SetHardwareBreakpoint(ptr address, HardwareSlot slot, HardwareType type = HardwareType::Execute, HardwareSize size = HardwareSize::Byte, bool singleshot = false);
-        bool SetHardwareBreakpoint(ptr address, HardwareSlot slot, const BreakpointCallback & cbBreakpoint, HardwareType type = HardwareType::Execute, HardwareSize size = HardwareSize::Byte, bool singleshot = false);
-        bool DeleteHardwareBreakpoint(ptr address);
-
     private:
         bool mIsSingleStepping = false;
         bool mStepsPushf = false;

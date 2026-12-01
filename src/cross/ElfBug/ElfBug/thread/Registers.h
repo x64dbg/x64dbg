@@ -50,20 +50,6 @@ namespace ElfBug
         [[nodiscard]] bool ResumeFlag() const;
         void SetResumeFlag(bool set);
 
-        // TODO: implement
-        [[nodiscard]] ptr Dr0() const;
-        [[nodiscard]] ptr Dr1() const;
-        [[nodiscard]] ptr Dr2() const;
-        [[nodiscard]] ptr Dr3() const;
-        [[nodiscard]] ptr Dr6() const;
-        [[nodiscard]] ptr Dr7() const;
-        bool SetDr0(ptr value);
-        bool SetDr1(ptr value);
-        bool SetDr2(ptr value);
-        bool SetDr3(ptr value);
-        bool SetDr6(ptr value);
-        bool SetDr7(ptr value);
-
         [[nodiscard]] const user_regs_struct & Native() const { return mRegs; }
 
     private:

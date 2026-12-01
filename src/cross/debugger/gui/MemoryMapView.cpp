@@ -74,6 +74,18 @@ namespace
             return QStringLiteral("PRV");
         }
     }
+
+    QString formatPageInfo(const DbgMemoryPage & page)
+    {
+        if(page.sections.isEmpty())
+            return page.info;
+        if(page.base == page.moduleBase && !page.info.isEmpty())
+            return page.info + QStringLiteral(", ") + page.sections;
+        QString text = QLatin1Char(' ') + page.sections;
+        if(!page.info.isEmpty())
+            text += QStringLiteral(", ") + page.info;
+        return text;
+    }
 }
 
 MemoryMapView::MemoryMapView(DbgAdapter* adapter, QWidget* parent)
@@ -148,31 +160,43 @@ QString MemoryMapView::paintContent(QPainter* painter, duint row, duint col, int
     if(col == ColInfo)
     {
         const QString text = StdIconTable::paintContent(painter, row, col, x, y, w, h);
-        const duint moduleBase = getCellUserdata(row, ColInfo);
-        const int split = moduleBase != 0 ? text.indexOf(QStringLiteral(" \"")) : -1;
-        if(split != -1)
+        const duint base = getCellUserdata(row, ColAddress);
+        const auto it = mPagesByBase.constFind(base);
+        if(it == mPagesByBase.constEnd() || it->moduleBase == 0)
+            return text;
+
+        const DbgMemoryPage & page = *it;
+        if(!page.sections.isEmpty())
         {
-            const int sectionsEnd = text.lastIndexOf(QLatin1Char('"')) + 1;
             RichTextPainter::List richText;
-            RichTextPainter::CustomRichText_t entry;
-            entry.flags = RichTextPainter::FlagColor;
             const auto add = [&](const QString & part, const QColor & color)
             {
                 if(part.isEmpty())
                     return;
+                RichTextPainter::CustomRichText_t entry;
+                entry.flags = RichTextPainter::FlagColor;
                 entry.text = part;
                 entry.textColor = color;
                 richText.push_back(entry);
             };
-            add(text.left(split), mTextColor);
-            add(text.mid(split, sectionsEnd - split), ConfigColor("MemoryMapSectionTextColor"));
-            add(text.mid(sectionsEnd), mTextColor);
+            const QColor sectionColor = ConfigColor("MemoryMapSectionTextColor");
+            if(page.base == page.moduleBase && !page.info.isEmpty())
+            {
+                add(page.info + QStringLiteral(", "), mTextColor);
+                add(page.sections, sectionColor);
+            }
+            else
+            {
+                add(QLatin1Char(' ') + page.sections, sectionColor);
+                if(!page.info.isEmpty())
+                    add(QStringLiteral(", ") + page.info, mTextColor);
+            }
             RichTextPainter::paintRichText(painter, x, y, w, h, 4, richText, mFontMetrics);
             return QString();
         }
-        if(moduleBase != 0 && getCellUserdata(row, ColAddress) == moduleBase)
+        if(page.base == page.moduleBase)
         {
-            painter->setPen(ConfigColor(getCellUserdata(row, ColParty) == ElfBugParty_User ? "SymbolUserTextColor" : "SymbolSystemTextColor"));
+            painter->setPen(ConfigColor(page.party == ElfBugParty_User ? "SymbolUserTextColor" : "SymbolSystemTextColor"));
             painter->drawText(QRect(x + 4, y, w - 4, h), Qt::AlignVCenter | Qt::AlignLeft, text);
             return QString();
         }
@@ -208,16 +232,19 @@ void MemoryMapView::onMemoryMapUpdated(const QVector<DbgMemoryPage> & pages)
     const QString system = tr("System");
     const QIcon userIcon = DIcon("markasuser");
     const QIcon systemIcon = DIcon("markassystem");
+    mPagesByBase.clear();
+    mPagesByBase.reserve(pages.size());
     setRowCount(pages.size());
     for(int i = 0; i < pages.size(); ++i)
     {
         const auto & page = pages[i];
+        mPagesByBase.insert(page.base, page);
         const bool isSystem = page.party == ElfBugParty_System;
         setCellContent(i, ColAddress, ToPtrString(page.base), page.base);
         setCellContent(i, ColSize, ToPtrString(page.size), page.size);
         setCellContent(i, ColParty, isSystem ? system : user, page.party);
         setRowIcon(i, isSystem ? systemIcon : userIcon);
-        setCellContent(i, ColInfo, page.info, page.moduleBase);
+        setCellContent(i, ColInfo, formatPageInfo(page), page.moduleBase);
         setCellContent(i, ColContent, sectionContent(page.section));
         setCellContent(i, ColType, typeText(page.type));
         setCellContent(i, ColProtection, page.perms);
@@ -248,6 +275,7 @@ void MemoryMapView::selectAddress(const duint address)
 void MemoryMapView::onSessionEnded()
 {
     mRip = 0;
+    mPagesByBase.clear();
     setRowCount(0);
     setSingleSelection(0);
     setTableOffset(0);

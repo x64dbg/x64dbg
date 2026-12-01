@@ -225,7 +225,11 @@ void MainWindow::finishDebugThread()
     mSessionStartPending = false;
     mAttachedSession = false;
 
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    // Drain stale queued signals from the finished session before resetting the views.
+    QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(mStack, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(mMemoryMapView, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(mThreadView, QEvent::MetaCall);
 
     DbgSetMemoryProvider(nullptr);
     clearDebuggeeViews();
@@ -394,42 +398,44 @@ QWidget* MainWindow::createCpuTab()
     return mainSplitter;
 }
 
-void MainWindow::onOpen()
+void MainWindow::startDebugSession(const bool attached, std::function<bool()> init)
 {
-    const auto path = QFileDialog::getOpenFileName(this, tr("Open ELF Binary"), QString(), tr("All Files (*)"));
-    if(path.isEmpty())
-        return;
-
-    if(!endCurrentSession() || !canStartSession())
-        return;
-
-    onLogMessage(QString("[x64dbg] Launching: %1").arg(path));
-
     if(!mProvider->loadEngine())
         return;
 
     DbgSetMemoryProvider(mProvider);
 
     mSessionStartPending = true;
+    mAttachedSession = attached;
     mSessionCancelled = std::make_shared<std::atomic<bool>>(false);
 
-    //? Init and Start must run on the same thread
-    auto pathBytes = path.toUtf8();
-    mDebugThread = QThread::create([provider = mProvider, cancelled = mSessionCancelled, pathBytes]()
+    // Init/Attach and Start must run on the same thread (ptrace tracer affinity).
+    mDebugThread = QThread::create([provider = mProvider, cancelled = mSessionCancelled, init = std::move(init)]()
     {
-        if(!provider->launch(pathBytes.constData()))
-        {
-            DbgSetMemoryProvider(nullptr);
-            emit provider->logMessage("[x64dbg] Failed to launch process");
-            return;
-        }
-        if(!cancelled->load())
+        if(init() && !cancelled->load())
             provider->start();
         // A loop that never reached a session fires no terminal event, so nothing
         // else takes the provider back down.
         DbgSetMemoryProvider(nullptr);
     });
     mDebugThread->start();
+}
+
+void MainWindow::onOpen()
+{
+    const auto path = QFileDialog::getOpenFileName(this, tr("Open ELF Binary"), QString(), tr("All Files (*)"));
+    if(path.isEmpty() || !endCurrentSession() || !canStartSession())
+        return;
+
+    onLogMessage(QString("[x64dbg] Launching: %1").arg(path));
+    const QByteArray pathBytes = path.toUtf8();
+    startDebugSession(false, [provider = mProvider, pathBytes]()
+    {
+        if(provider->launch(pathBytes.constData()))
+            return true;
+        emit provider->logMessage("[x64dbg] Failed to launch process");
+        return false;
+    });
 }
 
 void MainWindow::onAttach()
@@ -439,31 +445,13 @@ void MainWindow::onAttach()
         return;
 
     const pid_t pid = dialog.selectedPid();
-
     if(!endCurrentSession() || !canStartSession())
         return;
 
-    if(!mProvider->loadEngine())
-        return;
-
-    DbgSetMemoryProvider(mProvider);
-
-    mSessionStartPending = true;
-    mAttachedSession = true;
-    mSessionCancelled = std::make_shared<std::atomic<bool>>(false);
-
-    mDebugThread = QThread::create([provider = mProvider, cancelled = mSessionCancelled, pid]()
+    startDebugSession(true, [provider = mProvider, pid]()
     {
-        if(!provider->attach(pid))
-        {
-            DbgSetMemoryProvider(nullptr);
-            return;
-        }
-        if(!cancelled->load())
-            provider->start();
-        DbgSetMemoryProvider(nullptr);
+        return provider->attach(pid);
     });
-    mDebugThread->start();
 }
 
 void MainWindow::onDetach()

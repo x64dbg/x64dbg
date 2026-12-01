@@ -35,7 +35,6 @@ namespace ElfBug
         bool MemWrite(ptr address, const void* buffer, ptr size, ptr* bytesWritten = nullptr);
         bool MemWriteRaw(ptr address, const void* buffer, ptr size, ptr* bytesWritten = nullptr);
         [[nodiscard]] bool MemIsValidPtr(ptr address) const;
-        bool MemProtect(ptr address, ptr size, uint32 newProtect, const uint32* oldProtect = nullptr);
 
         // Only ShortInt3 is implemented so far (eventually will be parity with Windows)
         bool SetBreakpoint(ptr address, bool singleshot = false, SoftwareType type = SoftwareType::ShortInt3);
@@ -53,11 +52,6 @@ namespace ElfBug
         // Re-reads and re-arms at each address the new image still maps.
         void ReseatBreakpointsAfterExec();
         void ForgetBreakpointsAfterExec();
-
-        // TODO: implement via mprotect + SIGSEGV handling
-        bool SetMemoryBreakpoint(ptr address, ptr size, MemoryType type = MemoryType::Access, bool singleshot = true);
-        bool SetMemoryBreakpoint(ptr address, ptr size, const BreakpointCallback & cbBreakpoint, MemoryType type = MemoryType::Access, bool singleshot = true);
-        bool DeleteMemoryBreakpoint(ptr address);
 
         [[nodiscard]] bool HasBreakpoint(ptr address) const;
         [[nodiscard]] bool HasUserBreakpoint(ptr address) const;

@@ -5,7 +5,10 @@
 #include <StringUtil.h>
 #include <algorithm>
 #include <cassert>
+#include <charconv>
 #include <csignal>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -18,6 +21,76 @@ namespace
     QString dumpWriteError(const QFile & file)
     {
         return DbgAdapter::tr("Failed to write file \"%1\": %2").arg(file.fileName(), file.errorString());
+    }
+
+    std::string_view trimWs(std::string_view text)
+    {
+        while(!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+            text.remove_prefix(1);
+        while(!text.empty() && (text.back() == ' ' || text.back() == '\t'))
+            text.remove_suffix(1);
+        return text;
+    }
+
+    std::optional<int> parseHexInt(std::string_view text)
+    {
+        text = trimWs(text);
+        int value = 0;
+        const char* end = text.data() + text.size();
+        const auto [ptr, ec] = std::from_chars(text.data(), end, value, 16);
+        if(ec != std::errc{} || ptr != end)
+            return std::nullopt;
+        return value;
+    }
+
+    // Parses x64dbg's [Signals] Filters INI format: "0000000A-0000000A:nobreak:log:debuggee,..."
+    void applySignalFilterSetting(ElfBugDebugger* dbg, std::string_view text)
+    {
+        constexpr int kMaxSignal = 64;
+        ElfBugResetSignalFilters(dbg);
+
+        while(!text.empty())
+        {
+            const size_t comma = text.find(',');
+            std::string_view entry = text.substr(0, comma);
+            text = comma == std::string_view::npos ? std::string_view{} : text.substr(comma + 1);
+            if(entry.empty())
+                continue;
+
+            std::string_view parts[4];
+            size_t count = 0;
+            while(!entry.empty() && count < 4)
+            {
+                const size_t colon = entry.find(':');
+                parts[count++] = trimWs(entry.substr(0, colon));
+                entry = colon == std::string_view::npos ? std::string_view{} : entry.substr(colon + 1);
+            }
+            if(count != 4 || !entry.empty())
+                continue;
+
+            const size_t dash = parts[0].find('-');
+            if(dash == std::string_view::npos)
+                continue;
+
+            const auto first = parseHexInt(parts[0].substr(0, dash));
+            const auto last = parseHexInt(parts[0].substr(dash + 1));
+            if(!first || !last || *first < 1 || *first > *last || *last > kMaxSignal)
+                continue;
+
+            const bool breakValid = parts[1] == "first" || parts[1] == "second" || parts[1] == "nobreak";
+            const bool logValid = parts[2] == "log" || parts[2] == "nolog";
+            const bool handledValid = parts[3] == "debuggee" || parts[3] == "debugger";
+            if(!breakValid || !logValid || !handledValid)
+                continue;
+
+            ElfBugSignalFilter filter{};
+            filter.stop = parts[1] != "nobreak";
+            filter.log = parts[2] == "log";
+            filter.pass = parts[3] == "debuggee";
+
+            for(int sig = *first; sig <= *last; ++sig)
+                ElfBugSetSignalFilter(dbg, sig, &filter);
+        }
     }
 
     REGDUMP toRegDump(const ElfBugRegisters & regs)
@@ -175,7 +248,7 @@ void DbgAdapter::reloadSignalFilters()
 {
     char setting[MAX_SETTING_SIZE] = "";
     BridgeSettingGet("Signals", "Filters", setting);
-    ElfBugSetSignalFilters(mDebugger, setting);
+    applySignalFilterSetting(mDebugger, setting);
 }
 
 
@@ -487,6 +560,7 @@ void DbgAdapter::refreshMemoryMap()
         page.party = row.party;
         page.perms = QString::fromLatin1(row.perms);
         page.section = QString::fromUtf8(row.section);
+        page.sections = QString::fromUtf8(row.sections);
         page.info = QString::fromUtf8(row.info);
         pages.push_back(page);
     }

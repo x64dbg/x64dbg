@@ -30,6 +30,16 @@ namespace ElfBug::procfs
         std::string_view path;
     };
 
+    struct ThreadStat
+    {
+        uint64_t userTimeMs = 0;
+        uint64_t kernelTimeMs = 0;
+        uint64_t startTimeMs = 0;
+        int32_t nice = 0;
+        int32_t policy = -1;
+        int32_t rtPriority = 0;
+    };
+
     std::string Path(pid_t pid, std::string_view name);
 
     std::string TaskPath(pid_t pid, pid_t tid, std::string_view name);
@@ -56,6 +66,10 @@ namespace ElfBug::procfs
 
     // Numbered from 1 like the man page, so fields[kStatUtime] is utime. Empty if malformed.
     std::vector<std::string_view> StatFields(std::string_view stat);
+
+    ThreadStat ReadThreadStat(pid_t pid, pid_t tid);
+
+    std::string ReadThreadName(pid_t pid, pid_t tid);
 
     template<typename T>
     std::optional<T> ParseNumber(std::string_view text, const int base = 10)

@@ -74,6 +74,7 @@ namespace ElfBug
         std::shared_ptr<const ElfImage> image;
 
         [[nodiscard]] std::string_view FileName() const;
+        [[nodiscard]] std::string ShortName() const;
     };
 
     struct MemoryPage
@@ -85,6 +86,7 @@ namespace ElfBug
         Party party = Party::User;
         std::string perms;
         std::string section;
+        std::string sections;
         std::string info;
     };
 

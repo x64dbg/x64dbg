@@ -71,17 +71,4 @@ namespace ElfBug
         else
             mRegs.eflags &= ~(1 << 16);
     }
-
-    ptr Registers::Dr0() const { return 0; }
-    ptr Registers::Dr1() const { return 0; }
-    ptr Registers::Dr2() const { return 0; }
-    ptr Registers::Dr3() const { return 0; }
-    ptr Registers::Dr6() const { return 0; }
-    ptr Registers::Dr7() const { return 0; }
-    bool Registers::SetDr0(const ptr value) { (void)value; return false; }
-    bool Registers::SetDr1(const ptr value) { (void)value; return false; }
-    bool Registers::SetDr2(const ptr value) { (void)value; return false; }
-    bool Registers::SetDr3(const ptr value) { (void)value; return false; }
-    bool Registers::SetDr6(const ptr value) { (void)value; return false; }
-    bool Registers::SetDr7(const ptr value) { (void)value; return false; }
 }

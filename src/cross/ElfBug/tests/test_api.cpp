@@ -769,9 +769,17 @@ TEST_CASE("C API sets and reads signal filters before a session starts", "[api][
     REQUIRE(ElfBugGetSignalFilter(readOnly, SIGCHLD, &filter));
     REQUIRE((!filter.stop && !filter.log && filter.pass));
 
-    ElfBugSetSignalFilters(dbg.get(), "0000000A-0000000A:nobreak:log:debuggee");
+    const ElfBugSignalFilter logged{false, true, true};
+    REQUIRE(ElfBugSetSignalFilter(dbg.get(), SIGUSR1, &logged));
     REQUIRE(ElfBugGetSignalFilter(dbg.get(), SIGUSR1, &filter));
     REQUIRE((!filter.stop && filter.log && filter.pass));
+
+    REQUIRE_FALSE(ElfBugSetSignalFilter(dbg.get(), SIGKILL, &logged));
+    REQUIRE_FALSE(ElfBugSetSignalFilter(dbg.get(), SIGSTOP, &logged));
+    REQUIRE_FALSE(ElfBugSetSignalFilter(dbg.get(), 0, &logged));
+    REQUIRE_FALSE(ElfBugSetSignalFilter(dbg.get(), 65, &logged));
+    REQUIRE_FALSE(ElfBugSetSignalFilter(dbg.get(), SIGUSR1, nullptr));
+    REQUIRE_FALSE(ElfBugSetSignalFilter(nullptr, SIGUSR1, &logged));
 
     filter = {};
     REQUIRE(ElfBugGetSignalFilter(dbg.get(), SIGKILL, &filter));
@@ -784,7 +792,7 @@ TEST_CASE("C API sets and reads signal filters before a session starts", "[api][
     REQUIRE_FALSE(ElfBugGetSignalFilter(dbg.get(), SIGUSR1, nullptr));
     REQUIRE_FALSE(ElfBugGetSignalFilter(nullptr, SIGUSR1, &filter));
 
-    ElfBugSetSignalFilters(dbg.get(), nullptr);
+    ElfBugResetSignalFilters(dbg.get());
     REQUIRE(ElfBugGetSignalFilter(dbg.get(), SIGUSR1, &filter));
     REQUIRE((filter.stop && filter.log && filter.pass));
 }
@@ -795,7 +803,8 @@ TEST_CASE("C API reports a filtered signal that is logged", "[api][signalfilter]
     REQUIRE(s.Started());
     REQUIRE(s.WaitForSystemBreakpoint());
 
-    ElfBugSetSignalFilters(s.dbg, "0000000A-0000000A:nobreak:log:debuggee");
+    const ElfBugSignalFilter logged{false, true, true};
+    REQUIRE(ElfBugSetSignalFilter(s.dbg, SIGUSR1, &logged));
     ElfBugContinue(s.dbg);
     REQUIRE(s.WaitForExit());
 

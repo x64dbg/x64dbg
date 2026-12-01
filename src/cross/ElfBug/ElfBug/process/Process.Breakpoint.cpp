@@ -202,30 +202,4 @@ namespace ElfBug
         const auto it = mBreakpoints.find(address);
         return it != mBreakpoints.end() && it->second.callback;
     }
-
-    bool Process::SetMemoryBreakpoint(const ptr address, const ptr size, const MemoryType type, const bool singleshot)
-    {
-        (void)address;
-        (void)size;
-        (void)type;
-        (void)singleshot;
-        return false;
-    }
-
-    bool Process::SetMemoryBreakpoint(const ptr address, const ptr size, const BreakpointCallback & cbBreakpoint, const MemoryType type, const bool singleshot)
-    {
-        (void)address;
-        (void)size;
-        (void)cbBreakpoint;
-        (void)type;
-        (void)singleshot;
-        return false;
-    }
-
-    bool Process::DeleteMemoryBreakpoint(const ptr address)
-    {
-        (void)address;
-        return false;
-    }
-
 }

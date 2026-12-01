@@ -3,6 +3,7 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <climits>
 
@@ -11,6 +12,22 @@ namespace ElfBug::procfs
     namespace
     {
         constexpr std::string_view kWhitespace = " \t\n";
+
+        uint64_t bootTimeMs()
+        {
+            static std::atomic<uint64_t> cached{0};
+            const uint64_t known = cached.load(std::memory_order_relaxed);
+            if(known != 0)
+                return known;
+
+            const std::string stat = ReadFile("/proc/stat");
+            const uint64_t btime = ParseNumber<uint64_t>(FindValue(stat, "btime")).value_or(0);
+            if(btime == 0)
+                return 0;
+            const uint64_t result = btime * 1000u;
+            cached.store(result, std::memory_order_relaxed);
+            return result;
+        }
 
         std::string_view takeToken(std::string_view & text)
         {
@@ -156,5 +173,38 @@ namespace ElfBug::procfs
         for(const std::string_view field : Split(Trim(stat.substr(close + 1)), ' '))
             fields.push_back(field);
         return fields;
+    }
+
+    ThreadStat ReadThreadStat(const pid_t pid, const pid_t tid)
+    {
+        ThreadStat result;
+        const std::string stat = ReadFile(TaskPath(pid, tid, "stat"));
+        const auto fields = StatFields(stat);
+        const long ticks = sysconf(_SC_CLK_TCK);
+        if(fields.size() <= kStatPolicy || ticks <= 0)
+            return result;
+
+        const auto milliseconds = [&](const size_t field)
+        {
+            return ParseNumber<uint64_t>(fields[field]).value_or(0) * 1000u / static_cast<uint64_t>(ticks);
+        };
+        const auto number = [&](const size_t field)
+        {
+            return ParseNumber<int32_t>(fields[field]);
+        };
+
+        result.userTimeMs = milliseconds(kStatUtime);
+        result.kernelTimeMs = milliseconds(kStatStime);
+        const uint64_t boot = bootTimeMs();
+        result.startTimeMs = boot ? boot + milliseconds(kStatStartTime) : 0;
+        result.nice = number(kStatNice).value_or(0);
+        result.rtPriority = number(kStatRtPriority).value_or(0);
+        result.policy = number(kStatPolicy).value_or(-1);
+        return result;
+    }
+
+    std::string ReadThreadName(const pid_t pid, const pid_t tid)
+    {
+        return ReadLine(TaskPath(pid, tid, "comm"));
     }
 }

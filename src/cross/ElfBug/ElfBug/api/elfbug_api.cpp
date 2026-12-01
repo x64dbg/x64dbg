@@ -1,28 +1,15 @@
 #include <ElfBug/api/elfbug_api.h>
-#include <ElfBug/core/Debugger.h>
-#include <ElfBug/elf/ElfImageCache.h>
-#include <ElfBug/process/MemoryMap.h>
+#include <ElfBug/core/Session.h>
 #include <ElfBug/process/ProcessList.h>
-#include <ElfBug/process/ProcFs.h>
-#include <ElfBug/thread/Registers.h>
 #include <ElfBug/types/Utf8.h>
-#include <fcntl.h>
-#include <unistd.h>
 #include <algorithm>
-#include <atomic>
 #include <cstddef>
 #include <cstring>
-#include <memory>
-#include <mutex>
-#include <shared_mutex>
+#include <string>
 #include <string_view>
-#include <unordered_map>
-#include <vector>
 
 namespace
 {
-    namespace procfs = ElfBug::procfs;
-
     constexpr std::size_t kNoRegister = static_cast<std::size_t>(-1);
 
     std::size_t registerOffset(const char* name)
@@ -47,7 +34,7 @@ namespace
         };
         for(const auto & entry : offsets)
         {
-            if(strcmp(entry.name, name) == 0)
+            if(std::strcmp(entry.name, name) == 0)
                 return entry.offset;
         }
         return kNoRegister;
@@ -60,54 +47,6 @@ namespace
         const std::string_view kept = ElfBug::Utf8Prefix(source, size - 1);
         std::memcpy(dest, kept.data(), kept.size());
         dest[kept.size()] = '\0';
-    }
-
-    uint64_t bootTimeMs()
-    {
-        static std::atomic<uint64_t> cached{0};
-        const uint64_t known = cached.load(std::memory_order_relaxed);
-        if(known != 0)
-            return known;
-
-        const std::string stat = procfs::ReadFile("/proc/stat");
-        const uint64_t btime = procfs::ParseNumber<uint64_t>(procfs::FindValue(stat, "btime")).value_or(0);
-        if(btime == 0)
-            return 0;
-        const uint64_t result = btime * 1000u;
-        cached.store(result, std::memory_order_relaxed);
-        return result;
-    }
-
-    void readThreadName(const pid_t pid, const pid_t tid, char* name, const size_t size)
-    {
-        copyString(name, size, procfs::ReadLine(procfs::TaskPath(pid, tid, "comm")));
-    }
-
-    void readThreadStat(const pid_t pid, const pid_t tid, ElfBugThreadInfo & info)
-    {
-        info.policy = -1;
-        const std::string stat = procfs::ReadFile(procfs::TaskPath(pid, tid, "stat"));
-        const auto fields = procfs::StatFields(stat);
-        const long ticks = sysconf(_SC_CLK_TCK);
-        if(fields.size() <= procfs::kStatPolicy || ticks <= 0)
-            return;
-
-        const auto milliseconds = [&](const size_t field)
-        {
-            return procfs::ParseNumber<uint64_t>(fields[field]).value_or(0) * 1000u / static_cast<uint64_t>(ticks);
-        };
-        const auto number = [&](const size_t field)
-        {
-            return procfs::ParseNumber<int32_t>(fields[field]);
-        };
-
-        info.user_time_ms = milliseconds(procfs::kStatUtime);
-        info.kernel_time_ms = milliseconds(procfs::kStatStime);
-        const uint64_t boot = bootTimeMs();
-        info.start_time_ms = boot ? boot + milliseconds(procfs::kStatStartTime) : 0;
-        info.nice = number(procfs::kStatNice).value_or(0);
-        info.rt_priority = number(procfs::kStatRtPriority).value_or(0);
-        info.policy = number(procfs::kStatPolicy).value_or(-1);
     }
 
     ElfBugArch toApiArch(const ElfBug::Arch arch)
@@ -146,565 +85,158 @@ namespace
         page.party = row.party == ElfBug::Party::System ? ElfBugParty_System : ElfBugParty_User;
         copyString(page.perms, sizeof(page.perms), row.perms);
         copyString(page.section, sizeof(page.section), row.section);
+        copyString(page.sections, sizeof(page.sections), row.sections);
         copyString(page.info, sizeof(page.info), row.info);
         return page;
     }
+
+    ElfBugThreadInfo toApiThread(const ElfBug::ThreadSnapshot & thread)
+    {
+        ElfBugThreadInfo info = {};
+        info.tid = thread.tid;
+        info.number = thread.number;
+        info.rip = thread.rip;
+        info.fs_base = thread.fsBase;
+        info.user_time_ms = thread.userTimeMs;
+        info.kernel_time_ms = thread.kernelTimeMs;
+        info.start_time_ms = thread.startTimeMs;
+        info.nice = thread.nice;
+        info.policy = thread.policy;
+        info.rt_priority = thread.rtPriority;
+        info.suspend_count = thread.suspendCount;
+        copyString(info.name, sizeof(info.name), thread.name);
+        copyString(info.wait_reason, sizeof(info.wait_reason), thread.waitReason);
+        return info;
+    }
+
+    void toApiRegisters(const user_regs_struct & native, ElfBugRegisters & out)
+    {
+        out.rax = native.rax;
+        out.rbx = native.rbx;
+        out.rcx = native.rcx;
+        out.rdx = native.rdx;
+        out.rbp = native.rbp;
+        out.rsp = native.rsp;
+        out.rsi = native.rsi;
+        out.rdi = native.rdi;
+        out.r8  = native.r8;
+        out.r9  = native.r9;
+        out.r10 = native.r10;
+        out.r11 = native.r11;
+        out.r12 = native.r12;
+        out.r13 = native.r13;
+        out.r14 = native.r14;
+        out.r15 = native.r15;
+        out.rip = native.rip;
+        out.eflags = native.eflags;
+        out.cs = static_cast<uint16_t>(native.cs);
+        out.ds = static_cast<uint16_t>(native.ds);
+        out.es = static_cast<uint16_t>(native.es);
+        out.fs = static_cast<uint16_t>(native.fs);
+        out.gs = static_cast<uint16_t>(native.gs);
+        out.ss = static_cast<uint16_t>(native.ss);
+        out.fs_base = native.fs_base;
+        out.gs_base = native.gs_base;
+    }
 }
 
-struct ElfBugDebugger : ElfBug::Debugger
+struct ElfBugDebugger : ElfBug::Session
 {
-    void SetCallbacks(const ElfBugCallbacks & callbacks)
-    {
-        mCb = callbacks;
-    }
-
-    [[nodiscard]] bool IsActive() const
-    {
-        return mActive.load(std::memory_order_acquire);
-    }
-
-    [[nodiscard]] pid_t Pid() const
-    {
-        return mActivePid.load(std::memory_order_acquire);
-    }
-
-    void NoteThreadSuspended(const pid_t tid, const bool suspended)
-    {
-        std::lock_guard lock(mThreadMutex);
-        const uint32_t count = suspendCountOf(tid);
-        const std::string reason = suspended ? "Suspended" : resolveWaitReason(tid);
-        for(auto & info : mThreadList)
-        {
-            if(info.tid == tid)
-            {
-                info.suspend_count = count;
-                copyString(info.wait_reason, sizeof(info.wait_reason), reason);
-            }
-        }
-    }
-
-    uint32_t GetMemoryMap(const bool sectionView, ElfBugMemoryPage* pages, const uint32_t capacity) const
-    {
-        if(!IsActive())
-            return 0;
-
-        if(!IsPaused())
-        {
-            std::lock_guard lock(mMapMutex);
-            mMemoryMap.Rebuild(Pid(), mThreadPointers);
-        }
-        resolveImages();
-        std::vector<ElfBug::MemoryPage> rows;
-        {
-            std::lock_guard lock(mMapMutex);
-            rows = mMemoryMap.Pages(sectionView);
-        }
-
-        const auto count = static_cast<uint32_t>(rows.size());
-        if(pages)
-        {
-            const uint32_t n = std::min(count, capacity);
-            for(uint32_t i = 0; i < n; ++i)
-                pages[i] = toApiPage(rows[i]);
-        }
-        return count;
-    }
-
-    bool FindBaseAddr(const uint64_t addr, uint64_t* base, uint64_t* size) const
-    {
-        if(!IsActive())
-            return false;
-
-        std::lock_guard lock(mMapMutex);
-        const auto* region = mMemoryMap.FindRegion(addr);
-        if(!region)
-            return false;
-
-        *base = region->start;
-        *size = region->end - region->start;
-        return true;
-    }
-
-    [[nodiscard]] bool IsCodePtr(const uint64_t addr) const
-    {
-        if(!IsActive())
-            return false;
-
-        std::lock_guard lock(mMapMutex);
-        const auto* region = mMemoryMap.FindRegion(addr);
-        return region && region->Executable();
-    }
-
-    [[nodiscard]] bool IsValidPtr(const uint64_t addr) const
-    {
-        if(!IsActive())
-            return false;
-
-        std::lock_guard lock(mMapMutex);
-        const auto* region = mMemoryMap.FindRegion(addr);
-        return region && region->Readable();
-    }
-
-    bool ModBase(const uint64_t addr, uint64_t* base) const
-    {
-        if(!IsActive())
-            return false;
-
-        std::lock_guard lock(mMapMutex);
-        const auto* module = mMemoryMap.FindModule(addr);
-        if(!module)
-            return false;
-        *base = module->base;
-        return true;
-    }
-
-    bool ModName(const uint64_t addr, std::string & name, const bool extension) const
-    {
-        if(!IsActive())
-            return false;
-
-        {
-            std::lock_guard lock(mMapMutex);
-            const auto* module = mMemoryMap.FindModule(addr);
-            if(!module)
-                return false;
-            name = module->FileName();
-        }
-
-        if(extension)
-            return true;
-
-        size_t soPos = std::string::npos;
-        for(size_t p = name.find(".so"); p != std::string::npos; p = name.find(".so", p + 1))
-        {
-            const size_t after = p + 3;
-            if(after == name.size() || name[after] == '.')
-            {
-                soPos = p;
-                break;
-            }
-        }
-
-        if(soPos == std::string::npos)
-        {
-            const size_t dot = name.find_last_of('.');
-            if(dot != std::string::npos && dot > 0)
-                name.resize(dot);
-        }
-        else if(soPos + 3 == name.size())
-            name.resize(soPos);
-        else
-            name.erase(soPos, 3);
-
-        return true;
-    }
-
-    void SampleWaitReasonsForPause()
-    {
-        std::lock_guard threads(mThreadMutex);
-        std::shared_lock lock(mProcessMutex);
-        mPauseWaitReasons.clear();
-        if(!mProcess)
-            return;
-        for(const auto & [tid, thread] : mProcess->threads)
-        {
-            if(thread->IsRunning())
-                mPauseWaitReasons[tid] = readWaitReason(mProcess->pid, tid);
-        }
-    }
-
-    void ClearPauseWaitReasons()
-    {
-        std::lock_guard lock(mThreadMutex);
-        mPauseWaitReasons.clear();
-    }
-
-    uint32_t GetThreadList(ElfBugThreadInfo* list, const uint32_t capacity) const
-    {
-        uint32_t count = 0;
-        uint32_t n = 0;
-        {
-            std::lock_guard lock(mThreadMutex);
-            count = static_cast<uint32_t>(mThreadList.size());
-            if(!list)
-                return count;
-            n = std::min(count, capacity);
-            for(uint32_t i = 0; i < n; ++i)
-                list[i] = mThreadList[i];
-        }
-
-        const pid_t pid = Pid();
-        for(uint32_t i = 0; i < n; ++i)
-        {
-            readThreadStat(pid, list[i].tid, list[i]);
-            readThreadName(pid, list[i].tid, list[i].name, sizeof(list[i].name));
-        }
-        return count;
-    }
-
-    uint32_t GetThreadIds(pid_t* tids, const uint32_t capacity) const
-    {
-        std::lock_guard lock(mThreadMutex);
-        const auto count = static_cast<uint32_t>(mThreadList.size());
-        if(tids)
-        {
-            const uint32_t n = std::min(count, capacity);
-            for(uint32_t i = 0; i < n; ++i)
-                tids[i] = mThreadList[i].tid;
-        }
-        return count;
-    }
-
-    ElfBugArch GetArch() const
-    {
-        std::shared_lock lock(mProcessMutex);
-        if(!mProcess)
-            return ElfBugArch_Unknown;
-        return toApiArch(mProcess->arch);
-    }
-
-    pid_t CurrentTid() const
-    {
-        std::shared_lock lock(mProcessMutex);
-        if(!mActive.load(std::memory_order_acquire) || !IsPaused() || !mThread)
-            return 0;
-        return mThread->tid;
-    }
-
-    bool ReadRegisters(ElfBugRegisters* out) const
-    {
-        std::shared_lock lock(mProcessMutex);
-        if(!mActive.load(std::memory_order_acquire) || !mThread)
-            return false;
-
-        const auto & native = mThread->registers.Native();
-
-        out->rax = native.rax;
-        out->rbx = native.rbx;
-        out->rcx = native.rcx;
-        out->rdx = native.rdx;
-        out->rbp = native.rbp;
-        out->rsp = native.rsp;
-        out->rsi = native.rsi;
-        out->rdi = native.rdi;
-        out->r8  = native.r8;
-        out->r9  = native.r9;
-        out->r10 = native.r10;
-        out->r11 = native.r11;
-        out->r12 = native.r12;
-        out->r13 = native.r13;
-        out->r14 = native.r14;
-        out->r15 = native.r15;
-        out->rip = native.rip;
-        out->eflags = native.eflags;
-        out->cs = static_cast<uint16_t>(native.cs);
-        out->ds = static_cast<uint16_t>(native.ds);
-        out->es = static_cast<uint16_t>(native.es);
-        out->fs = static_cast<uint16_t>(native.fs);
-        out->gs = static_cast<uint16_t>(native.gs);
-        out->ss = static_cast<uint16_t>(native.ss);
-        out->fs_base = native.fs_base;
-        out->gs_base = native.gs_base;
-        return true;
-    }
-
-    bool MemRead(const uint64_t addr, void* dest, const uint64_t size) const
-    {
-        if(!dest)
-            return false;
-        std::shared_lock lock(mProcessMutex);
-        if(!mActive.load(std::memory_order_acquire) || !mProcess)
-        {
-            memset(dest, 0, size);
-            return false;
-        }
-        return mProcess->MemRead(static_cast<ElfBug::ptr>(addr), dest, static_cast<ElfBug::ptr>(size));
-    }
-
-    bool MemWrite(const uint64_t addr, const void* src, const uint64_t size) const
-    {
-        std::shared_lock lock(mProcessMutex);
-        if(!mActive.load(std::memory_order_acquire) || !mProcess)
-            return false;
-        return mProcess->MemWrite(static_cast<ElfBug::ptr>(addr), src, static_cast<ElfBug::ptr>(size));
-    }
-
+    void SetCallbacks(const ElfBugCallbacks & callbacks) { mCb = callbacks; }
 
 protected:
-    void cbCreateProcess(const pid_t pid, const ElfBug::ptr ep) override
+    void onCreateProcess(const pid_t pid, const ElfBug::ptr ep) override
     {
-        mActivePid.store(pid, std::memory_order_release);
-        {
-            std::lock_guard lock(mThreadMutex);
-            mThreadNumbers.clear();
-            mThreadNumbers[pid] = 0;
-            mNextThreadNumber = 1;
-        }
-        snapshotStop(false);
-        mActive.store(true, std::memory_order_release);
         if(mCb.onCreateProcess)
             mCb.onCreateProcess(pid, ep, mCb.userdata);
     }
 
-    void cbExitProcess(const int exitCode) override
+    void onExitProcess(const int exitCode) override
     {
-        clearSessionSnapshot();
         if(mCb.onExitProcess)
             mCb.onExitProcess(exitCode, mCb.userdata);
     }
 
-    void cbExec() override
+    void onCreateThread(const pid_t tid) override
     {
-        {
-            std::lock_guard lock(mMapMutex);
-            mMemoryMap.Clear();
-            mThreadPointers.clear();
-            mImages.Clear();
-        }
-        snapshotStop(false);
-        if(mCb.onExec)
-            mCb.onExec(mCb.userdata);
-    }
-
-    void cbCreateThread(const pid_t tid) override
-    {
-        {
-            std::lock_guard lock(mThreadMutex);
-            mThreadNumbers[tid] = mNextThreadNumber++;
-        }
-        refreshThreadList(false);
         if(mCb.onCreateThread)
             mCb.onCreateThread(tid, mCb.userdata);
     }
 
-    void cbExitThread(const pid_t tid) override
+    void onExitThread(const pid_t tid) override
     {
-        {
-            std::lock_guard lock(mThreadMutex);
-            mThreadNumbers.erase(tid);
-            mPauseWaitReasons.erase(tid);
-        }
-        refreshThreadList(false);
         if(mCb.onExitThread)
             mCb.onExitThread(tid, mCb.userdata);
     }
 
-    void cbSystemBreakpoint() override
+    void onSystemBreakpoint() override
     {
-        if(mThread)
-            snapshotStop(true);
         if(mCb.onSystemBreakpoint)
             mCb.onSystemBreakpoint(mCb.userdata);
     }
 
-    void cbAttachBreakpoint() override
+    void onAttachBreakpoint() override
     {
-        if(mThread)
-            snapshotStop(true);
         if(mCb.onAttachBreakpoint)
             mCb.onAttachBreakpoint(mCb.userdata);
     }
 
-    void cbDetach() override
+    void onDetach() override
     {
-        clearSessionSnapshot();
         if(mCb.onDetach)
             mCb.onDetach(mCb.userdata);
     }
 
-    void cbBreakpoint(const ElfBug::BreakpointInfo & info) override
+    void onExec() override
     {
-        snapshotStop(true);
+        if(mCb.onExec)
+            mCb.onExec(mCb.userdata);
+    }
+
+    void onBreakpoint(const ElfBug::BreakpointInfo & info) override
+    {
         if(mCb.onBreakpoint)
             mCb.onBreakpoint(info.address, mCb.userdata);
     }
 
-    void cbStep() override
+    void onStep() override
     {
-        snapshotStop(true);
         if(mCb.onStep)
             mCb.onStep(mCb.userdata);
     }
 
-    void cbPaused() override
+    void onPaused() override
     {
-        snapshotStop(true);
         if(mCb.onPaused)
             mCb.onPaused(mCb.userdata);
     }
 
-    void cbException(const int signal, const ElfBug::ptr address) override
+    void onException(const int signal, const ElfBug::ptr address) override
     {
-        snapshotStop(true);
         if(mCb.onException)
             mCb.onException(signal, address, mCb.userdata);
     }
 
-    void cbSignalFiltered(const int signal, const pid_t tid, const bool passed) override
+    void onSignalFiltered(const int signal, const pid_t tid, const bool passed) override
     {
         if(mCb.onSignalFiltered)
             mCb.onSignalFiltered(signal, tid, passed, mCb.userdata);
     }
 
-    void cbInternalError(const std::string & error) override
+    void onInternalError(const std::string & error) override
     {
         if(mCb.onError)
             mCb.onError(error.c_str(), mCb.userdata);
     }
 
-    void cbDebugString(const std::string & text) override
+    void onDebugString(const std::string & text) override
     {
         if(mCb.onDebugString)
             mCb.onDebugString(text.c_str(), mCb.userdata);
     }
 
 private:
-    uint32_t suspendCountOf(const pid_t tid) const
-    {
-        std::shared_lock lock(mProcessMutex);
-        if(!mProcess)
-            return 0;
-        const auto* thread = mProcess->FindThread(tid);
-        return thread ? thread->SuspendCount() : 0u;
-    }
-
-    std::string resolveWaitReason(const pid_t tid)
-    {
-        std::string reason;
-        {
-            std::shared_lock lock(mProcessMutex);
-            if(mProcess)
-            {
-                if(const auto* thread = mProcess->FindThread(tid))
-                    reason = thread->WaitReason();
-            }
-        }
-        if(reason.empty())
-        {
-            const auto sampled = mPauseWaitReasons.find(tid);
-            if(sampled != mPauseWaitReasons.end())
-                reason = sampled->second;
-        }
-        return reason;
-    }
-
-    void refreshThreadList(const bool withRegisters)
-    {
-        std::lock_guard threads(mThreadMutex);
-        std::vector<ElfBugThreadInfo> list;
-        {
-            std::unique_lock lock(mProcessMutex);
-            if(mProcess)
-            {
-                for(auto & [tid, thread] : mProcess->threads)
-                {
-                    const auto number = mThreadNumbers.find(tid);
-                    if(number == mThreadNumbers.end())
-                        continue;
-                    if(withRegisters && !thread->IsRunning())
-                        thread->registers.Read();
-                    const auto & native = thread->registers.Native();
-                    ElfBugThreadInfo info = {};
-                    info.tid = tid;
-                    info.number = number->second;
-                    info.rip = native.rip;
-                    info.fs_base = native.fs_base;
-                    info.suspend_count = thread->SuspendCount();
-                    std::string reason = thread->WaitReason();
-                    if(reason.empty())
-                    {
-                        const auto sampled = mPauseWaitReasons.find(tid);
-                        if(sampled != mPauseWaitReasons.end())
-                            reason = sampled->second;
-                    }
-                    copyString(info.wait_reason, sizeof(info.wait_reason), reason);
-                    list.push_back(info);
-                }
-            }
-        }
-        std::sort(list.begin(), list.end(), [](const ElfBugThreadInfo & a, const ElfBugThreadInfo & b)
-        {
-            return a.number < b.number;
-        });
-        mThreadList = std::move(list);
-    }
-
-    void snapshotStop(const bool withRegisters)
-    {
-        refreshThreadList(withRegisters);
-        std::vector<ElfBug::ThreadPointers> threads;
-        {
-            std::shared_lock lock(mProcessMutex);
-            if(mProcess)
-            {
-                for(const auto & [tid, thread] : mProcess->threads)
-                {
-                    const auto & native = thread->registers.Native();
-                    threads.push_back({tid, native.rsp, native.fs_base});
-                }
-            }
-        }
-        std::sort(threads.begin(), threads.end(), [](const ElfBug::ThreadPointers & a, const ElfBug::ThreadPointers & b)
-        {
-            return a.tid < b.tid;
-        });
-        std::lock_guard lock(mMapMutex);
-        mThreadPointers = std::move(threads);
-        mMemoryMap.Rebuild(Pid(), mThreadPointers);
-    }
-
-    void resolveImages() const
-    {
-        std::vector<ElfBug::ImageRequest> requests;
-        pid_t pid = 0;
-        uint64_t generation = 0;
-        {
-            std::lock_guard lock(mMapMutex);
-            requests = mMemoryMap.PendingImages();
-            pid = Pid();
-            generation = mImages.Generation();
-        }
-        if(requests.empty() || pid <= 0)
-            return;
-        const auto images = mImages.Load(pid, generation, requests);
-        std::lock_guard lock(mMapMutex);
-        if(generation == mImages.Generation())
-            mMemoryMap.AttachImages(images);
-    }
-
-    void clearSessionSnapshot()
-    {
-        mActivePid.store(0, std::memory_order_release);
-        mActive.store(false, std::memory_order_release);
-        {
-            std::lock_guard lock(mMapMutex);
-            mMemoryMap.Clear();
-            mThreadPointers.clear();
-            mImages.Clear();
-        }
-        {
-            std::lock_guard lock(mThreadMutex);
-            mThreadNumbers.clear();
-            mThreadList.clear();
-            mPauseWaitReasons.clear();
-        }
-    }
-
     ElfBugCallbacks mCb = {};
-    std::atomic<bool> mActive{false};
-    std::atomic<pid_t> mActivePid{0};
-
-    mutable std::mutex mMapMutex;
-    mutable ElfBug::MemoryMap mMemoryMap;
-    // The last stop's stack and TLS anchors, which label rebuilds while the target runs.
-    std::vector<ElfBug::ThreadPointers> mThreadPointers;
-    mutable ElfBug::ElfImageCache mImages;
-
-    mutable std::mutex mThreadMutex;
-    std::unordered_map<pid_t, uint32_t> mThreadNumbers;
-    uint32_t mNextThreadNumber = 0;
-    std::vector<ElfBugThreadInfo> mThreadList;
-    std::unordered_map<pid_t, std::string> mPauseWaitReasons;
 };
 
 extern "C" {
@@ -742,166 +274,142 @@ extern "C" {
 
     void ElfBugDestroy(ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return;
         delete dbg;
     }
 
     bool ElfBugInit(ElfBugDebugger* dbg, const char* path)
     {
-        if(!dbg)
-            return false;
-        return dbg->Init(path);
+        return dbg && dbg->Init(path);
     }
 
     bool ElfBugAttach(ElfBugDebugger* dbg, const pid_t pid)
     {
-        if(!dbg)
-            return false;
-        return dbg->Attach(pid);
+        return dbg && dbg->Attach(pid);
     }
 
     void ElfBugStart(ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return;
-        dbg->Start();
+        if(dbg)
+            dbg->Start();
     }
 
     void ElfBugContinue(ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return;
-        dbg->ClearPauseWaitReasons();
-        dbg->Continue();
+        if(dbg)
+            dbg->Continue();
     }
 
     void ElfBugStepInto(ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return;
-        dbg->ClearPauseWaitReasons();
-        dbg->StepInto();
+        if(dbg)
+            dbg->StepInto();
     }
 
     void ElfBugStepOver(ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return;
-        dbg->ClearPauseWaitReasons();
-        dbg->StepOver();
+        if(dbg)
+            dbg->StepOver();
     }
 
     void ElfBugPause(ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return;
-        dbg->SampleWaitReasonsForPause();
-        dbg->Pause();
+        if(dbg)
+            dbg->Pause();
     }
 
     bool ElfBugStop(ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return false;
-        return dbg->Stop();
+        return dbg && dbg->Stop();
     }
 
     bool ElfBugDetach(ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return false;
-        return dbg->Detach();
+        return dbg && dbg->Detach();
     }
 
     bool ElfBugGetRegisters(const ElfBugDebugger* dbg, ElfBugRegisters* regs)
     {
         if(!dbg || !regs)
             return false;
-        return dbg->ReadRegisters(regs);
+        user_regs_struct native{};
+        if(!dbg->ReadRegisters(native))
+            return false;
+        toApiRegisters(native, *regs);
+        return true;
     }
 
     pid_t ElfBugGetPid(const ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return 0;
-        return dbg->Pid();
+        return dbg ? dbg->Pid() : 0;
     }
 
     bool ElfBugIsPaused(const ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return false;
-        return dbg->IsPaused();
+        return dbg && dbg->IsPaused();
     }
 
     pid_t ElfBugGetCurrentTid(const ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return 0;
-        return dbg->CurrentTid();
+        return dbg ? dbg->CurrentTid() : 0;
     }
 
     uint32_t ElfBugGetThreadList(const ElfBugDebugger* dbg, ElfBugThreadInfo* list, const uint32_t capacity)
     {
         if(!dbg)
             return 0;
-        return dbg->GetThreadList(list, capacity);
+        if(!list || capacity == 0)
+            return static_cast<uint32_t>(dbg->ThreadCount());
+        const auto threads = dbg->Threads();
+        const auto count = static_cast<uint32_t>(threads.size());
+        const uint32_t n = std::min(count, capacity);
+        for(uint32_t i = 0; i < n; ++i)
+            list[i] = toApiThread(threads[i]);
+        return count;
     }
 
     uint32_t ElfBugGetThreadIds(const ElfBugDebugger* dbg, pid_t* tids, const uint32_t capacity)
     {
         if(!dbg)
             return 0;
-        return dbg->GetThreadIds(tids, capacity);
+        const auto ids = dbg->ThreadIds();
+        const auto count = static_cast<uint32_t>(ids.size());
+        if(tids)
+        {
+            const uint32_t n = std::min(count, capacity);
+            for(uint32_t i = 0; i < n; ++i)
+                tids[i] = ids[i];
+        }
+        return count;
     }
 
     bool ElfBugSwitchThread(ElfBugDebugger* dbg, const pid_t tid)
     {
-        if(!dbg)
-            return false;
-        if(!dbg->IsActive())
-            return false;
-        return dbg->SwitchThread(tid);
+        return dbg && dbg->SwitchThread(tid);
     }
 
     bool ElfBugSetThreadSuspended(ElfBugDebugger* dbg, const pid_t tid, const bool suspended)
     {
-        if(!dbg)
-            return false;
-        if(!dbg->IsActive())
-            return false;
-        if(!dbg->SetThreadSuspended(tid, suspended))
-            return false;
-
-        dbg->NoteThreadSuspended(tid, suspended);
-        return true;
+        return dbg && dbg->SetThreadSuspended(tid, suspended);
     }
 
     ElfBugArch ElfBugGetArch(const ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return ElfBugArch_Unknown;
-        return dbg->GetArch();
+        return dbg ? toApiArch(dbg->GetArch()) : ElfBugArch_Unknown;
     }
 
     bool ElfBugMemRead(const ElfBugDebugger* dbg, const uint64_t addr, void* dest, const uint64_t size)
     {
-        if(!dbg)
-            return false;
-        return dbg->MemRead(addr, dest, size);
+        return dbg && dbg->MemRead(addr, dest, size);
     }
 
     bool ElfBugMemWrite(const ElfBugDebugger* dbg, const uint64_t addr, const void* src, const uint64_t size)
     {
-        if(!dbg || !src)
-            return false;
-        return dbg->MemWrite(addr, src, size);
+        return dbg && dbg->MemWrite(addr, src, size);
     }
 
     bool ElfBugSetRegister(ElfBugDebugger* dbg, const char* name, const uint64_t value)
     {
-        if(!dbg || !name || !dbg->IsActive())
+        if(!dbg || !name)
             return false;
         const std::size_t offset = registerOffset(name);
         if(offset == kNoRegister)
@@ -913,35 +421,39 @@ extern "C" {
     {
         if(!dbg || !base || !size)
             return false;
-        return dbg->FindBaseAddr(addr, base, size);
+        return dbg->FindBaseAddr(addr, *base, *size);
     }
 
     bool ElfBugMemIsCodePtr(const ElfBugDebugger* dbg, const uint64_t addr)
     {
-        if(!dbg)
-            return false;
-        return dbg->IsCodePtr(addr);
+        return dbg && dbg->IsCodePtr(addr);
     }
 
     bool ElfBugMemIsValidPtr(const ElfBugDebugger* dbg, const uint64_t addr)
     {
-        if(!dbg)
-            return false;
-        return dbg->IsValidPtr(addr);
+        return dbg && dbg->IsValidPtr(addr);
     }
 
     uint32_t ElfBugGetMemoryMap(const ElfBugDebugger* dbg, const bool sectionView, ElfBugMemoryPage* pages, const uint32_t capacity)
     {
         if(!dbg)
             return 0;
-        return dbg->GetMemoryMap(sectionView, pages, capacity);
+        const auto rows = dbg->MemoryPages(sectionView);
+        const auto count = static_cast<uint32_t>(rows.size());
+        if(pages)
+        {
+            const uint32_t n = std::min(count, capacity);
+            for(uint32_t i = 0; i < n; ++i)
+                pages[i] = toApiPage(rows[i]);
+        }
+        return count;
     }
 
     bool ElfBugModBaseFromAddr(const ElfBugDebugger* dbg, const uint64_t addr, uint64_t* base)
     {
         if(!dbg || !base)
             return false;
-        return dbg->ModBase(addr, base);
+        return dbg->ModBase(addr, *base);
     }
 
     bool ElfBugModNameFromAddr(const ElfBugDebugger* dbg, const uint64_t addr,
@@ -950,42 +462,41 @@ extern "C" {
         if(!dbg || !buf || bufSize == 0)
             return false;
 
-        std::string base;
-        if(!dbg->ModName(addr, base, extension))
-            return false;
-        if(base.size() + 1 > bufSize)
+        std::string name;
+        if(!dbg->ModName(addr, name, extension) || name.size() + 1 > bufSize)
             return false;
 
-        copyString(buf, bufSize, base);
+        copyString(buf, bufSize, name);
         return true;
     }
 
     bool ElfBugSetBreakpoint(ElfBugDebugger* dbg, const uint64_t addr)
     {
-        if(!dbg || !dbg->IsActive())
-            return false;
-        return dbg->SetBreakpoint(static_cast<ElfBug::ptr>(addr));
+        return dbg && dbg->SetBreakpoint(static_cast<ElfBug::ptr>(addr));
     }
 
     bool ElfBugDeleteBreakpoint(ElfBugDebugger* dbg, const uint64_t addr)
     {
-        if(!dbg || !dbg->IsActive())
-            return false;
-        return dbg->DeleteBreakpoint(static_cast<ElfBug::ptr>(addr));
+        return dbg && dbg->DeleteBreakpoint(static_cast<ElfBug::ptr>(addr));
     }
 
     bool ElfBugIsBreakpointEffective(const ElfBugDebugger* dbg, const uint64_t addr)
     {
-        if(!dbg || !dbg->IsActive())
-            return false;
-        return dbg->HasBreakpoint(static_cast<ElfBug::ptr>(addr));
+        return dbg && dbg->HasBreakpoint(static_cast<ElfBug::ptr>(addr));
     }
 
-    void ElfBugSetSignalFilters(ElfBugDebugger* dbg, const char* text)
+    void ElfBugResetSignalFilters(ElfBugDebugger* dbg)
     {
-        if(!dbg)
-            return;
-        dbg->Signals().Load(text ? text : "");
+        if(dbg)
+            dbg->Signals().Reset();
+    }
+
+    bool ElfBugSetSignalFilter(ElfBugDebugger* dbg, const int signal, const ElfBugSignalFilter* filter)
+    {
+        if(!dbg || !filter || !ElfBug::SignalFilters::Filterable(signal))
+            return false;
+        dbg->Signals().Set(signal, {filter->stop, filter->log, filter->pass});
+        return true;
     }
 
     bool ElfBugGetSignalFilter(const ElfBugDebugger* dbg, const int signal, ElfBugSignalFilter* filter)

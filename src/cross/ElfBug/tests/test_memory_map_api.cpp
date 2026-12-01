@@ -37,6 +37,7 @@ namespace
         ElfBugRegionType type = ElfBugRegionType_Private;
         std::string perms;
         std::string section;
+        std::string sections;
         std::string info;
 
         bool operator==(const Row &) const = default;
@@ -48,7 +49,7 @@ namespace
         for(const auto & page : pages)
         {
             if(page.module_base == moduleBase)
-                rows.push_back({page.base, page.size, page.type, page.perms, page.section, page.info});
+                rows.push_back({page.base, page.size, page.type, page.perms, page.section, page.sections, page.info});
         }
         return rows;
     }
@@ -184,10 +185,12 @@ TEST_CASE("C API rows carry section names, parties and module bases", "[memoryma
     const ElfBugMemoryPage & tail = RequirePage(regions, bssEnd);
     REQUIRE(tail.type == ElfBugRegionType_Image);
     REQUIRE(tail.module_base == exeBase);
-    REQUIRE(std::string(tail.info).find("\".bss\"") != std::string::npos);
+    REQUIRE(std::string(tail.sections).find("\".bss\"") != std::string::npos);
 
     const auto pieces = ElfBugMemoryMap(s.dbg, true);
-    REQUIRE(std::string(RequirePage(pieces, code).info) == " \".text\"");
+    const ElfBugMemoryPage & codePiece = RequirePage(pieces, code);
+    REQUIRE(std::string(codePiece.sections) == "\".text\"");
+    REQUIRE(std::string(codePiece.info).empty());
     uint64_t base = 0;
     uint64_t size = 0;
     REQUIRE(ElfBugMemFindBaseAddr(s.dbg, code, &base, &size));

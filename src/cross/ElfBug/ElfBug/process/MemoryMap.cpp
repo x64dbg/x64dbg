@@ -246,14 +246,17 @@ namespace ElfBug
             return found;
         }
 
-        void appendSectionName(std::string & info, const ElfSection & section)
+        void appendSectionName(std::string & sections, const ElfSection & section)
         {
-            info += info.empty() ? " \"" : ", \"";
-            info += section.name;
-            info += '"';
+            if(!sections.empty())
+                sections += ", ";
+            sections += '"';
+            sections += section.name;
+            sections += '"';
         }
 
-        MemoryPage pageFor(const MemoryRegion & region, const MemoryModule* module, const uint64_t start, const uint64_t end, std::string info)
+        MemoryPage pageFor(const MemoryRegion & region, const MemoryModule* module, const uint64_t start, const uint64_t end,
+                           std::string info, std::string sections = {})
         {
             MemoryPage page;
             page.base = start;
@@ -262,6 +265,7 @@ namespace ElfBug
             page.type = region.type;
             page.party = module ? module->party : Party::User;
             page.perms = region.perms;
+            page.sections = std::move(sections);
             page.info = std::move(info);
             for(const auto & label : region.labels)
             {
@@ -271,7 +275,7 @@ namespace ElfBug
                     page.info += ", ";
                 page.info += label.text;
             }
-            if(page.info.empty() && page.perms.starts_with("---"))
+            if(page.info.empty() && page.sections.empty() && page.perms.starts_with("---"))
                 page.info = "Reserved";
             return page;
         }
@@ -289,11 +293,12 @@ namespace ElfBug
         MemoryPage regionPage(const MemoryRegion & region, const MemoryModule & module)
         {
             std::string info = region.start == module.base ? std::string(module.FileName()) : std::string();
+            std::string sections;
             std::string mainSection;
             uint64_t largest = 0;
             for(const ElfSection* section : sectionsIn(module, region.start, region.end))
             {
-                appendSectionName(info, *section);
+                appendSectionName(sections, *section);
                 const uint64_t start = module.bias + section->addr;
                 const uint64_t overlap = std::min(start + section->size, region.end) - std::max(start, region.start);
                 if(overlap > largest)
@@ -302,7 +307,7 @@ namespace ElfBug
                     mainSection = section->name;
                 }
             }
-            MemoryPage page = pageFor(region, &module, region.start, region.end, std::move(info));
+            MemoryPage page = pageFor(region, &module, region.start, region.end, std::move(info), std::move(sections));
             page.section = std::move(mainSection);
             return page;
         }
@@ -331,11 +336,12 @@ namespace ElfBug
                 const uint64_t end = i + 1 < cuts.size() ? cuts[i + 1] : region.end;
                 const ElfSection* section = sectionAt(module, i == 0 ? firstSection : start);
                 std::string info;
+                std::string sections;
                 if(section)
-                    appendSectionName(info, *section);
+                    appendSectionName(sections, *section);
                 else if(start == module.base)
                     info = module.FileName();
-                MemoryPage page = pageFor(region, &module, start, end, std::move(info));
+                MemoryPage page = pageFor(region, &module, start, end, std::move(info), std::move(sections));
                 if(section)
                     page.section = section->name;
                 pages.push_back(std::move(page));
@@ -348,6 +354,34 @@ namespace ElfBug
         const std::string_view name = path;
         const size_t slash = name.find_last_of('/');
         return slash == std::string_view::npos ? name : name.substr(slash + 1);
+    }
+
+    std::string MemoryModule::ShortName() const
+    {
+        std::string name(FileName());
+        size_t soPos = std::string::npos;
+        for(size_t p = name.find(".so"); p != std::string::npos; p = name.find(".so", p + 1))
+        {
+            const size_t after = p + 3;
+            if(after == name.size() || name[after] == '.')
+            {
+                soPos = p;
+                break;
+            }
+        }
+
+        if(soPos == std::string::npos)
+        {
+            const size_t dot = name.find_last_of('.');
+            if(dot != std::string::npos && dot > 0)
+                name.resize(dot);
+        }
+        else if(soPos + 3 == name.size())
+            name.resize(soPos);
+        else
+            name.erase(soPos, 3);
+
+        return name;
     }
 
     void MemoryMap::Rebuild(const pid_t pid, const std::span<const ThreadPointers> threads)

@@ -323,52 +323,41 @@ TEST_CASE("SignalFilters starts from the defaults", "[signalfilter]")
     REQUIRE(SignalFilters::Default(SIGCHLD) == quiet);
 }
 
-TEST_CASE("SignalFilters loads the Windows filter format", "[signalfilter]")
-{
-    SignalFilters filters;
-    filters.Load("0000000A-0000000A:nobreak:nolog:debugger,00000023-00000025:nobreak:log:debuggee,0000000E-0000000E:first:log:debuggee");
-    REQUIRE(filters.Get(SIGUSR1) == SignalFilter{false, false, false});
-    for(const int signal : {35, 36, 37})
-        REQUIRE(filters.Get(signal) == SignalFilter{false, true, true});
-    REQUIRE(filters.Get(38) == SignalFilter{});
-    REQUIRE(filters.Get(SIGALRM) == SignalFilter{true, true, true});
-    REQUIRE(filters.Get(SIGCHLD) == SignalFilter{false, false, true});
-}
-
-TEST_CASE("SignalFilters skips what it cannot use", "[signalfilter]")
-{
-    SignalFilters filters;
-    filters.Load("garbage,,0000000C-0000000C,0000000B-0000000A:nobreak:nolog:debuggee,00000009-00000009:nobreak:nolog:debugger,"
-                 "00000013-00000013:nobreak:nolog:debugger,00000000-00000000:nobreak:nolog:debuggee,00000041-000000FF:nobreak:nolog:debuggee,"
-                 "0000000c-0000000c:second:nolog:debuggee");
-    REQUIRE(filters.Get(SIGKILL) == SignalFilter{});
-    REQUIRE(filters.Get(SIGSTOP) == SignalFilter{});
-    REQUIRE(filters.Get(SIGSEGV) == SignalFilter{});
-    REQUIRE(filters.Get(SIGUSR2) == SignalFilter{true, false, true});
-    REQUIRE(filters.Get(0) == SignalFilter{});
-    REQUIRE(filters.Get(65) == SignalFilter{});
-}
-
-TEST_CASE("SignalFilters skips an invalid entry whole", "[signalfilter]")
-{
-    SignalFilters filters;
-    filters.Load("0000000F-0000000F:nobreak:nolog,0000003F-00000041:nobreak:nolog:debuggee,00000000-00000003:nobreak:nolog:debuggee");
-    REQUIRE(filters.Get(SIGTERM) == SignalFilter{});
-    REQUIRE(filters.Get(63) == SignalFilter{});
-    REQUIRE(filters.Get(64) == SignalFilter{});
-    for(const int signal : {1, 2, 3})
-        REQUIRE(filters.Get(signal) == SignalFilter{});
-}
-
-TEST_CASE("SignalFilters resets to the defaults on every load", "[signalfilter]")
+TEST_CASE("SignalFilters sets and resets individual signals", "[signalfilter]")
 {
     SignalFilters filters;
     filters.Set(SIGUSR1, {false, false, false});
-    filters.Load("");
+    filters.Set(35, {false, true, true});
+    filters.Set(SIGALRM, {true, true, true});
+    REQUIRE(filters.Get(SIGUSR1) == SignalFilter{false, false, false});
+    REQUIRE(filters.Get(35) == SignalFilter{false, true, true});
+    REQUIRE(filters.Get(SIGALRM) == SignalFilter{true, true, true});
+    REQUIRE(filters.Get(SIGCHLD) == SignalFilter{false, false, true});
+
+    filters.Reset();
     REQUIRE(filters.Get(SIGUSR1) == SignalFilter{});
+    REQUIRE(filters.Get(35) == SignalFilter{});
+    REQUIRE(filters.Get(SIGALRM) == SignalFilter{false, false, true});
+}
+
+TEST_CASE("SignalFilters rejects unfilterable and out-of-range signals", "[signalfilter]")
+{
+    SignalFilters filters;
+    REQUIRE_FALSE(SignalFilters::Filterable(0));
+    REQUIRE_FALSE(SignalFilters::Filterable(SIGKILL));
+    REQUIRE_FALSE(SignalFilters::Filterable(SIGSTOP));
+    REQUIRE_FALSE(SignalFilters::Filterable(65));
+    REQUIRE(SignalFilters::Filterable(SIGUSR1));
+    REQUIRE(SignalFilters::Filterable(64));
+
     filters.Set(SIGKILL, {false, false, false});
-    filters.Set(99, {false, false, false});
+    filters.Set(SIGSTOP, {false, false, false});
+    filters.Set(0, {false, false, false});
+    filters.Set(65, {false, false, false});
     REQUIRE(filters.Get(SIGKILL) == SignalFilter{});
+    REQUIRE(filters.Get(SIGSTOP) == SignalFilter{});
+    REQUIRE(filters.Get(0) == SignalFilter{});
+    REQUIRE(filters.Get(65) == SignalFilter{});
 }
 
 TEST_CASE("A signal set not to stop reaches its handler without a stop", "[signalfilter][exception]")
