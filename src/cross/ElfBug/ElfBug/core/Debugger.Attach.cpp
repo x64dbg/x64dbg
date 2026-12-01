@@ -58,14 +58,9 @@ namespace ElfBug
         }
     }
 
-    int ReadPtraceScope()
-    {
-        return procfs::ParseNumber<int>(procfs::ReadLine("/proc/sys/kernel/yama/ptrace_scope")).value_or(0);
-    }
-
     std::string PtraceErrorMessage(const int err, const int ptraceScope)
     {
-        std::string message = strerror(err);
+        std::string message = std::strerror(err);
         if(err == EPERM && ptraceScope > 0)
             message += " (kernel.yama.ptrace_scope is " + std::to_string(ptraceScope) + ")";
         return message;
@@ -131,7 +126,7 @@ namespace ElfBug
                     if(err == ESRCH)
                         continue;
                     std::string message = "cannot attach to pid " + std::to_string(pid) + ": " +
-                                          PtraceErrorMessage(err, ReadPtraceScope());
+                                          PtraceErrorMessage(err, procfs::ReadPtraceScope());
                     if(tid != pid)
                         message += " (thread " + std::to_string(tid) + ")";
                     rollback();
@@ -278,8 +273,7 @@ namespace ElfBug
         restoreSignalInfo(tid, first);
         if(ptrace(PTRACE_DETACH, tid, nullptr, PtraceData(first.Signal())) == -1)
         {
-            if(errno != ESRCH)
-                cbInternalError("PTRACE_DETACH failed: " + std::string(strerror(errno)));
+            reportPtraceError("PTRACE_DETACH", errno);
             return;
         }
         for(size_t i = 1; i < signals.size(); i++)

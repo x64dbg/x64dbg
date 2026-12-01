@@ -1,10 +1,12 @@
 #include <ElfBug/core/Debugger.h>
 #include <ElfBug/process/ProcessArch.h>
+#include <ElfBug/process/ProcFs.h>
+#include <fcntl.h>
 #include <sys/personality.h>
 #include <sys/ptrace.h>
 #include <sys/wait.h>
-#include <fcntl.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstring>
@@ -94,7 +96,8 @@ namespace ElfBug
             auto childError = [&](const char* step)
             {
                 ChildFailure failure = { errno, {} };
-                strncpy(failure.step, step, sizeof(failure.step) - 1);
+                const size_t len = std::min(std::strlen(step), sizeof(failure.step) - 1);
+                std::memcpy(failure.step, step, len);
                 const ssize_t ignored = write(errorPipe[1], &failure, sizeof(failure));
                 (void)ignored;
                 _exit(1);
@@ -127,7 +130,7 @@ namespace ElfBug
             close(errorPipe[0]);
             kill(pid, SIGKILL);
             WaitPidNoIntr(pid, nullptr, __WALL);
-            const int scope = ReadPtraceScope();
+            const int scope = procfs::ReadPtraceScope();
             cbInternalError("PTRACE_SEIZE failed: " + PtraceErrorMessage(err, scope >= 2 ? scope : 0));
             return false;
         }

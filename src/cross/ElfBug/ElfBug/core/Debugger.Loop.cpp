@@ -166,158 +166,6 @@ namespace ElfBug
         return nullptr;
     }
 
-    bool Debugger::resumeAllThreads(const pid_t except)
-    {
-        mAllStopped = false;
-
-        if(!mProcess)
-            return true;
-
-        std::vector<pid_t> stopped;
-        {
-            std::shared_lock lock(mProcessMutex);
-            for(const auto & [tid, thread] : mProcess->threads)
-            {
-                if(tid == except || thread->IsRunning() || thread->IsSuspended())
-                    continue;
-                stopped.push_back(tid);
-            }
-        }
-
-        // Pass one: every thread steps off its own breakpoint while the rest stay frozen.
-        std::vector<pid_t> parked;
-        for(const pid_t tid : stopped)
-        {
-            if(!mProcess || !mIsRunning.load(std::memory_order_acquire))
-                return false;
-
-            Thread* thread = nullptr;
-            {
-                std::shared_lock lock(mProcessMutex);
-                thread = mProcess->FindThread(tid);
-                if(!thread || thread->IsRunning() || thread->IsSuspended())
-                    continue;
-            }
-
-            // A thread frozen just before the byte has not hit it; stepping it off would
-            // skip the hit. Only a rewound thread owes a step.
-            if(!thread->AtBreakpoint() || !readRegisters(thread))
-                continue;
-
-            const uint64_t rip = thread->registers.Rip();
-            if(!mProcess->HasBreakpoint(rip))
-                continue;
-
-            const StepOff stepped = stepPastBreakpointByte(thread, rip);
-            if(stepped == StepOff::Interrupted)
-            {
-                mAllStopped = true;
-                return false;
-            }
-            if(stepped == StepOff::Consumed && (!mProcess || !mIsRunning.load(std::memory_order_acquire)))
-                return false;
-            if(stepped == StepOff::Parked)
-                parked.push_back(tid);
-        }
-
-        // Pass two: only now is anything actually running.
-        for(const pid_t tid : stopped)
-        {
-            if(!mProcess || !mIsRunning.load(std::memory_order_acquire))
-                return false;
-
-            if(std::find(parked.begin(), parked.end(), tid) != parked.end())
-                continue;
-
-            int contError = 0;
-            {
-                std::unique_lock lock(mProcessMutex);
-                Thread* thread = mProcess->FindThread(tid);
-                // Pass one can leave a thread running, and it is no longer in ptrace-stop.
-                if(!thread || thread->IsRunning() || thread->IsSuspended())
-                    continue;
-
-                if(continueWith(tid, thread->TakePendingSignal()))
-                    thread->SetRunning(true);
-                else
-                    contError = errno;
-            }
-            if(contError != 0 && contError != ESRCH)
-                cbInternalError("PTRACE_CONT failed: " + std::string(strerror(contError)));
-        }
-
-        // A resume that landed after the park found nothing running to poke, so no drain
-        // would pick it up; give each parked thread its step-off and continue now.
-        for(const pid_t tid : parked)
-        {
-            if(!mIsRunning.load(std::memory_order_acquire) || !resumeStoppedThread(tid))
-                return false;
-        }
-        return true;
-    }
-
-    bool Debugger::anyThreadRunningLocked() const
-    {
-        if(!mProcess)
-            return false;
-        for(const auto & entry : mProcess->threads)
-        {
-            if(entry.second->IsRunning())
-                return true;
-        }
-        return false;
-    }
-
-    bool Debugger::anyThreadRunning() const
-    {
-        std::shared_lock lock(mProcessMutex);
-        return anyThreadRunningLocked();
-    }
-
-    Debugger::ContinueResult Debugger::continueOrPark(const pid_t tid, const OwedSignal & signal, const bool forcePark)
-    {
-        bool parked = false;
-        bool alone = false;
-        bool untracked = false;
-        int contError = 0;
-        {
-            std::unique_lock lock(mProcessMutex);
-            if(mThread && (forcePark || mThread->IsSuspended()))
-            {
-                if(signal.Signal() != 0)
-                    mThread->SetPendingSignal(signal);
-                parked = true;
-                alone = !anyThreadRunningLocked();
-            }
-            else
-            {
-                if(!continueWith(tid, signal))
-                    contError = errno;
-                else if(mThread)
-                    mThread->SetRunning(true);
-                else
-                    untracked = true;
-            }
-        }
-        if(contError != 0 && contError != ESRCH)
-            cbInternalError("PTRACE_CONT failed: " + std::string(strerror(contError)));
-
-        if(parked)
-            return alone ? ContinueResult::ParkedAlone : ContinueResult::Parked;
-        return untracked ? ContinueResult::ContinuedUntracked : ContinueResult::Continued;
-    }
-
-    void Debugger::abandonAllStop(const pid_t except)
-    {
-        if(!mAllStopped || !mPendingStops.empty() || mPendingPauseTid != 0)
-            return;
-
-        if(anyThreadRunning())
-            return;
-
-        resumeAllThreads(except);
-    }
-
     void Debugger::pauseAndResume(const pid_t reported)
     {
         pid_t reportedTid = reported;
@@ -539,8 +387,7 @@ namespace ElfBug
                     }
                     if(contError != 0)
                     {
-                        if(contError != ESRCH)
-                            cbInternalError("PTRACE_CONT failed: " + std::string(strerror(contError)));
+                        reportPtraceError("PTRACE_CONT", contError);
                         cancelStepOver(pid);
                     }
                     return;
@@ -628,9 +475,8 @@ namespace ElfBug
                 }
                 else if(stepErrno != 0)
                 {
-                    cbInternalError("PTRACE_SINGLESTEP failed: " + std::string(strerror(stepErrno)));
-                    if(contError != 0 && contError != ESRCH)
-                        cbInternalError("PTRACE_CONT failed: " + std::string(strerror(contError)));
+                    reportPtraceError("PTRACE_SINGLESTEP", stepErrno);
+                    reportPtraceError("PTRACE_CONT", contError);
                 }
             }
             else
@@ -758,8 +604,8 @@ namespace ElfBug
                 Thread* thread = mProcess ? mProcess->FindThread(tid) : nullptr;
                 shouldInterrupt = thread && thread->IsRunning();
             }
-            if(shouldInterrupt && ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == -1 && errno != ESRCH)
-                cbInternalError("PTRACE_INTERRUPT failed: " + std::string(strerror(errno)));
+            if(shouldInterrupt && ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == -1)
+                reportPtraceError("PTRACE_INTERRUPT", errno);
         }
 
         bool hasResumes = false;

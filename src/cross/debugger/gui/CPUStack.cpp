@@ -67,29 +67,29 @@ void CPUStack::setupContextMenu()
 {
     mContextMenu = new QMenu(this);
 
-    mRealignAction = mContextMenu->addAction(tr("Align Stack Pointer"), this, &CPUStack::realignSlot);
-    mModifyAction = mContextMenu->addAction(tr("Modify"), this, &CPUStack::modifySlot);
+    mRealignAction = mContextMenu->addAction(tr("Align Stack Pointer"), this, &CPUStack::onRealign);
+    mModifyAction = mContextMenu->addAction(tr("Modify"), this, &CPUStack::onModify);
 
     mContextMenu->addSeparator();
 
-    mGotoCspAction = mContextMenu->addAction(tr("Go to RSP"), this, &CPUStack::gotoCspSlot);
-    mGotoCbpAction = mContextMenu->addAction(tr("Go to RBP"), this, &CPUStack::gotoCbpSlot);
+    mGotoCspAction = mContextMenu->addAction(tr("Go to RSP"), this, &CPUStack::onGotoCsp);
+    mGotoCbpAction = mContextMenu->addAction(tr("Go to RBP"), this, &CPUStack::onGotoCbp);
 
     mContextMenu->addSeparator();
 
-    mFollowDisasmAction = mContextMenu->addAction(tr("Follow in Disassembly"), this, &CPUStack::followDisasmSlot);
-    mFollowMemoryMapAction = mContextMenu->addAction(DIcon("memmap_find_address_page"), tr("Follow in Memory Map"), this, &CPUStack::followMemoryMapSlot);
+    mFollowDisasmAction = mContextMenu->addAction(tr("Follow in Disassembly"), this, &CPUStack::onFollowDisasm);
+    mFollowMemoryMapAction = mContextMenu->addAction(DIcon("memmap_find_address_page"), tr("Follow in Memory Map"), this, &CPUStack::onFollowMemoryMap);
 
     QMenu* copyMenu = mContextMenu->addMenu(tr("&Copy"));
     copyMenu->addAction(tr("&Selection"), this, &HexDump::copySelectionSlot);
     copyMenu->addAction(tr("&Address"), this, &HexDump::copyAddressSlot);
     const QString ptrName = sizeof(duint) == 8 ? tr("&QWORD") : tr("&DWORD");
-    copyMenu->addAction(ptrName, this, &CPUStack::copyPtrColumnSlot);
-    copyMenu->addAction(tr("&Comments"), this, &CPUStack::copyCommentsColumnSlot);
+    copyMenu->addAction(ptrName, this, &CPUStack::onCopyPtrColumn);
+    copyMenu->addAction(tr("&Comments"), this, &CPUStack::onCopyCommentsColumn);
 
     mContextMenu->addSeparator();
 
-    mFreezeAction = mContextMenu->addAction(tr("Freeze Stack"), this, &CPUStack::freezeStackSlot);
+    mFreezeAction = mContextMenu->addAction(tr("Freeze Stack"), this, &CPUStack::onFreezeStack);
     mFreezeAction->setCheckable(true);
 }
 
@@ -173,24 +173,24 @@ void CPUStack::onSessionEnded()
     reloadData();
 }
 
-void CPUStack::gotoCspSlot()
+void CPUStack::onGotoCsp()
 {
     if(mCsp != 0)
         stackDumpAt(mCsp, mCsp);
 }
 
-void CPUStack::gotoCbpSlot()
+void CPUStack::onGotoCbp()
 {
     if(mCbp != 0)
         stackDumpAt(mCbp, mCsp);
 }
 
-void CPUStack::followMemoryMapSlot()
+void CPUStack::onFollowMemoryMap()
 {
     emit followMemoryMapRequested(mMemPage->va(getInitialSelection()));
 }
 
-void CPUStack::followDisasmSlot()
+void CPUStack::onFollowDisasm()
 {
     const duint selection = getInitialSelection();
     const duint alignedRva = selection - (selection % sizeof(duint));
@@ -205,19 +205,19 @@ void CPUStack::followDisasmSlot()
     emit followDisasmRequested(ptr);
 }
 
-void CPUStack::freezeStackSlot()
+void CPUStack::onFreezeStack()
 {
     mStackFrozen = !mStackFrozen;
     mFreezeAction->setChecked(mStackFrozen);
 }
 
-void CPUStack::realignSlot() const
+void CPUStack::onRealign() const
 {
     const duint aligned = mCsp & ~static_cast<duint>(sizeof(duint) - 1);
     mAdapter->writeRegister("csp", aligned);
 }
 
-void CPUStack::modifySlot()
+void CPUStack::onModify()
 {
     const duint selection = getInitialSelection();
     const duint alignedRva = selection - (selection % sizeof(duint));
@@ -237,7 +237,7 @@ void CPUStack::modifySlot()
     GuiUpdateAllViews();
 }
 
-void CPUStack::copyPtrColumnSlot() const
+void CPUStack::onCopyPtrColumn() const
 {
     constexpr duint wordSize = sizeof(duint);
     const dsint selStart = getSelectionStart();
@@ -259,7 +259,7 @@ void CPUStack::copyPtrColumnSlot() const
     Bridge::CopyToClipboard(clipboard);
 }
 
-void CPUStack::copyCommentsColumnSlot() const
+void CPUStack::onCopyCommentsColumn() const
 {
     constexpr duint wordSize = sizeof(duint);
     const dsint selStart = getSelectionStart();
@@ -297,19 +297,19 @@ void CPUStack::mouseDoubleClickEvent(QMouseEvent* event)
 
     switch(getColumnIndexFromX(event->pos().x()))
     {
-    case 0: // address column - no action (?? - cross has no RVA display toggle)
+    case 0:
         break;
-    case 1: // void* - edit the slot
-        modifySlot();
+    case 1:
+        onModify();
         break;
-    default: // comment - follow into disassembly only if this is a return-to slot
+    default:
     {
         const duint selection = getInitialSelection();
         const duint alignedRva = selection - (selection % sizeof(duint));
         QString commentText;
         bool isReturnTo = false;
         if(resolveSlotComment(alignedRva, commentText, isReturnTo) && isReturnTo)
-            followDisasmSlot();
+            onFollowDisasm();
         break;
     }
     }
@@ -349,7 +349,7 @@ QString CPUStack::paintContent(QPainter* painter, const duint row, const duint c
             painter->fillRect(QRect(x, y, w, h), QBrush(background));
         painter->setPen(QPen(textColor));
         painter->drawText(QRect(x + 4, y, w - 4, h), Qt::AlignVCenter | Qt::AlignLeft, makeAddrText(va));
-        return {};
+        return QString();
     }
 
     return HexDump::paintContent(painter, row, column, x, y, w, h);
@@ -357,7 +357,6 @@ QString CPUStack::paintContent(QPainter* painter, const duint row, const duint c
 
 void CPUStack::getColumnRichText(const duint col, const duint rva, RichTextPainter::List & richText) const
 {
-    // Mirrors src/gui/Src/Gui/CPUStack.cpp::getColumnRichText.
     const duint va = rvaToVa(rva);
     const bool activeStack = (va >= mCsp);
 
@@ -415,31 +414,31 @@ bool CPUStack::resolveSlotComment(const duint rva, QString & out, bool & isRetur
 
     SlotComment comment;
     char modName[MAX_MODULE_SIZE] = {};
-    if(DbgFunctions()->ModNameFromAddr(ptr, modName, false))
+    if(mAdapter->modNameFromAddr(ptr, modName, sizeof(modName), false))
     {
         duint fromAddr = 0;
         comment.valid = true;
         comment.isReturnTo = resolveReturnTo(ptr, fromAddr);
 
         const QString mod = QString::fromUtf8(modName);
-        const QString addr = QString("%1").arg(ptr, sizeof(duint) * 2, 16, QLatin1Char('0')).toUpper();
+        const QString addr = ToPtrString(ptr);
 
         if(!comment.isReturnTo)
         {
-            comment.text = QString("%1.%2").arg(mod, addr);
+            comment.text = QStringLiteral("%1.%2").arg(mod, addr);
         }
         else
         {
             QString fromPart = QStringLiteral("???");
             if(fromAddr != 0)
             {
-                const QString fromAddrStr = QString("%1").arg(fromAddr, sizeof(duint) * 2, 16, QLatin1Char('0')).toUpper();
+                const QString fromAddrStr = ToPtrString(fromAddr);
                 fromPart = fromAddrStr;
                 char fromModName[MAX_MODULE_SIZE] = {};
-                if(DbgFunctions()->ModNameFromAddr(fromAddr, fromModName, false))
-                    fromPart = QString("%1.%2").arg(QString::fromUtf8(fromModName), fromAddrStr);
+                if(mAdapter->modNameFromAddr(fromAddr, fromModName, sizeof(fromModName), false))
+                    fromPart = QStringLiteral("%1.%2").arg(QString::fromUtf8(fromModName), fromAddrStr);
             }
-            comment.text = QString("return to %1.%2 from %3").arg(mod, addr, fromPart);
+            comment.text = QStringLiteral("return to %1.%2 from %3").arg(mod, addr, fromPart);
         }
     }
 
@@ -459,12 +458,12 @@ bool CPUStack::resolveReturnTo(const duint returnAddress, duint & fromAddress) c
 {
     fromAddress = 0;
 
-    if(!DbgFunctions()->MemIsCodePage(returnAddress, false))
+    if(!mAdapter->isCodePtr(returnAddress))
         return false;
 
+    duint regionBase = 0;
     duint regionSize = 0;
-    const duint regionBase = DbgMemFindBaseAddr(returnAddress, &regionSize);
-    if(regionBase == 0)
+    if(!mAdapter->getRange(returnAddress, regionBase, regionSize) || regionBase == 0)
         return false;
 
     constexpr size_t kLookback = 64;
@@ -481,7 +480,7 @@ bool CPUStack::resolveReturnTo(const duint returnAddress, duint & fromAddress) c
         readSize = regionEnd - readStart;
 
     uint8_t buf[kLookback + kExtra];
-    if(!DbgMemRead(readStart, buf, readSize))
+    if(!mAdapter->read(readStart, buf, readSize))
         return false;
 
     const duint prevOffset = mDisasm->DisassembleBack(buf, readStart, readSize, lookback, 1);

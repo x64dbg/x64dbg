@@ -61,7 +61,7 @@ private:
     void clearDebuggeeViews();
     void showInCpu(QWidget* focus);
 
-    DbgAdapter* mProvider = nullptr;
+    DbgAdapter* mAdapter = nullptr;
     QThread* mDebugThread = nullptr;
     QThread* mRetiringThread = nullptr;
     std::shared_ptr<std::atomic<bool>> mSessionCancelled;

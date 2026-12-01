@@ -1,4 +1,5 @@
 #include "gui/AttachDialog.h"
+#include "core/DbgAdapter.h"
 
 #include <BasicView/StdSearchListView.h>
 #include <Configuration.h>
@@ -10,8 +11,6 @@
 #include <QVBoxLayout>
 #include <unistd.h>
 #include <vector>
-
-#include "core/DbgAdapter.h"
 
 AttachDialog::AttachDialog(QWidget* parent)
     : QDialog(parent)

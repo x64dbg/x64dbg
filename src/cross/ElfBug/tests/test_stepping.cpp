@@ -1,5 +1,5 @@
 #include "TestSupport.h"
-#include <ElfBug/process/StepOver.h>
+#include <ElfBug/core/StepOver.h>
 #include <zydis_wrapper.h>
 
 namespace

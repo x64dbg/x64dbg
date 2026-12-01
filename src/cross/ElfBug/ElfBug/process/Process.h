@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ElfBug/process/StepOver.h>
+#include <ElfBug/core/StepOver.h>
 #include <ElfBug/process/TraceeMemory.h>
 #include <ElfBug/thread/Thread.h>
 #include <ElfBug/types/Arch.h>

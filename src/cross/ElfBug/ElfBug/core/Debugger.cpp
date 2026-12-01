@@ -295,12 +295,18 @@ namespace ElfBug
         return true;
     }
 
-    std::string Debugger::readWaitReason(const pid_t tgid, const pid_t tid)
+    void Debugger::reportPtraceError(const char* op, const int err)
     {
-        std::string reason = procfs::ReadLine(procfs::TaskPath(tgid, tid, "wchan"));
-        if(reason == "0" || reason == "ptrace_stop" || reason == "do_signal_stop")
-            return {};
-        return reason;
+        if(err != 0 && err != ESRCH)
+            cbInternalError(std::string(op) + " failed: " + std::string(std::strerror(err)));
+    }
+
+    bool Debugger::ptraceCont(const pid_t tid, const int signal)
+    {
+        if(ptrace(PTRACE_CONT, tid, nullptr, PtraceData(signal)) != -1)
+            return true;
+        reportPtraceError("PTRACE_CONT", errno);
+        return false;
     }
 
     void Debugger::dispatchBreakpoint(const uint64_t address)
@@ -358,47 +364,6 @@ namespace ElfBug
         thread->registers.SetRip(previous);
         errno = err;
         return false;
-    }
-
-    void Debugger::onExec()
-    {
-        if(mThread)
-            mThread->ClearSingleStep();
-
-        mSilentStepOffs.clear();
-        mPendingStops.clear();
-        mUnregisteredRunning.clear();
-
-        mAllStopped = false;
-
-        if(mProcess)
-        {
-            std::unique_lock lock(mProcessMutex);
-            for(const auto & entry : mProcess->threads)
-            {
-                entry.second->ClearLiftedBreakpoint();
-                entry.second->ClearPendingBreakpoint();
-                entry.second->ClearPendingSignal();
-            }
-        }
-
-        if(mStepOver.active)
-        {
-            if(mStepOver.planted && mProcess)
-                mProcess->ForgetBreakpoint(mStepOver.target);
-            mStepOver = {};
-        }
-
-        if(mStepResume.active)
-        {
-            if(mStepResume.planted && mProcess)
-                mProcess->ForgetBreakpoint(mStepResume.address);
-            mStepResume = {};
-        }
-
-        // The old /proc/pid/mem descriptor is bound to the replaced address space.
-        if(mProcess)
-            mProcess->ResetMemFd();
     }
 
     void Debugger::wakeTracer() const

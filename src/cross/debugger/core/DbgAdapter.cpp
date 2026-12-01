@@ -131,11 +131,8 @@ namespace
         dump.flags.o = (regs.eflags & (1 << 11)) != 0;
         return dump;
     }
-}
 
-// sigabbrev_np needs glibc 2.32 and the AppImage builds on 2.31.
-namespace
-{
+    // sigabbrev_np needs glibc 2.32 and the AppImage builds on 2.31.
     QString signalName(const int signal)
     {
         switch(signal)
@@ -661,15 +658,14 @@ void DbgAdapter::dumpChunk(const std::shared_ptr<DumpJob> & job)
     emit dumpFinished();
 }
 
-void DbgAdapter::onCreateProcess(const pid_t pid, const uint64_t entryPoint, void* userdata)
+void DbgAdapter::onCreateProcess(const pid_t pid, const uint64_t /*entryPoint*/, void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
-    self->mEntryPoint = entryPoint;
     {
         std::lock_guard lock(self->mThreadNameMutex);
         self->mThreadNames.clear();
     }
-    emit self->logMessage(QString("[x64dbg] Process created: PID %1").arg(pid));
+    emit self->logMessage(QStringLiteral("[x64dbg] Process created: PID %1").arg(pid));
 }
 
 void DbgAdapter::onExitProcess(const int exitCode, void* userdata)
@@ -711,26 +707,25 @@ void DbgAdapter::onSystemBreakpoint(void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
     const REGDUMP dump = self->readRegisters();
-    self->mEntryPoint = dump.regcontext.cip;
+    const duint entryPoint = dump.regcontext.cip;
 
-    emit self->logMessage(QString("[x64dbg] Entry point: 0x%1").arg(self->mEntryPoint, 0, 16));
-    emit self->processCreated(self->mEntryPoint);
+    emit self->logMessage(QStringLiteral("[x64dbg] Entry point: 0x%1").arg(entryPoint, 0, 16));
+    emit self->processCreated(entryPoint);
     self->emitStoppedState(tr("System breakpoint"), dump);
 }
 
 void DbgAdapter::onAttachBreakpoint(void* userdata)
 {
-    const auto self = static_cast<DbgAdapter*>(userdata);
+    auto* self = static_cast<DbgAdapter*>(userdata);
     emit self->logMessage(QStringLiteral("[x64dbg] %1").arg(tr("Attached to process!")));
     const REGDUMP dump = self->readRegisters();
-    self->mEntryPoint = dump.regcontext.cip;
-    emit self->processCreated(self->mEntryPoint);
+    emit self->processCreated(dump.regcontext.cip);
     self->emitStoppedState(tr("Attached"), dump);
 }
 
 void DbgAdapter::onExec(void* userdata)
 {
-    const auto self = static_cast<DbgAdapter*>(userdata);
+    auto* self = static_cast<DbgAdapter*>(userdata);
     emit self->logMessage(QStringLiteral("[x64dbg] %1").arg(tr("The debuggee replaced its image with execve")));
     self->scheduleThreadRefresh();
     self->scheduleMemoryMapRefresh();
@@ -738,7 +733,7 @@ void DbgAdapter::onExec(void* userdata)
 
 void DbgAdapter::onDetach(void* userdata)
 {
-    const auto self = static_cast<DbgAdapter*>(userdata);
+    auto* self = static_cast<DbgAdapter*>(userdata);
     {
         std::lock_guard lock(self->mThreadNameMutex);
         self->mThreadNames.clear();

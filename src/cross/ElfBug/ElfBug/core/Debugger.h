@@ -42,8 +42,6 @@ namespace ElfBug
     constexpr int kStopPollYields = 32;
     constexpr auto kStopWaitTimeout = std::chrono::milliseconds(250);
 
-    int ReadPtraceScope();
-
     std::string PtraceErrorMessage(int err, int ptraceScope);
 
     std::string ArchRejectMessage(Arch arch);
@@ -144,9 +142,6 @@ namespace ElfBug
         virtual void cbPaused();
         // A signal that did not stop and has log on.
         virtual void cbSignalFiltered(int signal, pid_t tid, bool passed);
-
-        // /proc wchan; empty when unreadable, running, or stopped.
-        static std::string readWaitReason(pid_t tgid, pid_t tid);
 
         // Also forgets any silent step-off owed at the address.
         bool deleteBreakpoint(uint64_t address);
@@ -250,6 +245,8 @@ namespace ElfBug
         void restoreSignalInfo(pid_t tid, const OwedSignal & owed) const;
         // PTRACE_CONT with the signal and its siginfo. False with errno set when it fails.
         bool continueWith(pid_t tid, const OwedSignal & owed) const;
+        void reportPtraceError(const char* op, int err);
+        bool ptraceCont(pid_t tid, int signal = 0);
 
         struct SignalDecision
         {

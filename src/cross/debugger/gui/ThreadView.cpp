@@ -12,6 +12,12 @@
 
 namespace
 {
+#ifdef SCHED_DEADLINE
+    constexpr int kSchedDeadline = SCHED_DEADLINE;
+#else
+    constexpr int kSchedDeadline = 6;
+#endif
+
     QString formatDuration(const uint64_t ms)
     {
         const uint64_t days = ms / (1000ull * 60 * 60 * 24);
@@ -45,7 +51,7 @@ namespace
             return ThreadView::tr("FIFO %1").arg(t.rtPriority);
         case SCHED_RR:
             return ThreadView::tr("RR %1").arg(t.rtPriority);
-        case 6:
+        case kSchedDeadline:
             return ThreadView::tr("Deadline");
         default:
             return ThreadView::tr("Unknown");
@@ -102,7 +108,7 @@ QString ThreadView::paintContent(QPainter* painter, duint row, duint col, int x,
         painter->fillRect(QRect(x, y, w, h), QBrush(ConfigColor("ThreadCurrentBackgroundColor")));
         painter->setPen(QPen(ConfigColor("ThreadCurrentColor")));
         painter->drawText(QRect(x + 4, y, w - 4, h), Qt::AlignVCenter | Qt::AlignLeft, ret);
-        ret = "";
+        ret = QString();
     }
     return ret;
 }

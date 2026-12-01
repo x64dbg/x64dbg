@@ -207,4 +207,17 @@ namespace ElfBug::procfs
     {
         return ReadLine(TaskPath(pid, tid, "comm"));
     }
+
+    std::string ReadWaitReason(const pid_t pid, const pid_t tid)
+    {
+        std::string reason = ReadLine(TaskPath(pid, tid, "wchan"));
+        if(reason == "0" || reason == "ptrace_stop" || reason == "do_signal_stop")
+            return {};
+        return reason;
+    }
+
+    int ReadPtraceScope()
+    {
+        return ParseNumber<int>(ReadLine("/proc/sys/kernel/yama/ptrace_scope")).value_or(0);
+    }
 }

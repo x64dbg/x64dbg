@@ -36,22 +36,22 @@ MainWindow::MainWindow(QWidget* parent)
     setWindowIcon(DIcon("bug"));
     resize(1200, 800);
 
-    mProvider = new DbgAdapter(this);
+    mAdapter = new DbgAdapter(this);
 
     setupToolBar();
     setupTabs();
 
-    connect(mProvider, &DbgAdapter::processCreated, this, &MainWindow::onProcessCreated, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::processExited, this, &MainWindow::onProcessExited, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::processDetached, this, &MainWindow::onProcessDetached, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::sessionEnded, this, &MainWindow::onSessionEnded, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::registersUpdated, this, [this](const REGDUMP & dump)
+    connect(mAdapter, &DbgAdapter::processCreated, this, &MainWindow::onProcessCreated, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::processExited, this, &MainWindow::onProcessExited, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::processDetached, this, &MainWindow::onProcessDetached, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::sessionEnded, this, &MainWindow::onSessionEnded, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::registersUpdated, this, [this](const REGDUMP & dump)
     {
         mRegisters->setRegisters(&dump);
     }, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::logMessage, this, &MainWindow::onLogMessage, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::errorMessage, this, &MainWindow::onEngineError, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::stopped, this, &MainWindow::onStopped, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::logMessage, this, &MainWindow::onLogMessage, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::errorMessage, this, &MainWindow::onEngineError, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::stopped, this, &MainWindow::onStopped, Qt::QueuedConnection);
 
     const auto menuFile = menuBar()->addMenu(tr("&File"));
     const auto actionOpen = menuFile->addAction(tr("&Open..."), this, &MainWindow::onOpen);
@@ -106,7 +106,7 @@ MainWindow::~MainWindow()
         stopDebugThread();
 
     if(mRetiringThread && !mRetiringThread->wait(kDetachWaitMs))
-        mProvider->setParent(nullptr);
+        mAdapter->setParent(nullptr);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)
@@ -132,7 +132,7 @@ bool MainWindow::endCurrentSession()
     if(!mDebugThread)
         return true;
 
-    if(!mProvider->isActive())
+    if(!mAdapter->isActive())
     {
         stopDebugThread();
         return true;
@@ -179,7 +179,7 @@ void MainWindow::stopDebugThread()
         return;
 
     mSessionCancelled->store(true);
-    requestUntilAccepted([this] { return mProvider->stop(); });
+    requestUntilAccepted([this] { return mAdapter->stop(); });
     finishDebugThread();
 }
 
@@ -189,7 +189,7 @@ void MainWindow::detachDebugThread()
         return;
 
     mSessionCancelled->store(true);
-    requestUntilAccepted([this] { return mProvider->detach(); });
+    requestUntilAccepted([this] { return mAdapter->detach(); });
     finishDebugThread();
 }
 
@@ -304,7 +304,7 @@ void MainWindow::setupTabs()
     };
 
     mTabWidget->addTab(makePlaceholder(tr("Breakpoints view - not yet implemented")), DIcon("breakpoint"), tr("Breakpoints"));
-    mMemoryMapView = new MemoryMapView(mProvider, this);
+    mMemoryMapView = new MemoryMapView(mAdapter, this);
     mMemoryMapView->setAccessibleName(tr("Memory Map"));
     mTabWidget->addTab(mMemoryMapView, DIcon("memory-map"), tr("Memory Map"));
     connect(mMemoryMapView, &MemoryMapView::followDisasmRequested, this, [this](const duint address)
@@ -323,7 +323,7 @@ void MainWindow::setupTabs()
         showInCpu(mHexDump);
     });
     mTabWidget->addTab(makePlaceholder(tr("Call stack view - not yet implemented")), DIcon("callstack"), tr("Call Stack"));
-    mThreadView = new ThreadView(mProvider, this);
+    mThreadView = new ThreadView(mAdapter, this);
     mThreadView->setAccessibleName(tr("Threads"));
     mTabWidget->addTab(mThreadView, DIcon("arrow-threads"), tr("Threads"));
 
@@ -337,7 +337,7 @@ QWidget* MainWindow::createCpuTab()
     mDisassembly->setAccessibleName(tr("Disassembly"));
     mHexDump = new HexDump(&gArch, this, memPage);
     mHexDump->setAccessibleName(tr("Dump"));
-    mStack = new CPUStack(&gArch, mProvider, this);
+    mStack = new CPUStack(&gArch, mAdapter, this);
     mStack->setAccessibleName(tr("Stack"));
     mRegisters = new RegistersView(this);
 
@@ -400,17 +400,17 @@ QWidget* MainWindow::createCpuTab()
 
 void MainWindow::startDebugSession(const bool attached, std::function<bool()> init)
 {
-    if(!mProvider->loadEngine())
+    if(!mAdapter->loadEngine())
         return;
 
-    DbgSetMemoryProvider(mProvider);
+    DbgSetMemoryProvider(mAdapter);
 
     mSessionStartPending = true;
     mAttachedSession = attached;
     mSessionCancelled = std::make_shared<std::atomic<bool>>(false);
 
     // Init/Attach and Start must run on the same thread (ptrace tracer affinity).
-    mDebugThread = QThread::create([provider = mProvider, cancelled = mSessionCancelled, init = std::move(init)]()
+    mDebugThread = QThread::create([provider = mAdapter, cancelled = mSessionCancelled, init = std::move(init)]()
     {
         if(init() && !cancelled->load())
             provider->start();
@@ -429,7 +429,7 @@ void MainWindow::onOpen()
 
     onLogMessage(QString("[x64dbg] Launching: %1").arg(path));
     const QByteArray pathBytes = path.toUtf8();
-    startDebugSession(false, [provider = mProvider, pathBytes]()
+    startDebugSession(false, [provider = mAdapter, pathBytes]()
     {
         if(provider->launch(pathBytes.constData()))
             return true;
@@ -448,7 +448,7 @@ void MainWindow::onAttach()
     if(!endCurrentSession() || !canStartSession())
         return;
 
-    startDebugSession(true, [provider = mProvider, pid]()
+    startDebugSession(true, [provider = mAdapter, pid]()
     {
         return provider->attach(pid);
     });
@@ -456,7 +456,7 @@ void MainWindow::onAttach()
 
 void MainWindow::onDetach()
 {
-    if(!mDebugThread || !mProvider->isActive())
+    if(!mDebugThread || !mAdapter->isActive())
     {
         onLogMessage(QString("[x64dbg] %1").arg(tr("Not debugging anything")));
         return;
@@ -466,10 +466,10 @@ void MainWindow::onDetach()
 
 void MainWindow::onContinue()
 {
-    if(mProvider && mProvider->isActive() && mProvider->isPaused())
+    if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
     {
         onLogMessage("[x64dbg] Resuming...");
-        mProvider->run();
+        mAdapter->run();
         statusBar()->showMessage(tr("Running"));
     }
 }
@@ -485,10 +485,10 @@ void MainWindow::onProcessExited(const int exitCode)
 {
     if(exitCode < 0)
     {
-        statusBar()->showMessage(QString("Process terminated by signal %1").arg(-exitCode));
+        statusBar()->showMessage(tr("Process terminated by signal %1").arg(-exitCode));
         return;
     }
-    statusBar()->showMessage(QString("Process exited with code %1").arg(exitCode));
+    statusBar()->showMessage(tr("Process exited with code %1").arg(exitCode));
 }
 
 void MainWindow::onProcessDetached()
@@ -530,29 +530,29 @@ void MainWindow::onLogMessage(const QString & msg)
 
 void MainWindow::onPause()
 {
-    if(mProvider && mProvider->isActive())
-        mProvider->pause();
+    if(mAdapter && mAdapter->isActive())
+        mAdapter->pause();
 }
 
 void MainWindow::onStepInto()
 {
-    if(mProvider && mProvider->isActive())
-        mProvider->stepInto();
+    if(mAdapter && mAdapter->isActive())
+        mAdapter->stepInto();
 }
 
 void MainWindow::onStepOver()
 {
-    if(mProvider && mProvider->isActive())
-        mProvider->stepOver();
+    if(mAdapter && mAdapter->isActive())
+        mAdapter->stepOver();
 }
 
 void MainWindow::onToggleBreakpoint()
 {
-    if(!mProvider || !mProvider->isActive())
+    if(!mAdapter || !mAdapter->isActive())
         return;
 
     const duint addr = mDisassembly->rvaToVa(mDisassembly->getInitialSelection());
-    if(!mProvider->toggleBreakpoint(addr))
+    if(!mAdapter->toggleBreakpoint(addr))
         onLogMessage(QString("[x64dbg] Failed to toggle breakpoint at 0x%1").arg(addr, 0, 16));
     mDisassembly->reloadData();
 }

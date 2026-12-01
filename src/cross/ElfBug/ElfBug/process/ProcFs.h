@@ -71,6 +71,12 @@ namespace ElfBug::procfs
 
     std::string ReadThreadName(pid_t pid, pid_t tid);
 
+    // /proc wchan; empty when unreadable, running, or stopped.
+    std::string ReadWaitReason(pid_t pid, pid_t tid);
+
+    // kernel.yama.ptrace_scope, or 0 if unreadable.
+    int ReadPtraceScope();
+
     template<typename T>
     std::optional<T> ParseNumber(std::string_view text, const int base = 10)
     {
