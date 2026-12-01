@@ -28,7 +28,7 @@ namespace ElfBug
         return true;
     }
 
-    bool Session::MemRead(const uint64_t addr, void* dest, const uint64_t size) const
+    bool Session::MemRead(const uint64_t addr, void* dest, const size_t size) const
     {
         if(!dest)
             return false;
@@ -38,17 +38,17 @@ namespace ElfBug
             std::memset(dest, 0, size);
             return false;
         }
-        return mProcess->MemRead(static_cast<ptr>(addr), dest, static_cast<ptr>(size));
+        return mProcess->MemRead(addr, dest, size);
     }
 
-    bool Session::MemWrite(const uint64_t addr, const void* src, const uint64_t size) const
+    bool Session::MemWrite(const uint64_t addr, const void* src, const size_t size) const
     {
         if(!src)
             return false;
         std::shared_lock lock(mProcessMutex);
         if(!mActive.load(std::memory_order_acquire) || !mProcess)
             return false;
-        return mProcess->MemWrite(static_cast<ptr>(addr), src, static_cast<ptr>(size));
+        return mProcess->MemWrite(addr, src, size);
     }
 
     std::vector<MemoryPage> Session::MemoryPages(const bool sectionView) const
@@ -217,35 +217,35 @@ namespace ElfBug
         return true;
     }
 
-    bool Session::SetBreakpoint(const ptr address)
+    bool Session::SetBreakpoint(const uint64_t address)
     {
         if(!IsActive())
             return false;
         return Debugger::SetBreakpoint(address);
     }
 
-    bool Session::DeleteBreakpoint(const ptr address)
+    bool Session::DeleteBreakpoint(const uint64_t address)
     {
         if(!IsActive())
             return false;
         return Debugger::DeleteBreakpoint(address);
     }
 
-    bool Session::HasBreakpoint(const ptr address) const
+    bool Session::HasBreakpoint(const uint64_t address) const
     {
         if(!IsActive())
             return false;
         return Debugger::HasBreakpoint(address);
     }
 
-    bool Session::SetRegister(const std::size_t offset, const uint64 value)
+    bool Session::SetRegister(const size_t offset, const uint64_t value)
     {
         if(!IsActive())
             return false;
         return Debugger::SetRegister(offset, value);
     }
 
-    void Session::cbCreateProcess(const pid_t pid, const ptr entryPoint)
+    void Session::cbCreateProcess(const pid_t pid, const uint64_t entryPoint)
     {
         mActivePid.store(pid, std::memory_order_release);
         {
@@ -335,7 +335,7 @@ namespace ElfBug
         onPaused();
     }
 
-    void Session::cbException(const int signal, const ptr address)
+    void Session::cbException(const int signal, const uint64_t address)
     {
         snapshotStop(true);
         onException(signal, address);

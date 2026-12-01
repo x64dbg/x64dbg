@@ -41,7 +41,7 @@ namespace ElfBug::test
 
     // The T at address in pid, read with no Process.
     template<typename T>
-    std::optional<T> ReadTraceeValue(const pid_t pid, const ElfBug::ptr address)
+    std::optional<T> ReadTraceeValue(const pid_t pid, const uint64_t address)
     {
         T value{};
         if(ReadTraceeMemory(pid, address, &value, sizeof(value)) != static_cast<ssize_t>(sizeof(value)))
@@ -50,7 +50,7 @@ namespace ElfBug::test
     }
 
     template<typename T>
-    bool WriteTraceeValue(const pid_t pid, const ElfBug::ptr address, T value)
+    bool WriteTraceeValue(const pid_t pid, const uint64_t address, T value)
     {
         iovec local{&value, sizeof(value)};
         iovec remote{reinterpret_cast<void*>(address), sizeof(value)};
@@ -58,19 +58,19 @@ namespace ElfBug::test
     }
 
     // Unlike MemRead, sees breakpoint bytes.
-    inline std::optional<std::uint8_t> ReadProcessByte(const ElfBug::Process* process, const ElfBug::ptr address)
+    inline std::optional<std::uint8_t> ReadProcessByte(const ElfBug::Process* process, const uint64_t address)
     {
         return process ? ReadTraceeValue<std::uint8_t>(process->pid, address) : std::nullopt;
     }
 
-    inline bool WaitForProcessByte(const ElfBug::Process* process, const ElfBug::ptr address, const std::uint8_t expected,
+    inline bool WaitForProcessByte(const ElfBug::Process* process, const uint64_t address, const std::uint8_t expected,
                                    const std::chrono::milliseconds timeout = std::chrono::seconds(1))
     {
         return WaitUntil([&] { return ReadProcessByte(process, address) == expected; }, timeout);
     }
 
     // Reads by pid, so it also works after a detach.
-    inline bool WaitForTraceeValue(const pid_t pid, const ElfBug::ptr address, const int expected,
+    inline bool WaitForTraceeValue(const pid_t pid, const uint64_t address, const int expected,
                                    const std::chrono::milliseconds timeout = std::chrono::seconds(2))
     {
         return WaitUntil([&] { return ReadTraceeValue<int>(pid, address) == expected; }, timeout);
@@ -86,7 +86,7 @@ namespace ElfBug::test
     // threads_spin's ts_counters.
     using SpinSlots = std::array<std::uint64_t, 4>;
 
-    inline SpinSlots ReadSpinSlots(const ElfBug::Process* process, const ElfBug::ptr counters)
+    inline SpinSlots ReadSpinSlots(const ElfBug::Process* process, const uint64_t counters)
     {
         SpinSlots slots{};
         REQUIRE(process->MemRead(counters, slots.data(), sizeof(slots)));
@@ -94,13 +94,13 @@ namespace ElfBug::test
     }
 
     template<typename Pred>
-    bool WaitForSpinSlots(const ElfBug::Process* process, const ElfBug::ptr counters, Pred pred,
+    bool WaitForSpinSlots(const ElfBug::Process* process, const uint64_t counters, Pred pred,
                           const std::chrono::milliseconds timeout = std::chrono::seconds(5))
     {
         return WaitUntil([&] { return pred(ReadSpinSlots(process, counters)); }, timeout);
     }
 
-    inline bool WaitForEverySlotPast(const ElfBug::Process* process, const ElfBug::ptr counters, const SpinSlots & since)
+    inline bool WaitForEverySlotPast(const ElfBug::Process* process, const uint64_t counters, const SpinSlots & since)
     {
         return WaitForSpinSlots(process, counters, [&](const SpinSlots & now)
         {

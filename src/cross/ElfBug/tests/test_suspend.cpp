@@ -11,7 +11,7 @@ namespace
         pid_t mainTid = 0;
         // workers[i] owns ts_counters[i].
         std::vector<pid_t> workers;
-        ElfBug::ptr counters = 0;
+        uint64_t counters = 0;
 
         // Never suspended by the frozen checks.
         static constexpr std::size_t kWitness = 0;
@@ -22,7 +22,7 @@ namespace
         {
             using namespace ElfBug::test;
             REQUIRE(dbg.Init(path.c_str()));
-            std::promise<std::optional<ElfBug::ptr>> promise;
+            std::promise<std::optional<uint64_t>> promise;
             auto future = promise.get_future();
             dbg.OnSystemBreakpoint([&]
             {
@@ -102,13 +102,13 @@ namespace
         }
     };
 
-    std::optional<ElfBug::ptr> ReadStoppedPc(const pid_t tgid, const pid_t tid)
+    std::optional<uint64_t> ReadStoppedPc(const pid_t tgid, const pid_t tid)
     {
         const std::string syscall = procfs::ReadLine(procfs::TaskPath(tgid, tid, "syscall"));
         const auto fields = procfs::Split(syscall, ' ');
         if(fields.size() < 3 || !fields.back().starts_with("0x"))
             return std::nullopt;
-        return procfs::ParseNumber<ElfBug::ptr>(fields.back().substr(2), 16);
+        return procfs::ParseNumber<uint64_t>(fields.back().substr(2), 16);
     }
 }
 
@@ -274,14 +274,14 @@ TEST_CASE("Resuming a thread suspended at its own breakpoint steps off it first"
     const std::string path = FIXTURE("threads_spin");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::optional<ElfBug::ptr> site;
-    std::optional<ElfBug::ptr> counters;
+    std::optional<uint64_t> site;
+    std::optional<uint64_t> counters;
     dbg.OnSystemBreakpoint([&]
     {
         site = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_worker_started");
         counters = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_counters");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
     });
 
     dbg.StartOnThread();
@@ -330,9 +330,9 @@ TEST_CASE("A signal parked on a thread suspended at resume is delivered when it 
 
     struct Sites
     {
-        std::optional<ElfBug::ptr> armed;
-        std::optional<ElfBug::ptr> handlerTid;
-        std::optional<ElfBug::ptr> counters;
+        std::optional<uint64_t> armed;
+        std::optional<uint64_t> handlerTid;
+        std::optional<uint64_t> counters;
     };
     std::promise<Sites> promise;
     auto future = promise.get_future();
@@ -446,7 +446,7 @@ TEST_CASE("Queued breakpoints on suspended threads wait for the resume", "[multi
         {
             const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_worker_started");
             if(site)
-                dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+                dbg.process()->SetBreakpoint(*site, false);
         });
 
         dbg.StartOnThread();

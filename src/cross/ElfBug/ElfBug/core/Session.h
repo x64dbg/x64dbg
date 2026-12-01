@@ -42,8 +42,8 @@ namespace ElfBug
         [[nodiscard]] pid_t CurrentTid() const;
 
         bool ReadRegisters(user_regs_struct & out) const;
-        bool MemRead(uint64_t addr, void* dest, uint64_t size) const;
-        bool MemWrite(uint64_t addr, const void* src, uint64_t size) const;
+        bool MemRead(uint64_t addr, void* dest, size_t size) const;
+        bool MemWrite(uint64_t addr, const void* src, size_t size) const;
 
         [[nodiscard]] std::vector<MemoryPage> MemoryPages(bool sectionView) const;
         bool FindBaseAddr(uint64_t addr, uint64_t & base, uint64_t & size) const;
@@ -58,13 +58,13 @@ namespace ElfBug
 
         bool SwitchThread(pid_t tid);
         bool SetThreadSuspended(pid_t tid, bool suspended);
-        bool SetBreakpoint(ptr address);
-        bool DeleteBreakpoint(ptr address);
-        [[nodiscard]] bool HasBreakpoint(ptr address) const;
-        bool SetRegister(std::size_t offset, uint64 value);
+        bool SetBreakpoint(uint64_t address);
+        bool DeleteBreakpoint(uint64_t address);
+        [[nodiscard]] bool HasBreakpoint(uint64_t address) const;
+        bool SetRegister(size_t offset, uint64_t value);
 
     protected:
-        virtual void onCreateProcess(pid_t pid, ptr entryPoint) { (void)pid; (void)entryPoint; }
+        virtual void onCreateProcess(pid_t pid, uint64_t entryPoint) { (void)pid; (void)entryPoint; }
         virtual void onExitProcess(int exitCode) { (void)exitCode; }
         virtual void onCreateThread(pid_t tid) { (void)tid; }
         virtual void onExitThread(pid_t tid) { (void)tid; }
@@ -75,13 +75,13 @@ namespace ElfBug
         virtual void onBreakpoint(const BreakpointInfo & info) { (void)info; }
         virtual void onStep() {}
         virtual void onPaused() {}
-        virtual void onException(int signal, ptr address) { (void)signal; (void)address; }
+        virtual void onException(int signal, uint64_t address) { (void)signal; (void)address; }
         virtual void onSignalFiltered(int signal, pid_t tid, bool passed) { (void)signal; (void)tid; (void)passed; }
         virtual void onInternalError(const std::string & error) { (void)error; }
         virtual void onDebugString(const std::string & text) { (void)text; }
 
     private:
-        void cbCreateProcess(pid_t pid, ptr entryPoint) final;
+        void cbCreateProcess(pid_t pid, uint64_t entryPoint) final;
         void cbExitProcess(int exitCode) final;
         void cbCreateThread(pid_t tid) final;
         void cbExitThread(pid_t tid) final;
@@ -92,7 +92,7 @@ namespace ElfBug
         void cbBreakpoint(const BreakpointInfo & info) final;
         void cbStep() final;
         void cbPaused() final;
-        void cbException(int signal, ptr address) final;
+        void cbException(int signal, uint64_t address) final;
         void cbSignalFiltered(int signal, pid_t tid, bool passed) final;
         void cbInternalError(const std::string & error) final;
         void cbDebugString(const std::string & text) final;

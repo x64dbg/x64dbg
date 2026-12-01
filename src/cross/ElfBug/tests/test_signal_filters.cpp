@@ -30,7 +30,7 @@ namespace
         explicit FilterTarget(std::vector<std::string> mode, std::vector<std::string> sites = {"flt_done"});
         const std::string path = FIXTURE("signal_filter");
         RecordingDebugger dbg;
-        ptr Site(const std::string & name) const;
+        uint64_t Site(const std::string & name) const;
         int Handled(int signal);
         template<typename T> T Read(const std::string & symbol);
         bool WorkerSpun();
@@ -38,7 +38,7 @@ namespace
         Event Finish();
 
     private:
-        mutable std::unordered_map<std::string, ptr> mSites;
+        mutable std::unordered_map<std::string, uint64_t> mSites;
     };
 
     FilterTarget::FilterTarget(std::vector<std::string> mode, std::vector<std::string> sites)
@@ -58,7 +58,7 @@ namespace
             for(const auto & name : sites)
             {
                 const auto address = ResolveRuntimeAddress(path, dbg.process()->pid, name);
-                all = all && address && dbg.process()->SetBreakpoint(*address, false, SoftwareType::ShortInt3);
+                all = all && address && dbg.process()->SetBreakpoint(*address, false);
             }
             planted.set_value(all);
         });
@@ -70,7 +70,7 @@ namespace
         dbg.WaitForBreakpointAt(Site("flt_ready"));
     }
 
-    ptr FilterTarget::Site(const std::string & name) const
+    uint64_t FilterTarget::Site(const std::string & name) const
     {
         const auto known = mSites.find(name);
         if(known != mSites.end())
@@ -121,7 +121,7 @@ namespace
     {
         VforkTarget();
         void Attach();
-        ptr Symbol(const char* name) const;
+        uint64_t Symbol(const char* name) const;
         int Read(const char* name) const;
         UntracedProcess process{FIXTURE("vfork_signal")};
         const pid_t pid = process.pid;
@@ -149,7 +149,7 @@ namespace
         dbg.WaitForAttachBreakpoint();
     }
 
-    ptr VforkTarget::Symbol(const char* name) const
+    uint64_t VforkTarget::Symbol(const char* name) const
     {
         const auto address = ResolveRuntimeAddress(FIXTURE("vfork_signal"), pid, name);
         REQUIRE(address.has_value());
@@ -163,7 +163,7 @@ namespace
         return *value;
     }
 
-    ptr NextInstruction(const RecordingDebugger & dbg, const ptr address)
+    uint64_t NextInstruction(const RecordingDebugger & dbg, const uint64_t address)
     {
         std::uint8_t bytes[16] = {};
         REQUIRE(dbg.process()->MemRead(address, bytes, sizeof(bytes)));
@@ -217,7 +217,7 @@ namespace
     void StepWithFilteredSignal(const std::string & mode, const bool over)
     {
         FilterTarget target({mode}, {"flt_step_site"});
-        const ptr site = target.Site("flt_step_site");
+        const uint64_t site = target.Site("flt_step_site");
         target.dbg.Signals().Set(SIGUSR1, kQuiet);
         target.dbg.Continue();
         target.dbg.WaitForBreakpointAt(site);
@@ -242,7 +242,7 @@ namespace
         REQUIRE(target.Finish().exitCode == 0);
     }
 
-    std::size_t HitsAt(const RecordingDebugger & dbg, const ptr address)
+    std::size_t HitsAt(const RecordingDebugger & dbg, const uint64_t address)
     {
         const auto hits = EventsOf(dbg, EventType::Breakpoint);
         return std::count_if(hits.begin(), hits.end(), [address](const Event & hit) { return hit.address == address; });
@@ -268,10 +268,10 @@ namespace
     }
 
     // What the thread stopped at a handler's first instruction will return to.
-    ptr HandlerReturnAddress(FilterTarget & target)
+    uint64_t HandlerReturnAddress(FilterTarget & target)
     {
-        ptr address = 0;
-        REQUIRE(target.dbg.process()->MemRead(target.dbg.currentThread()->registers.Gsp(), &address, sizeof(address)));
+        uint64_t address = 0;
+        REQUIRE(target.dbg.process()->MemRead(target.dbg.currentThread()->registers.Rsp(), &address, sizeof(address)));
         return address;
     }
 
@@ -289,7 +289,7 @@ namespace
     void ContinueThroughLoop(const std::string & mode, const SignalFilter filter, const bool owed = false)
     {
         FilterTarget target({mode}, {"flt_loop_site", "flt_done"});
-        const ptr site = target.Site("flt_loop_site");
+        const uint64_t site = target.Site("flt_loop_site");
         target.dbg.Signals().Set(SIGUSR1, filter);
 
         target.dbg.Continue();
@@ -491,10 +491,10 @@ TEST_CASE("A fast timer never breaks a continue or a step from a breakpoint in a
 {
     constexpr int kRounds = 30;
     FilterTarget target({"timerloop"}, {"flt_loop_site", "flt_done"});
-    const ptr site = target.Site("flt_loop_site");
+    const uint64_t site = target.Site("flt_loop_site");
     const std::initializer_list<EventType> stops{EventType::Breakpoint, EventType::Step, EventType::Paused, EventType::Exception};
 
-    const ptr next = NextInstruction(target.dbg, site);
+    const uint64_t next = NextInstruction(target.dbg, site);
     std::size_t steps = 0;
     target.dbg.Continue();
     for(int round = 0; round <= kRounds; ++round)
@@ -606,7 +606,7 @@ TEST_CASE("A signal set not to stop that is pending at attach is delivered witho
     target.dbg.Signals().Set(SIGUSR1, kQuiet);
     target.Attach();
 
-    const ptr handled = target.Symbol("vs_handled");
+    const uint64_t handled = target.Symbol("vs_handled");
     target.dbg.Continue();
     REQUIRE(WaitForTraceeValue(target.pid, handled, 1));
     REQUIRE(target.dbg.count(EventType::Exception) == 0);
@@ -642,7 +642,7 @@ TEST_CASE("A filtered signal parked at detach still reaches the program", "[sign
 {
     FilterTarget target({"wait"});
     const pid_t pid = target.dbg.process()->pid;
-    const ptr handled = target.Site("flt_handled") + SIGUSR1 * sizeof(int);
+    const uint64_t handled = target.Site("flt_handled") + SIGUSR1 * sizeof(int);
     target.dbg.Signals().Set(SIGUSR1, kLogged);
 
     bool suspended = false;
@@ -770,7 +770,7 @@ TEST_CASE("A step over with a filtered signal pending finishes at the next instr
 TEST_CASE("A step over a call survives a filtered signal", "[signalfilter][stepping]")
 {
     FilterTarget target({"sites"}, {"flt_call_site", "flt_done"});
-    const ptr site = target.Site("flt_call_site");
+    const uint64_t site = target.Site("flt_call_site");
     target.dbg.Signals().Set(SIGUSR1, kQuiet);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
@@ -800,7 +800,7 @@ TEST_CASE("A step over a call survives a filtered signal", "[signalfilter][stepp
 TEST_CASE("A step over a call passes a filtered signal the thread already owes", "[signalfilter][stepping]")
 {
     FilterTarget target({"sites"}, {"flt_call_site"});
-    const ptr site = target.Site("flt_call_site");
+    const uint64_t site = target.Site("flt_call_site");
     target.dbg.Signals().Set(SIGUSR1, kQuiet);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
@@ -842,14 +842,14 @@ TEST_CASE("Stepping after attach with a filtered signal pending runs its handler
 TEST_CASE("A reported signal is still stepped into", "[signalfilter][stepping]")
 {
     FilterTarget target({"sites"}, {"flt_step_site"});
-    const ptr site = target.Site("flt_step_site");
+    const uint64_t site = target.Site("flt_step_site");
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
 
     SendPending(target);
     target.dbg.Continue();
     target.dbg.WaitForException(SIGUSR1);
-    REQUIRE(target.dbg.process()->SetBreakpoint(target.Site("flt_in_handler"), false, SoftwareType::ShortInt3));
+    REQUIRE(target.dbg.process()->SetBreakpoint(target.Site("flt_in_handler"), false));
 
     target.dbg.StepInto();
     target.dbg.WaitForStep();
@@ -864,7 +864,7 @@ TEST_CASE("A reported signal is still stepped into", "[signalfilter][stepping]")
 TEST_CASE("Continuing from a breakpoint on a faulting instruction set not to stop runs its handler without a stop", "[signalfilter][breakpoint]")
 {
     FilterTarget target({"fault"}, {"flt_fault_site", "flt_done"});
-    const ptr site = target.Site("flt_fault_site");
+    const uint64_t site = target.Site("flt_fault_site");
     target.dbg.Signals().Set(SIGSEGV, kQuiet);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
@@ -896,7 +896,7 @@ TEST_CASE("A fault set not to stop ends the step in its handler", "[signalfilter
 TEST_CASE("A breakpoint inside a hidden handler is reported and ends the step", "[signalfilter][stepping]")
 {
     FilterTarget target({"sites"}, {"flt_step_site", "flt_in_handler", "flt_done"});
-    const ptr site = target.Site("flt_step_site");
+    const uint64_t site = target.Site("flt_step_site");
     target.dbg.Signals().Set(SIGUSR1, kQuiet);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
@@ -920,18 +920,18 @@ TEST_CASE("A hidden handler running the interrupted code itself does not end the
 {
     FilterTarget target({"raise"}, {"flt_in_handler"});
     const pid_t pid = target.dbg.process()->pid;
-    const ptr site = target.Site("flt_in_handler");
+    const uint64_t site = target.Site("flt_in_handler");
     target.dbg.Signals().Set(SIGUSR1, kQuiet);
     target.dbg.Signals().Set(SIGUSR2, kQuiet);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
-    const ptr rsp = target.dbg.currentThread()->registers.Gsp();
+    const uint64_t rsp = target.dbg.currentThread()->registers.Rsp();
 
     REQUIRE(target.dbg.process()->DeleteBreakpoint(site));
     REQUIRE(tgkill(pid, pid, SIGUSR2) == 0);
     target.dbg.StepInto();
     REQUIRE(target.dbg.WaitForStep().instructionPointer == NextInstruction(target.dbg, site));
-    REQUIRE(rsp - target.dbg.currentThread()->registers.Gsp() <= 16);
+    REQUIRE(rsp - target.dbg.currentThread()->registers.Rsp() <= 16);
     REQUIRE(target.Handled(SIGUSR2) == 1);
     REQUIRE(target.dbg.count(EventType::Step) == 1);
     REQUIRE(target.dbg.count(EventType::Breakpoint) == 2);
@@ -1018,8 +1018,8 @@ TEST_CASE("Threads stopped on one breakpoint with a filtered signal each report 
     constexpr std::size_t kHits = 3 * 5;
     FilterTarget target({"threads"}, {"flt_loop_site", "flt_done"});
     const pid_t pid = target.dbg.process()->pid;
-    const ptr site = target.Site("flt_loop_site");
-    const ptr done = target.Site("flt_done");
+    const uint64_t site = target.Site("flt_loop_site");
+    const uint64_t done = target.Site("flt_done");
     target.dbg.Signals().Set(SIGUSR1, kQuiet);
 
     int sent = 0;
@@ -1052,7 +1052,7 @@ TEST_CASE("Threads stopped on one breakpoint with a filtered signal each report 
 TEST_CASE("Removing the breakpoint while its handler runs forgets the silent step", "[signalfilter][breakpoint]")
 {
     FilterTarget target({"sites"}, {"flt_loop_site", "flt_in_handler", "flt_done"});
-    const ptr site = target.Site("flt_loop_site");
+    const uint64_t site = target.Site("flt_loop_site");
     StopInHiddenHandler(target);
     REQUIRE(target.dbg.DeleteBreakpoint(site));
 
@@ -1062,7 +1062,7 @@ TEST_CASE("Removing the breakpoint while its handler runs forgets the silent ste
     }
     SECTION("deleted and set again, so the return to it is a new hit")
     {
-        REQUIRE(target.dbg.process()->SetBreakpoint(site, false, SoftwareType::ShortInt3));
+        REQUIRE(target.dbg.process()->SetBreakpoint(site, false));
         hits = 4;
     }
 
@@ -1083,17 +1083,17 @@ TEST_CASE("A hit on the same breakpoint inside the hidden handler is still repor
 {
     FilterTarget target({"raise"}, {"flt_in_handler", "flt_done"});
     const pid_t pid = target.dbg.process()->pid;
-    const ptr site = target.Site("flt_in_handler");
+    const uint64_t site = target.Site("flt_in_handler");
     target.dbg.Signals().Set(SIGUSR1, kQuiet);
     target.dbg.Signals().Set(SIGUSR2, kQuiet);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
-    const ptr rsp = target.dbg.currentThread()->registers.Gsp();
+    const uint64_t rsp = target.dbg.currentThread()->registers.Rsp();
 
     REQUIRE(tgkill(pid, pid, SIGUSR2) == 0);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
-    REQUIRE(target.dbg.currentThread()->registers.Gsp() < rsp);
+    REQUIRE(target.dbg.currentThread()->registers.Rsp() < rsp);
     REQUIRE(target.Handled(SIGUSR2) == 1);
 
     target.dbg.Continue();
@@ -1109,7 +1109,7 @@ TEST_CASE("A hit on the same breakpoint inside the hidden handler is still repor
 TEST_CASE("Stepping out of a hidden handler and on past its breakpoint keeps the later hits", "[signalfilter][breakpoint][stepping]")
 {
     FilterTarget target({"sites"}, {"flt_loop_site", "flt_in_handler", "flt_done"});
-    const ptr site = target.Site("flt_loop_site");
+    const uint64_t site = target.Site("flt_loop_site");
     StopInHiddenHandler(target);
     REQUIRE(target.dbg.DeleteBreakpoint(target.Site("flt_in_handler")));
 
@@ -1142,7 +1142,7 @@ TEST_CASE("A step with a filtered signal inside a hidden handler keeps the silen
 {
     FilterTarget target({"sites"}, {"flt_loop_site", "flt_in_handler", "flt_done"});
     const pid_t pid = target.dbg.process()->pid;
-    const ptr inHandler = target.Site("flt_in_handler");
+    const uint64_t inHandler = target.Site("flt_in_handler");
     target.dbg.Signals().Set(SIGUSR2, kQuiet);
     StopInHiddenHandler(target);
     REQUIRE(target.dbg.DeleteBreakpoint(inHandler));
@@ -1165,7 +1165,7 @@ TEST_CASE("A step with a filtered signal inside a hidden handler keeps the silen
 TEST_CASE("A signal picked up while stepping off a breakpoint runs its handler before the next hit", "[signalfilter][breakpoint]")
 {
     FilterTarget target({"sites"}, {"flt_loop_site", "flt_done"});
-    const ptr site = target.Site("flt_loop_site");
+    const uint64_t site = target.Site("flt_loop_site");
     target.dbg.Signals().Set(SIGUSR1, kLogged);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
@@ -1196,7 +1196,7 @@ TEST_CASE("A signal picked up while a queued thread steps off its breakpoint is 
     {
         FilterTarget target({"threads"}, {"flt_loop_site", "flt_done"});
         const pid_t pid = target.dbg.process()->pid;
-        const ptr done = target.Site("flt_done");
+        const uint64_t done = target.Site("flt_done");
         target.dbg.Signals().Set(SIGUSR1, kLogged);
 
         std::unordered_set<pid_t> queuedBySweep;
@@ -1356,7 +1356,7 @@ TEST_CASE("A thread suspended while a filtered signal interrupts its step stays 
 TEST_CASE("A filtered signal picked up during a step runs its handler before the step", "[signalfilter][stepping]")
 {
     FilterTarget target({"sites"}, {"flt_step_site"});
-    const ptr site = target.Site("flt_step_site");
+    const uint64_t site = target.Site("flt_step_site");
     target.dbg.Signals().Set(SIGUSR1, kQuiet);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);

@@ -86,10 +86,10 @@ namespace ElfBug::test
         std::chrono::steady_clock::time_point when{};
         pid_t pid = 0;
         int exitCode = 0;
-        ptr address = 0;
+        uint64_t address = 0;
         int signal = 0;
         std::string message;
-        ptr instructionPointer = 0;
+        uint64_t instructionPointer = 0;
         bool passed = false;
     };
 
@@ -159,7 +159,7 @@ namespace ElfBug::test
 
         Process* process() const { return mProcess; }
         Thread* currentThread() const { return mThread; }
-        bool DeleteBreakpoint(const ptr address) { return deleteBreakpoint(address); }
+        bool DeleteBreakpoint(const uint64_t address) { return deleteBreakpoint(address); }
 
         // Runs on the tracer thread.
         void OnSystemBreakpoint(std::function<void()> fn)
@@ -233,7 +233,7 @@ namespace ElfBug::test
             timeout, "WaitForException timeout");
         }
 
-        Event WaitForBreakpointAt(ptr addr, const std::chrono::milliseconds timeout = std::chrono::seconds(5))
+        Event WaitForBreakpointAt(uint64_t addr, const std::chrono::milliseconds timeout = std::chrono::seconds(5))
         {
             return waitForPredicate(
             [addr](const Event & e) { return e.type == EventType::Breakpoint && e.address == addr; },
@@ -241,7 +241,7 @@ namespace ElfBug::test
         }
 
     protected:
-        void cbCreateProcess(const pid_t pid, const ptr entryPoint) override
+        void cbCreateProcess(const pid_t pid, const uint64_t entryPoint) override
         {
             mTargetPid.store(pid);
             push({EventType::CreateProcess, {}, pid, 0, entryPoint, 0, {}});
@@ -279,14 +279,14 @@ namespace ElfBug::test
         void cbBreakpoint(const BreakpointInfo & info) override
         {
             push({EventType::Breakpoint, {}, mThread ? mThread->tid : 0, 0, info.address, 0, {},
-                  mThread ? mThread->registers.Gip() : 0
+                  mThread ? mThread->registers.Rip() : 0
                  });
         }
 
         void cbStep() override
         {
             push({EventType::Step, {}, mThread ? mThread->tid : 0, 0, 0, 0, {},
-                  mThread ? mThread->registers.Gip() : 0
+                  mThread ? mThread->registers.Rip() : 0
                  });
         }
 
@@ -295,10 +295,10 @@ namespace ElfBug::test
             push({EventType::Paused, {}, 0, 0, 0, 0, {}});
         }
 
-        void cbException(const int signal, const ptr address) override
+        void cbException(const int signal, const uint64_t address) override
         {
             push({EventType::Exception, {}, mThread ? mThread->tid : 0, 0, address, signal, {},
-                  mThread ? mThread->registers.Gip() : 0
+                  mThread ? mThread->registers.Rip() : 0
                  });
         }
 

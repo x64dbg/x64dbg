@@ -4,9 +4,9 @@
 
 namespace
 {
-    bool ClassifiesAsNone(const ElfBug::uint8* bytes, const std::size_t n)
+    bool ClassifiesAsNone(const uint8_t* bytes, const std::size_t n)
     {
-        ElfBug::ptr next = 0xdead;
+        uint64_t next = 0xdead;
         return ElfBug::ClassifyStepOver(bytes, n, 0x1000, next) == ElfBug::StepOverKind::None && next == 0;
     }
 }
@@ -19,7 +19,7 @@ TEST_CASE("Step fires cbStep on single instruction", "[step]")
     dbg.StartOnThread();
     dbg.WaitForSystemBreakpoint();
 
-    const ElfBug::ptr rip = dbg.currentThread()->registers.Gip();
+    const uint64_t rip = dbg.currentThread()->registers.Rip();
     std::uint8_t bytes[16] = {};
     REQUIRE(dbg.process()->MemRead(rip, bytes, sizeof(bytes)));
     Zydis zydis(true);
@@ -44,12 +44,12 @@ TEST_CASE("StepInto lifts an armed breakpoint byte the thread never hit", "[step
     RecordingDebugger dbg;
     REQUIRE(dbg.Init(FIXTURE("hello_elfbug").c_str()));
 
-    std::promise<ElfBug::ptr> sitePromise;
+    std::promise<uint64_t> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
-        const ElfBug::ptr site = dbg.currentThread()->registers.Gip();
-        dbg.process()->SetBreakpoint(site, false, ElfBug::SoftwareType::ShortInt3);
+        const uint64_t site = dbg.currentThread()->registers.Rip();
+        dbg.process()->SetBreakpoint(site, false);
         sitePromise.set_value(site);
     });
 
@@ -61,7 +61,7 @@ TEST_CASE("StepInto lifts an armed breakpoint byte the thread never hit", "[step
     dbg.StepInto();
     dbg.WaitForStep();
 
-    const ElfBug::ptr stepped = dbg.currentThread()->registers.Gip();
+    const uint64_t stepped = dbg.currentThread()->registers.Rip();
     CAPTURE(site, stepped);
     REQUIRE(stepped != site + 1);
     REQUIRE(stepped != site);
@@ -77,8 +77,8 @@ TEST_CASE("ClassifyStepOver recognises call", "[stepover]")
 {
     using namespace ElfBug;
     // e8 00 00 00 00 : call rel32 (+0)
-    const uint8 bytes[] = {0xe8, 0x00, 0x00, 0x00, 0x00};
-    ptr next = 0;
+    const uint8_t bytes[] = {0xe8, 0x00, 0x00, 0x00, 0x00};
+    uint64_t next = 0;
     REQUIRE(ClassifyStepOver(bytes, sizeof(bytes), 0x1000, next) == StepOverKind::Call);
     REQUIRE(next == 0x1005);
 }
@@ -87,8 +87,8 @@ TEST_CASE("ClassifyStepOver recognises indirect call", "[stepover]")
 {
     using namespace ElfBug;
     // ff d0 : call rax
-    const uint8 bytes[] = {0xff, 0xd0};
-    ptr next = 0;
+    const uint8_t bytes[] = {0xff, 0xd0};
+    uint64_t next = 0;
     REQUIRE(ClassifyStepOver(bytes, sizeof(bytes), 0x1000, next) == StepOverKind::Call);
     REQUIRE(next == 0x1002);
 }
@@ -97,19 +97,19 @@ TEST_CASE("ClassifyStepOver recognises rep-prefixed string ops", "[stepover]")
 {
     using namespace ElfBug;
     // f3 a4 : rep movsb
-    const uint8 movsb[] = {0xf3, 0xa4};
-    ptr next = 0;
+    const uint8_t movsb[] = {0xf3, 0xa4};
+    uint64_t next = 0;
     REQUIRE(ClassifyStepOver(movsb, sizeof(movsb), 0x1000, next) == StepOverKind::Rep);
     REQUIRE(next == 0x1002);
 
     // f3 48 ab : rep stosq
-    const uint8 stosq[] = {0xf3, 0x48, 0xab};
+    const uint8_t stosq[] = {0xf3, 0x48, 0xab};
     next = 0;
     REQUIRE(ClassifyStepOver(stosq, sizeof(stosq), 0x2000, next) == StepOverKind::Rep);
     REQUIRE(next == 0x2003);
 
     // f2 ae : repne scasb
-    const uint8 scasb[] = {0xf2, 0xae};
+    const uint8_t scasb[] = {0xf2, 0xae};
     next = 0;
     REQUIRE(ClassifyStepOver(scasb, sizeof(scasb), 0x3000, next) == StepOverKind::Rep);
     REQUIRE(next == 0x3002);
@@ -120,11 +120,11 @@ TEST_CASE("ClassifyStepOver ignores rep prefixes on non-string instructions", "[
     using namespace ElfBug;
 
     // f3 c3 : rep ret
-    const uint8 repRet[] = {0xf3, 0xc3};
+    const uint8_t repRet[] = {0xf3, 0xc3};
     REQUIRE(ClassifiesAsNone(repRet, sizeof(repRet)));
 
     // f3 90 : pause
-    const uint8 pause_[] = {0xf3, 0x90};
+    const uint8_t pause_[] = {0xf3, 0x90};
     REQUIRE(ClassifiesAsNone(pause_, sizeof(pause_)));
 }
 
@@ -132,8 +132,8 @@ TEST_CASE("ClassifyStepOver recognises pushfq", "[stepover]")
 {
     using namespace ElfBug;
     // 9c : pushfq
-    const uint8 bytes[] = {0x9c};
-    ptr next = 0;
+    const uint8_t bytes[] = {0x9c};
+    uint64_t next = 0;
     REQUIRE(ClassifyStepOver(bytes, sizeof(bytes), 0x1000, next) == StepOverKind::Pushf);
     REQUIRE(next == 0x1001);
 }
@@ -142,19 +142,19 @@ TEST_CASE("ClassifyStepOver rejects ordinary instructions", "[stepover]")
 {
     using namespace ElfBug;
 
-    const uint8 nop[] = {0x90};                          // nop
+    const uint8_t nop[] = {0x90};                          // nop
     REQUIRE(ClassifiesAsNone(nop, sizeof(nop)));
 
-    const uint8 ret[] = {0xc3};                          // ret
+    const uint8_t ret[] = {0xc3};                          // ret
     REQUIRE(ClassifiesAsNone(ret, sizeof(ret)));
 
-    const uint8 jmp[] = {0xeb, 0x00};                    // jmp short +0
+    const uint8_t jmp[] = {0xeb, 0x00};                    // jmp short +0
     REQUIRE(ClassifiesAsNone(jmp, sizeof(jmp)));
 
-    const uint8 mov[] = {0x48, 0x89, 0xd8};              // mov rax, rbx
+    const uint8_t mov[] = {0x48, 0x89, 0xd8};              // mov rax, rbx
     REQUIRE(ClassifiesAsNone(mov, sizeof(mov)));
 
-    const uint8 syscall_[] = {0x0f, 0x05};               // syscall
+    const uint8_t syscall_[] = {0x0f, 0x05};               // syscall
     REQUIRE(ClassifiesAsNone(syscall_, sizeof(syscall_)));
 }
 
@@ -163,7 +163,7 @@ TEST_CASE("ClassifyStepOver handles undecodable and empty input", "[stepover]")
     using namespace ElfBug;
     REQUIRE(ClassifiesAsNone(nullptr, 0));
 
-    const uint8 garbage[] = {0xff, 0xff, 0xff};          // ff /7: invalid
+    const uint8_t garbage[] = {0xff, 0xff, 0xff};          // ff /7: invalid
     REQUIRE(ClassifiesAsNone(garbage, sizeof(garbage)));
 }
 
@@ -176,8 +176,8 @@ TEST_CASE("StepOver steps over a call", "[stepover]")
 
     struct CallSite
     {
-        std::optional<ElfBug::ptr> site;
-        std::optional<ElfBug::ptr> ranFlag;
+        std::optional<uint64_t> site;
+        std::optional<uint64_t> ranFlag;
     };
 
     std::promise<CallSite> sitePromise;
@@ -188,7 +188,7 @@ TEST_CASE("StepOver steps over a call", "[stepover]")
         s.site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_call_site");
         s.ranFlag = ResolveRuntimeAddress(path, dbg.process()->pid, "so_callee_ran");
         if(s.site)
-            dbg.process()->SetBreakpoint(*s.site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*s.site, false);
         sitePromise.set_value(s);
     });
 
@@ -229,7 +229,7 @@ TEST_CASE("StepOver runs a rep-prefixed instruction to completion", "[stepover]"
 
     struct RepSite
     {
-        std::optional<ElfBug::ptr> address;
+        std::optional<uint64_t> address;
         std::uint8_t bytes[2] = {};
     };
 
@@ -243,7 +243,7 @@ TEST_CASE("StepOver runs a rep-prefixed instruction to completion", "[stepover]"
         {
             s.address = *site;
             (void)dbg.process()->MemRead(*s.address, s.bytes, sizeof(s.bytes));
-            dbg.process()->SetBreakpoint(*s.address, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*s.address, false);
         }
         promise.set_value(s);
     });
@@ -257,13 +257,13 @@ TEST_CASE("StepOver runs a rep-prefixed instruction to completion", "[stepover]"
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*s.address);
-    REQUIRE(dbg.currentThread()->registers.Gcx() == 64);
+    REQUIRE(dbg.currentThread()->registers.Rcx() == 64);
 
     dbg.StepOver();
     const auto step = dbg.WaitForStep();
 
     REQUIRE(step.instructionPointer == *s.address + 2);
-    REQUIRE(dbg.currentThread()->registers.Gcx() == 0);
+    REQUIRE(dbg.currentThread()->registers.Rcx() == 0);
 
     dbg.Continue();
     dbg.WaitForExit();
@@ -278,13 +278,13 @@ TEST_CASE("StepOver of pushfq does not leak the trap flag", "[stepover]")
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_pushf_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
         sitePromise.set_value(site);
     });
 
@@ -300,7 +300,7 @@ TEST_CASE("StepOver of pushfq does not leak the trap flag", "[stepover]")
     const auto step = dbg.WaitForStep();
     REQUIRE(step.instructionPointer == *site + 1);
 
-    const ElfBug::ptr rsp = dbg.currentThread()->registers.Gsp();
+    const uint64_t rsp = dbg.currentThread()->registers.Rsp();
     std::uint64_t pushed = 0;
     REQUIRE(dbg.process()->MemRead(rsp, &pushed, sizeof(pushed)));
     REQUIRE((pushed & (1ull << 8)) == 0);
@@ -317,13 +317,13 @@ TEST_CASE("StepInto of pushfq does not leak the trap flag", "[step]")
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_pushf_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
         sitePromise.set_value(site);
     });
 
@@ -339,7 +339,7 @@ TEST_CASE("StepInto of pushfq does not leak the trap flag", "[step]")
     const auto step = dbg.WaitForStep();
     REQUIRE(step.instructionPointer == *site + 1);
 
-    const ElfBug::ptr rsp = dbg.currentThread()->registers.Gsp();
+    const uint64_t rsp = dbg.currentThread()->registers.Rsp();
     std::uint64_t pushed = 0;
     REQUIRE(dbg.process()->MemRead(rsp, &pushed, sizeof(pushed)));
     REQUIRE((pushed & (1ull << 8)) == 0);
@@ -358,13 +358,13 @@ TEST_CASE("StepOver respects the stack frame under recursion", "[stepover]")
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_recurse_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
         sitePromise.set_value(site);
     });
 
@@ -377,13 +377,13 @@ TEST_CASE("StepOver respects the stack frame under recursion", "[stepover]")
     dbg.WaitForBreakpointAt(*site);
     REQUIRE(dbg.process()->DeleteBreakpoint(*site));
 
-    const ElfBug::ptr rspBefore = dbg.currentThread()->registers.Gsp();
+    const uint64_t rspBefore = dbg.currentThread()->registers.Rsp();
 
     dbg.StepOver();
     const auto step = dbg.WaitForStep();
 
     REQUIRE(step.instructionPointer == *site + 5);
-    REQUIRE(dbg.currentThread()->registers.Gsp() >= rspBefore);
+    REQUIRE(dbg.currentThread()->registers.Rsp() >= rspBefore);
     REQUIRE(dbg.count(EventType::Breakpoint) == 1);
 
     dbg.Continue();
@@ -398,15 +398,15 @@ TEST_CASE("A user breakpoint at the step-over target still fires for inner frame
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_recurse_site");
         if(site)
         {
-            dbg.process()->SetBreakpoint(*site, true, ElfBug::SoftwareType::ShortInt3);
-            dbg.process()->SetBreakpoint(*site + 5, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, true);
+            dbg.process()->SetBreakpoint(*site + 5, false);
         }
         sitePromise.set_value(site);
     });
@@ -418,12 +418,12 @@ TEST_CASE("A user breakpoint at the step-over target still fires for inner frame
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*site);
-    const ElfBug::ptr rspBefore = dbg.currentThread()->registers.Gsp();
+    const uint64_t rspBefore = dbg.currentThread()->registers.Rsp();
 
     dbg.StepOver();
     const auto inner = dbg.WaitForBreakpointAt(*site + 5);
     REQUIRE(inner.instructionPointer == *site + 5);
-    REQUIRE(dbg.currentThread()->registers.Gsp() < rspBefore);
+    REQUIRE(dbg.currentThread()->registers.Rsp() < rspBefore);
 
     dbg.Continue();
     const auto middle = dbg.WaitForBreakpointAt(*site + 5);
@@ -432,7 +432,7 @@ TEST_CASE("A user breakpoint at the step-over target still fires for inner frame
     dbg.Continue();
     const auto outer = dbg.WaitForBreakpointAt(*site + 5);
     REQUIRE(outer.instructionPointer == *site + 5);
-    REQUIRE(dbg.currentThread()->registers.Gsp() >= rspBefore);
+    REQUIRE(dbg.currentThread()->registers.Rsp() >= rspBefore);
 
     dbg.Continue();
     const auto exit_ev = dbg.WaitForExit();
@@ -451,8 +451,8 @@ TEST_CASE("A breakpoint inside the callee cancels the step-over", "[stepover]")
 
     struct Sites
     {
-        std::optional<ElfBug::ptr> site;
-        std::optional<ElfBug::ptr> callee;
+        std::optional<uint64_t> site;
+        std::optional<uint64_t> callee;
         std::uint8_t returnByte = 0;
     };
 
@@ -468,10 +468,10 @@ TEST_CASE("A breakpoint inside the callee cancels the step-over", "[stepover]")
             const auto byte = ReadProcessByte(dbg.process(), *s.site + 5);
             if(byte)
                 s.returnByte = *byte;
-            dbg.process()->SetBreakpoint(*s.site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*s.site, false);
         }
         if(s.callee)
-            dbg.process()->SetBreakpoint(*s.callee, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*s.callee, false);
         promise.set_value(s);
     });
 
@@ -502,15 +502,15 @@ TEST_CASE("StepOver rides an existing breakpoint without deleting it", "[stepove
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_call_site");
         if(site)
         {
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
-            dbg.process()->SetBreakpoint(*site + 5, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site + 5, false);
         }
         sitePromise.set_value(site);
     });
@@ -542,13 +542,13 @@ TEST_CASE("StepOver re-arms the breakpoint it stepped off", "[stepover]")
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_call_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
         sitePromise.set_value(site);
     });
 
@@ -579,13 +579,13 @@ TEST_CASE("StepOver re-arms the breakpoint it stepped off via the single-step fa
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_plain_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
         sitePromise.set_value(site);
     });
 
@@ -617,7 +617,7 @@ TEST_CASE("StepOver preserves the callback of the breakpoint it stepped off", "[
     REQUIRE(dbg.Init(path.c_str()));
 
     std::atomic<int> callbackHits{0};
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
@@ -625,7 +625,7 @@ TEST_CASE("StepOver preserves the callback of the breakpoint it stepped off", "[
         if(site)
         {
             const ElfBug::BreakpointCallback onHit = [&](const ElfBug::BreakpointInfo &) { ++callbackHits; };
-            dbg.process()->SetBreakpoint(*site, onHit, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, onHit, false);
         }
         sitePromise.set_value(site);
     });
@@ -658,13 +658,13 @@ TEST_CASE("StepOver a call to the next instruction (get-PC idiom)", "[stepover]"
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_getpc_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
         sitePromise.set_value(site);
     });
 
@@ -693,16 +693,16 @@ TEST_CASE("StepOver completing on a singleshot user breakpoint consumes it", "[s
     REQUIRE(dbg.Init(path.c_str()));
 
     std::atomic<int> callbackHits{0};
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_call_site");
         if(site)
         {
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
             const ElfBug::BreakpointCallback onHit = [&](const ElfBug::BreakpointInfo &) { ++callbackHits; };
-            dbg.process()->SetBreakpoint(*site + 5, onHit, true, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site + 5, onHit, true);
         }
         sitePromise.set_value(site);
     });
@@ -735,13 +735,13 @@ TEST_CASE("A breakpoint on the stepped call fires again for inner frames", "[ste
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_recurse_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
         sitePromise.set_value(site);
     });
 
@@ -752,12 +752,12 @@ TEST_CASE("A breakpoint on the stepped call fires again for inner frames", "[ste
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*site);
-    const ElfBug::ptr rspBefore = dbg.currentThread()->registers.Gsp();
+    const uint64_t rspBefore = dbg.currentThread()->registers.Rsp();
 
     dbg.StepOver();
     const auto inner = dbg.WaitForBreakpointAt(*site);
     REQUIRE(inner.instructionPointer == *site);
-    REQUIRE(dbg.currentThread()->registers.Gsp() < rspBefore);
+    REQUIRE(dbg.currentThread()->registers.Rsp() < rspBefore);
     REQUIRE(WaitForProcessByte(dbg.process(), *site, 0xCC));
 
     dbg.Continue();
@@ -772,14 +772,14 @@ TEST_CASE("ClassifyStepOver does not treat SSE scalar ops as repeated", "[stepov
     using namespace ElfBug;
 
     // f2 0f 10 c1 : movsd xmm0, xmm1
-    const uint8 movsdXmm[] = {0xf2, 0x0f, 0x10, 0xc1};
+    const uint8_t movsdXmm[] = {0xf2, 0x0f, 0x10, 0xc1};
     REQUIRE(ClassifiesAsNone(movsdXmm, sizeof(movsdXmm)));
 
     // f2 0f c2 c1 00 : cmpsd xmm0, xmm1, 0
-    const uint8 cmpsdXmm[] = {0xf2, 0x0f, 0xc2, 0xc1, 0x00};
+    const uint8_t cmpsdXmm[] = {0xf2, 0x0f, 0xc2, 0xc1, 0x00};
     REQUIRE(ClassifiesAsNone(cmpsdXmm, sizeof(cmpsdXmm)));
 
     // f3 0f 10 c1 : movss xmm0, xmm1
-    const uint8 movssXmm[] = {0xf3, 0x0f, 0x10, 0xc1};
+    const uint8_t movssXmm[] = {0xf3, 0x0f, 0x10, 0xc1};
     REQUIRE(ClassifiesAsNone(movssXmm, sizeof(movssXmm)));
 }

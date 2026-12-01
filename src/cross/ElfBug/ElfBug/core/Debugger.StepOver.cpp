@@ -12,15 +12,15 @@ namespace ElfBug
             return;
 
         // TF is bit 8 of EFLAGS: bit 0 of the second pushed byte for pushf and pushfq alike.
-        const ptr flagsHigh = thread->registers.Native().rsp + 1;
-        uint8 byte = 0;
+        const uint64_t flagsHigh = thread->registers.Rsp() + 1;
+        uint8_t byte = 0;
         if(!mProcess->MemRead(flagsHigh, &byte, 1))
             return;
-        byte &= static_cast<uint8>(~0x01);
+        byte &= static_cast<uint8_t>(~0x01);
         mProcess->MemWrite(flagsHigh, &byte, 1);
     }
 
-    void Debugger::liftBreakpointForStep(Thread* thread, const ptr address)
+    void Debugger::liftBreakpointForStep(Thread* thread, const uint64_t address)
     {
         if(mProcess && thread && mProcess->DisarmBreakpointByte(address))
             thread->SetLiftedBreakpoint(address);
@@ -29,7 +29,7 @@ namespace ElfBug
     // Only the lifting thread may re-arm; anyone else would re-trap it in place.
     void Debugger::restoreSourceByte(const pid_t tid)
     {
-        std::optional<ptr> lifted;
+        std::optional<uint64_t> lifted;
         {
             std::shared_lock lock(mProcessMutex);
             if(Thread* thread = mProcess ? mProcess->FindThread(tid) : nullptr)
@@ -67,9 +67,9 @@ namespace ElfBug
         if(!mThread || !mProcess)
             return StepOverArm::SingleStep;
 
-        const ptr rip = mThread->registers.Gip();
+        const uint64_t rip = mThread->registers.Rip();
 
-        ptr target = 0;
+        uint64_t target = 0;
         const StepOverKind kind = mProcess->ClassifyStepOverAt(rip, target);
         if(kind == StepOverKind::None || kind == StepOverKind::Pushf)
         {
@@ -83,7 +83,7 @@ namespace ElfBug
             if(!mProcess->SetInternalBreakpoint(target))
             {
                 char message[64];
-                snprintf(message, sizeof(message), "step-over: failed to set breakpoint at 0x%" PRIx64, target);
+                std::snprintf(message, sizeof(message), "step-over: failed to set breakpoint at 0x%" PRIx64, target);
                 cbInternalError(message);
                 liftBreakpointForStep(mThread, rip);
                 return StepOverArm::SingleStep;
@@ -94,7 +94,7 @@ namespace ElfBug
         mStepOver.active = true;
         mStepOver.target = target;
         mStepOver.tid = tid;
-        mStepOver.rspFloor = mThread->registers.Gsp();
+        mStepOver.rspFloor = mThread->registers.Rsp();
         mStepOver.planted = planted;
 
         if(mProcess->HasBreakpoint(rip))
@@ -148,12 +148,12 @@ namespace ElfBug
         if(!mThread || !mProcess || !readRegisters(mThread))
             return false;
 
-        const ptr rip = mThread->registers.Gip();
+        const uint64_t rip = mThread->registers.Rip();
         const bool planted = !mProcess->HasBreakpoint(rip);
         if(planted && !mProcess->SetInternalBreakpoint(rip))
         {
             char message[64];
-            snprintf(message, sizeof(message), "step: failed to set breakpoint at 0x%" PRIx64, rip);
+            std::snprintf(message, sizeof(message), "step: failed to set breakpoint at 0x%" PRIx64, rip);
             cbInternalError(message);
             return false;
         }
@@ -178,21 +178,21 @@ namespace ElfBug
             return false;
         }
 
-        takeSilentStepOff(tid, rip, mThread->registers.Gsp());
+        takeSilentStepOff(tid, rip, mThread->registers.Rsp());
         mStepResume.active = true;
         mStepResume.tid = tid;
         mStepResume.address = rip;
-        mStepResume.rsp = mThread->registers.Gsp();
+        mStepResume.rsp = mThread->registers.Rsp();
         mStepResume.planted = planted;
         return true;
     }
 
-    bool Debugger::takeStepResumeTrap(const pid_t tid, const ptr address)
+    bool Debugger::takeStepResumeTrap(const pid_t tid, const uint64_t address)
     {
         if(!mStepResume.active || address != mStepResume.address || !mThread || !mProcess)
             return false;
 
-        const bool arrived = tid == mStepResume.tid && mThread->registers.Gsp() == mStepResume.rsp;
+        const bool arrived = tid == mStepResume.tid && mThread->registers.Rsp() == mStepResume.rsp;
         if(!arrived && !mStepResume.planted)
             return false;
 
@@ -213,7 +213,7 @@ namespace ElfBug
         return true;
     }
 
-    std::optional<Debugger::SilentStepOff> Debugger::takeSilentStepOff(const pid_t tid, const ptr address, const ptr rsp)
+    std::optional<Debugger::SilentStepOff> Debugger::takeSilentStepOff(const pid_t tid, const uint64_t address, const uint64_t rsp)
     {
         const auto it = std::find_if(mSilentStepOffs.begin(), mSilentStepOffs.end(), [&](const SilentStepOff & silent) { return silent.tid == tid && silent.address == address && silent.rsp == rsp; });
         if(it == mSilentStepOffs.end())

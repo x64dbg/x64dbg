@@ -4,7 +4,7 @@
 
 namespace ElfBug
 {
-    StepOverKind ClassifyStepOver(const uint8* bytes, const size_t n, const ptr rip, ptr & nextAddr)
+    StepOverKind ClassifyStepOver(const uint8_t* bytes, const size_t n, const uint64_t rip, uint64_t & nextAddr)
     {
         nextAddr = 0;
         if(!bytes || n == 0)
@@ -14,7 +14,7 @@ namespace ElfBug
         if(!zydis.Disassemble(rip, bytes, n))
             return StepOverKind::None;
 
-        const ptr next = rip + zydis.Size();
+        const uint64_t next = rip + zydis.Size();
 
         if(zydis.IsCall())
         {
@@ -43,17 +43,17 @@ namespace ElfBug
         return StepOverKind::None;
     }
 
-    StepOverKind Process::ClassifyStepOverAt(const ptr rip, ptr & nextAddr) const
+    StepOverKind Process::ClassifyStepOverAt(const uint64_t rip, uint64_t & nextAddr) const
     {
         nextAddr = 0;
 
-        uint8 buffer[MAX_DISASM_BUFFER] = {};
-        ptr bytesRead = 0;
+        uint8_t buffer[MAX_DISASM_BUFFER] = {};
+        size_t bytesRead = 0;
 
         (void)MemRead(rip, buffer, sizeof(buffer), &bytesRead);
         if(bytesRead == 0)
             return StepOverKind::None;
 
-        return ClassifyStepOver(buffer, static_cast<size_t>(bytesRead), rip, nextAddr);
+        return ClassifyStepOver(buffer, bytesRead, rip, nextAddr);
     }
 }

@@ -209,7 +209,7 @@ namespace ElfBug::test
             return events.WaitFor([this] { return events.paused; });
         }
 
-        [[nodiscard]] ptr Symbol(const std::string & symbol)
+        [[nodiscard]] uint64_t Symbol(const std::string & symbol)
         {
             std::lock_guard lock(events.mutex);
             const auto address = ResolveRuntimeAddress(path, events.pid, symbol);

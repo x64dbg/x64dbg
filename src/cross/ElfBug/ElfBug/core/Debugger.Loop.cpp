@@ -18,7 +18,7 @@ namespace ElfBug
 {
     namespace
     {
-        constexpr std::size_t kMaxSigchldSlots = 32;
+        constexpr size_t kMaxSigchldSlots = 32;
 
         struct SigchldSlot
         {
@@ -80,7 +80,7 @@ namespace ElfBug
                     gSigchldInstalled = true;
                 }
 
-                for(std::size_t i = 0; i < kMaxSigchldSlots; ++i)
+                for(size_t i = 0; i < kMaxSigchldSlots; ++i)
                 {
                     if(gSigchldSlots[i].inUse.load(std::memory_order_relaxed))
                         continue;
@@ -113,7 +113,7 @@ namespace ElfBug
             [[nodiscard]] int Fd() const { return mFd; }
 
         private:
-            std::size_t mIndex = kMaxSigchldSlots;
+            size_t mIndex = kMaxSigchldSlots;
             int mFd = -1;
         };
     }
@@ -204,7 +204,7 @@ namespace ElfBug
             if(!thread->AtBreakpoint() || !readRegisters(thread))
                 continue;
 
-            const ptr rip = thread->registers.Gip();
+            const uint64_t rip = thread->registers.Rip();
             if(!mProcess->HasBreakpoint(rip))
                 continue;
 
@@ -371,7 +371,7 @@ namespace ElfBug
                 bool queuedPause = false;
                 while(Thread* queued = findPendingBreakpointThread())
                 {
-                    const ptr address = queued->PendingBreakpoint();
+                    const uint64_t address = queued->PendingBreakpoint();
                     const pid_t queuedTid = queued->tid;
                     queued->ClearPendingBreakpoint();
 
@@ -448,14 +448,14 @@ namespace ElfBug
                 std::shared_lock processLock(mProcessMutex);
                 onArmedByte = !mThread->IsSuspended() &&
                               (mThread->AtBreakpoint() || stepIntoRequested) &&
-                              mProcess->HasBreakpoint(mThread->registers.Gip());
+                              mProcess->HasBreakpoint(mThread->registers.Rip());
             }
             bool parkedOnByte = false;
             bool alreadyContinued = false;
             if(onArmedByte)
             {
-                const ptr rip = mThread->registers.Gip();
-                ptr next = 0;
+                const uint64_t rip = mThread->registers.Rip();
+                uint64_t next = 0;
                 const bool repeats = mProcess->ClassifyStepOverAt(rip, next) == StepOverKind::Rep;
 
                 // Stepping off would consume the user's step, and a rep only advances one
@@ -572,9 +572,9 @@ namespace ElfBug
 
             if(stepping)
             {
-                ptr next = 0;
+                uint64_t next = 0;
                 const bool stepsPushf = mProcess &&
-                                        mProcess->ClassifyStepOverAt(mThread->registers.Gip(), next) == StepOverKind::Pushf;
+                                        mProcess->ClassifyStepOverAt(mThread->registers.Rip(), next) == StepOverKind::Pushf;
 
                 bool leftStopped = false;
                 int stepErrno = 0;
@@ -588,7 +588,7 @@ namespace ElfBug
                         mThread->ClearPendingBreakpoint();
                         const OwedSignal owed = mThread->TakeDecidedSignal();
                         const int sig = owed.Signal();
-                        takeSilentStepOff(pid, mThread->registers.Gip(), mThread->registers.Gsp());
+                        takeSilentStepOff(pid, mThread->registers.Rip(), mThread->registers.Rsp());
                         restoreSignalInfo(pid, owed);
                         if(mThread->StepInto(sig))
                         {

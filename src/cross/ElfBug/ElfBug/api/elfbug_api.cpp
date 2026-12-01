@@ -10,14 +10,14 @@
 
 namespace
 {
-    constexpr std::size_t kNoRegister = static_cast<std::size_t>(-1);
+    constexpr size_t kNoRegister = static_cast<size_t>(-1);
 
-    std::size_t registerOffset(const char* name)
+    size_t registerOffset(const char* name)
     {
         struct RegisterName
         {
             const char* name;
-            std::size_t offset;
+            size_t offset;
         };
         static constexpr RegisterName offsets[] =
         {
@@ -145,7 +145,7 @@ struct ElfBugDebugger : ElfBug::Session
     void SetCallbacks(const ElfBugCallbacks & callbacks) { mCb = callbacks; }
 
 protected:
-    void onCreateProcess(const pid_t pid, const ElfBug::ptr ep) override
+    void onCreateProcess(const pid_t pid, const uint64_t ep) override
     {
         if(mCb.onCreateProcess)
             mCb.onCreateProcess(pid, ep, mCb.userdata);
@@ -211,7 +211,7 @@ protected:
             mCb.onPaused(mCb.userdata);
     }
 
-    void onException(const int signal, const ElfBug::ptr address) override
+    void onException(const int signal, const uint64_t address) override
     {
         if(mCb.onException)
             mCb.onException(signal, address, mCb.userdata);
@@ -399,19 +399,19 @@ extern "C" {
 
     bool ElfBugMemRead(const ElfBugDebugger* dbg, const uint64_t addr, void* dest, const uint64_t size)
     {
-        return dbg && dbg->MemRead(addr, dest, size);
+        return dbg && dbg->MemRead(addr, dest, static_cast<size_t>(size));
     }
 
     bool ElfBugMemWrite(const ElfBugDebugger* dbg, const uint64_t addr, const void* src, const uint64_t size)
     {
-        return dbg && dbg->MemWrite(addr, src, size);
+        return dbg && dbg->MemWrite(addr, src, static_cast<size_t>(size));
     }
 
     bool ElfBugSetRegister(ElfBugDebugger* dbg, const char* name, const uint64_t value)
     {
         if(!dbg || !name)
             return false;
-        const std::size_t offset = registerOffset(name);
+        const size_t offset = registerOffset(name);
         if(offset == kNoRegister)
             return false;
         return dbg->SetRegister(offset, value);
@@ -472,17 +472,17 @@ extern "C" {
 
     bool ElfBugSetBreakpoint(ElfBugDebugger* dbg, const uint64_t addr)
     {
-        return dbg && dbg->SetBreakpoint(static_cast<ElfBug::ptr>(addr));
+        return dbg && dbg->SetBreakpoint(addr);
     }
 
     bool ElfBugDeleteBreakpoint(ElfBugDebugger* dbg, const uint64_t addr)
     {
-        return dbg && dbg->DeleteBreakpoint(static_cast<ElfBug::ptr>(addr));
+        return dbg && dbg->DeleteBreakpoint(addr);
     }
 
     bool ElfBugIsBreakpointEffective(const ElfBugDebugger* dbg, const uint64_t addr)
     {
-        return dbg && dbg->HasBreakpoint(static_cast<ElfBug::ptr>(addr));
+        return dbg && dbg->HasBreakpoint(addr);
     }
 
     void ElfBugResetSignalFilters(ElfBugDebugger* dbg)

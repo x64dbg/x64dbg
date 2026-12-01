@@ -42,7 +42,7 @@ namespace ElfBug
             constexpr auto ripOffset = offsetof(user_regs_struct, rip);
             errno = 0;
             const long rip = ptrace(PTRACE_PEEKUSER, tid, reinterpret_cast<void*>(ripOffset), nullptr);
-            if(errno != 0 || !process->HasBreakpoint(static_cast<ptr>(rip) - 1))
+            if(errno != 0 || !process->HasBreakpoint(static_cast<uint64_t>(rip) - 1))
                 return false;
             return ptrace(PTRACE_POKEUSER, tid, reinterpret_cast<void*>(ripOffset),
                           reinterpret_cast<void*>(rip - 1)) != -1;
@@ -280,7 +280,7 @@ namespace ElfBug
                 cbInternalError("PTRACE_DETACH failed: " + std::string(strerror(errno)));
             return;
         }
-        for(std::size_t i = 1; i < signals.size(); i++)
+        for(size_t i = 1; i < signals.size(); i++)
             tgkill(tgid, tid, signals[i].Signal());
     }
 

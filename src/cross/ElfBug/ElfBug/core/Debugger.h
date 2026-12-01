@@ -1,30 +1,31 @@
 #pragma once
 
+#include <ElfBug/core/SignalFilters.h>
+#include <ElfBug/process/Process.h>
+#include <ElfBug/process/ProcessArch.h>
+#include <ElfBug/thread/Thread.h>
+#include <ElfBug/types/Arch.h>
+#include <ElfBug/types/Breakpoint.h>
+#include <ElfBug/types/Ptrace.h>
 #include <sys/ptrace.h>
 #include <sys/types.h>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
-#include <condition_variable>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#include <ElfBug/types/ElfBug.h>
-#include <ElfBug/types/Global.h>
-#include <ElfBug/types/Ptrace.h>
-#include <ElfBug/process/Process.h>
-#include <ElfBug/process/ProcessArch.h>
-#include <ElfBug/core/SignalFilters.h>
-#include <ElfBug/thread/Thread.h>
 
 namespace ElfBug
 {
@@ -48,7 +49,7 @@ namespace ElfBug
     std::string ArchRejectMessage(Arch arch);
 
     // si_addr is only a fault address for kernel-raised signals.
-    ptr FaultAddress(int signal, const siginfo_t & info);
+    uint64_t FaultAddress(int signal, const siginfo_t & info);
 
     // Filtered and no fault: a step does not show its handler.
     bool HidesHandler(const OwedSignal & owed);
@@ -86,7 +87,7 @@ namespace ElfBug
         bool haveSiginfo = false;
         siginfo_t siginfo{};
         bool kernelFault = false;
-        ptr faultAddress = 0;
+        uint64_t faultAddress = 0;
 
         [[nodiscard]] const siginfo_t* Info() const { return haveSiginfo ? &siginfo : nullptr; }
         [[nodiscard]] bool IsForeignTrap() const;
@@ -118,20 +119,20 @@ namespace ElfBug
         bool SwitchThread(pid_t tid);
         bool SetThreadSuspended(pid_t tid, bool suspended);
 
-        bool SetBreakpoint(ptr address);
-        bool DeleteBreakpoint(ptr address);
-        [[nodiscard]] bool HasBreakpoint(ptr address) const;
-        bool SetRegister(std::size_t offset, uint64 value);
+        bool SetBreakpoint(uint64_t address);
+        bool DeleteBreakpoint(uint64_t address);
+        [[nodiscard]] bool HasBreakpoint(uint64_t address) const;
+        bool SetRegister(size_t offset, uint64_t value);
 
         [[nodiscard]] SignalFilters & Signals() { return mSignals; }
         [[nodiscard]] const SignalFilters & Signals() const { return mSignals; }
 
     protected:
-        virtual void cbCreateProcess(pid_t pid, ptr entryPoint);
+        virtual void cbCreateProcess(pid_t pid, uint64_t entryPoint);
         virtual void cbExitProcess(int exitCode);
         virtual void cbCreateThread(pid_t tid);
         virtual void cbExitThread(pid_t tid);
-        virtual void cbException(int signal, ptr address);
+        virtual void cbException(int signal, uint64_t address);
         virtual void cbBreakpoint(const BreakpointInfo & info);
         virtual void cbStep();
         virtual void cbSystemBreakpoint();
@@ -148,9 +149,9 @@ namespace ElfBug
         static std::string readWaitReason(pid_t tgid, pid_t tid);
 
         // Also forgets any silent step-off owed at the address.
-        bool deleteBreakpoint(ptr address);
+        bool deleteBreakpoint(uint64_t address);
         bool readRegisters(Thread* thread);
-        bool setRip(Thread* thread, ptr address);
+        bool setRip(Thread* thread, uint64_t address);
 
         Process* mProcess = nullptr;
         Thread* mThread = nullptr;
@@ -201,12 +202,12 @@ namespace ElfBug
             Interrupted, // an unrelated stop was queued for debugLoop; caller aborts
             Consumed,    // thread exited, exec'd, or failed and was continued
         };
-        StepOff stepPastBreakpointByte(Thread* thread, ptr addr);
-        StepOff deferStepOff(Thread* thread, ptr addr, int signal, const siginfo_t* info);
+        StepOff stepPastBreakpointByte(Thread* thread, uint64_t addr);
+        StepOff deferStepOff(Thread* thread, uint64_t addr, int signal, const siginfo_t* info);
         // Continues a Deferred thread immediately.
-        StepOff stepOffAlone(Thread* thread, ptr addr);
+        StepOff stepOffAlone(Thread* thread, uint64_t addr);
         // False when the stop was used up or interrupted.
-        bool stepOffAndRun(Thread* thread, ptr addr);
+        bool stepOffAndRun(Thread* thread, uint64_t addr);
         void abandonSingleStep(pid_t tid);
         void onExec();
         bool applyExec(pid_t tid);
@@ -265,9 +266,9 @@ namespace ElfBug
         struct StepOverRequest
         {
             bool active = false;
-            ptr target = 0;
+            uint64_t target = 0;
             pid_t tid = 0;
-            ptr rspFloor = 0;
+            uint64_t rspFloor = 0;
             bool planted = false;
         };
 
@@ -288,28 +289,28 @@ namespace ElfBug
         {
             bool active = false;
             pid_t tid = 0;
-            ptr address = 0;
-            ptr rsp = 0;
+            uint64_t address = 0;
+            uint64_t rsp = 0;
             bool planted = false;
         };
         bool armStepResume(pid_t tid, const OwedSignal & owed);
         void cancelStepResume();
         // sigreturn restores RSP exactly; a handler on an alternate stack can run above it, so no floor test.
-        bool takeStepResumeTrap(pid_t tid, ptr address);
-        void liftBreakpointForStep(Thread* thread, ptr address);
+        bool takeStepResumeTrap(pid_t tid, uint64_t address);
+        void liftBreakpointForStep(Thread* thread, uint64_t address);
         void restoreSourceByte(pid_t tid);
         // A thread returning from a hidden handler to a breakpoint it was already reported at.
         struct SilentStepOff
         {
             pid_t tid = 0;
-            ptr address = 0;
-            ptr rsp = 0;
+            uint64_t address = 0;
+            uint64_t rsp = 0;
             bool stepOver = false; // the user's step over is made again after it
         };
-        std::optional<SilentStepOff> takeSilentStepOff(pid_t tid, ptr address, ptr rsp);
+        std::optional<SilentStepOff> takeSilentStepOff(pid_t tid, uint64_t address, uint64_t rsp);
         // A single-stepped pushf pushes EFLAGS with TF set; clear it from the pushed word.
         void maskPushedTrapFlag(const Thread* thread);
-        void dispatchBreakpoint(ptr address);
+        void dispatchBreakpoint(uint64_t address);
         void beginPause();
         void createProcessEvent(pid_t pid, Arch arch);
         void exitProcessEvent(pid_t pid, int exitCode);

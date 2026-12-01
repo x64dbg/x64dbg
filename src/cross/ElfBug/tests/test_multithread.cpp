@@ -13,7 +13,7 @@ TEST_CASE("Breakpoint on a hot path does not lose thread-creation events", "[mul
     {
         const auto worker = ResolveRuntimeAddress(path, dbg.process()->pid, "_ZL6workerPv");
         if(worker)
-            dbg.process()->SetBreakpoint(*worker, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*worker, false);
     });
 
     dbg.StartOnThread();
@@ -135,9 +135,9 @@ namespace
 
         struct Sites
         {
-            std::optional<ElfBug::ptr> call;
-            std::optional<ElfBug::ptr> tick;
-            std::optional<ElfBug::ptr> counters;
+            std::optional<uint64_t> call;
+            std::optional<uint64_t> tick;
+            std::optional<uint64_t> counters;
         };
 
         std::promise<Sites> promise;
@@ -149,7 +149,7 @@ namespace
             s.tick = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_tick");
             s.counters = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_counters");
             if(s.call)
-                dbg.process()->SetBreakpoint(*s.call, false, ElfBug::SoftwareType::ShortInt3);
+                dbg.process()->SetBreakpoint(*s.call, false);
             promise.set_value(s);
         });
 
@@ -221,8 +221,8 @@ TEST_CASE("A process exit racing the stop sweep is still reported", "[multithrea
 
         struct Sites
         {
-            std::optional<ElfBug::ptr> hot;
-            std::optional<ElfBug::ptr> exitNow;
+            std::optional<uint64_t> hot;
+            std::optional<uint64_t> exitNow;
         };
 
         std::promise<Sites> promise;
@@ -233,7 +233,7 @@ TEST_CASE("A process exit racing the stop sweep is still reported", "[multithrea
             s.hot = ResolveRuntimeAddress(path, dbg.process()->pid, "er_hot");
             s.exitNow = ResolveRuntimeAddress(path, dbg.process()->pid, "er_exit_now");
             if(s.hot)
-                dbg.process()->SetBreakpoint(*s.hot, false, ElfBug::SoftwareType::ShortInt3);
+                dbg.process()->SetBreakpoint(*s.hot, false);
             promise.set_value(s);
         });
 
@@ -279,13 +279,13 @@ TEST_CASE("Stop while a hot-path breakpoint is armed still reports the exit", "[
         const std::string path = FIXTURE("exit_race");
         REQUIRE(dbg.Init(path.c_str()));
 
-        std::promise<std::optional<ElfBug::ptr>> promise;
+        std::promise<std::optional<uint64_t>> promise;
         auto future = promise.get_future();
         dbg.OnSystemBreakpoint([&]
         {
             const auto hot = ResolveRuntimeAddress(path, dbg.process()->pid, "er_hot");
             if(hot)
-                dbg.process()->SetBreakpoint(*hot, false, ElfBug::SoftwareType::ShortInt3);
+                dbg.process()->SetBreakpoint(*hot, false);
             promise.set_value(hot);
         });
 
@@ -312,7 +312,7 @@ TEST_CASE("The sweep records where a frozen thread was blocked", "[multithread][
     const std::string path = FIXTURE("threads_spin");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> promise;
+    std::promise<std::optional<uint64_t>> promise;
     auto future = promise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
@@ -329,7 +329,7 @@ TEST_CASE("The sweep records where a frozen thread was blocked", "[multithread][
         dbg.WaitFor(EventType::CreateThread);
     dbg.Pause();
     dbg.WaitForPaused();
-    REQUIRE(dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3));
+    REQUIRE(dbg.process()->SetBreakpoint(*site, false));
 
     std::string mainReason;
     for(int attempt = 0; attempt < 10 && mainReason.empty(); ++attempt)
@@ -358,7 +358,7 @@ TEST_CASE("Stepping a thread off a queued breakpoint consumes the hit", "[multit
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "ct_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
     });
 
     dbg.StartOnThread();

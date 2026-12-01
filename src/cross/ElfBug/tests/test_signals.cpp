@@ -34,13 +34,13 @@ TEST_CASE("Continue from a breakpoint on a faulting instruction reports the faul
     const std::string path = FIXTURE("segfault");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "sf_fault_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
         sitePromise.set_value(site);
     });
 
@@ -74,10 +74,10 @@ TEST_CASE("A step answering a fault reported mid-step-off keeps the other thread
 
     struct Sites
     {
-        std::optional<ElfBug::ptr> tick;
-        std::optional<ElfBug::ptr> fault;
-        std::optional<ElfBug::ptr> armed;
-        std::optional<ElfBug::ptr> counters;
+        std::optional<uint64_t> tick;
+        std::optional<uint64_t> fault;
+        std::optional<uint64_t> armed;
+        std::optional<uint64_t> counters;
     };
 
     std::promise<Sites> promise;
@@ -90,7 +90,7 @@ TEST_CASE("A step answering a fault reported mid-step-off keeps the other thread
         s.armed = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_fault_armed");
         s.counters = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_counters");
         if(s.tick)
-            dbg.process()->SetBreakpoint(*s.tick, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*s.tick, false);
         promise.set_value(s);
     });
 
@@ -122,7 +122,7 @@ TEST_CASE("A step answering a fault reported mid-step-off keeps the other thread
     const int armed = 1;
     REQUIRE(dbg.process()->MemWrite(*s.armed, &armed, sizeof(armed)));
     REQUIRE(dbg.process()->DeleteBreakpoint(*s.tick));
-    REQUIRE(dbg.process()->SetBreakpoint(*s.fault, false, ElfBug::SoftwareType::ShortInt3));
+    REQUIRE(dbg.process()->SetBreakpoint(*s.fault, false));
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*s.fault, std::chrono::seconds(10));
@@ -165,13 +165,13 @@ namespace
 
         struct Sites
         {
-            std::optional<ElfBug::ptr> hot;
-            std::optional<ElfBug::ptr> signal;
-            std::optional<ElfBug::ptr> quota;
-            std::optional<ElfBug::ptr> go;
-            std::optional<ElfBug::ptr> raised;
-            std::optional<ElfBug::ptr> handled;
-            std::optional<ElfBug::ptr> done;
+            std::optional<uint64_t> hot;
+            std::optional<uint64_t> signal;
+            std::optional<uint64_t> quota;
+            std::optional<uint64_t> go;
+            std::optional<uint64_t> raised;
+            std::optional<uint64_t> handled;
+            std::optional<uint64_t> done;
         };
 
         std::promise<Sites> promise;
@@ -188,7 +188,7 @@ namespace
             s.handled = ResolveRuntimeAddress(path, pid, "sr_handled");
             s.done = ResolveRuntimeAddress(path, pid, "sr_done");
             if(s.hot)
-                dbg.process()->SetBreakpoint(*s.hot, false, ElfBug::SoftwareType::ShortInt3);
+                dbg.process()->SetBreakpoint(*s.hot, false);
             promise.set_value(s);
         });
 
@@ -300,8 +300,8 @@ TEST_CASE("A step after a thread switch keeps the reported signal on its thread"
 
     struct Sites
     {
-        std::optional<ElfBug::ptr> armed;
-        std::optional<ElfBug::ptr> handlerTid;
+        std::optional<uint64_t> armed;
+        std::optional<uint64_t> handlerTid;
     };
     std::promise<Sites> promise;
     auto future = promise.get_future();
@@ -392,7 +392,7 @@ TEST_CASE("DecodeStop classifies stops and sweep queueing under PTRACE_SEIZE", "
     const auto segvFault = decode(stopped(SIGSEGV), true, SEGV_MAPERR, &page);
     REQUIRE_FALSE(segvFault.ShouldQueueOnSweep());
     REQUIRE(segvFault.kernelFault);
-    REQUIRE(segvFault.faultAddress == reinterpret_cast<ElfBug::ptr>(&page));
+    REQUIRE(segvFault.faultAddress == reinterpret_cast<uint64_t>(&page));
     REQUIRE(decode(stopped(SIGSEGV), true, SI_TKILL).ShouldQueueOnSweep());
 
     // Under PTRACE_SEIZE, a real SIGSTOP is a signal-delivery-stop, while debugger
@@ -455,7 +455,7 @@ TEST_CASE("External SIGSTOP on a multithreaded process reports once and resumes 
     const std::string path = FIXTURE("threads_spin");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> promise;
+    std::promise<std::optional<uint64_t>> promise;
     auto future = promise.get_future();
     dbg.OnSystemBreakpoint([&]
     {

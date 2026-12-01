@@ -1,9 +1,9 @@
 #pragma once
 
+#include <ElfBug/types/Arch.h>
 #include <sys/types.h>
 #include <string>
 #include <vector>
-#include <ElfBug/types/ElfBug.h>
 
 namespace ElfBug
 {

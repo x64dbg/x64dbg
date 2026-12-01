@@ -297,7 +297,7 @@ namespace ElfBug
         return reason;
     }
 
-    void Debugger::dispatchBreakpoint(const ptr address)
+    void Debugger::dispatchBreakpoint(const uint64_t address)
     {
         BreakpointInfo info;
         BreakpointCallback callback;
@@ -313,7 +313,7 @@ namespace ElfBug
             deleteBreakpoint(address);
     }
 
-    bool Debugger::deleteBreakpoint(const ptr address)
+    bool Debugger::deleteBreakpoint(const uint64_t address)
     {
         if(!mProcess || !mProcess->DeleteBreakpoint(address))
             return false;
@@ -327,17 +327,17 @@ namespace ElfBug
         return thread && thread->registers.Read();
     }
 
-    bool Debugger::setRip(Thread* thread, const ptr address)
+    bool Debugger::setRip(Thread* thread, const uint64_t address)
     {
         std::unique_lock lock(mProcessMutex);
         if(!thread)
             return false;
-        const ptr previous = thread->registers.Gip();
-        thread->registers.Gip() = address;
+        const uint64_t previous = thread->registers.Rip();
+        thread->registers.SetRip(address);
         if(thread->registers.Write())
             return true;
         const int err = errno;
-        thread->registers.Gip() = previous;
+        thread->registers.SetRip(previous);
         errno = err;
         return false;
     }
@@ -464,7 +464,7 @@ namespace ElfBug
         mCommandCv.notify_all();
     }
 
-    bool Debugger::SetBreakpoint(const ptr address)
+    bool Debugger::SetBreakpoint(const uint64_t address)
     {
         return runOnTracer([this, address]
         {
@@ -480,7 +480,7 @@ namespace ElfBug
         });
     }
 
-    bool Debugger::DeleteBreakpoint(const ptr address)
+    bool Debugger::DeleteBreakpoint(const uint64_t address)
     {
         return runOnTracer([this, address]
         {
@@ -500,13 +500,13 @@ namespace ElfBug
         });
     }
 
-    bool Debugger::HasBreakpoint(const ptr address) const
+    bool Debugger::HasBreakpoint(const uint64_t address) const
     {
         std::shared_lock lock(mProcessMutex);
         return mProcess && mProcess->HasUserBreakpoint(address);
     }
 
-    bool Debugger::SetRegister(const std::size_t offset, const uint64 value)
+    bool Debugger::SetRegister(const size_t offset, const uint64_t value)
     {
         if(!IsPaused())
             return false;
@@ -517,7 +517,7 @@ namespace ElfBug
             if(!mThread || mThread->IsRunning())
                 return false;
 
-            const ptr previousRip = mThread->registers.Gip();
+            const uint64_t previousRip = mThread->registers.Rip();
             if(ptrace(PTRACE_POKEUSER, mThread->tid, reinterpret_cast<void*>(offset), PtraceData(value)) == -1)
                 return false;
 
@@ -596,11 +596,11 @@ namespace ElfBug
         return true;
     }
 
-    void Debugger::cbCreateProcess(const pid_t pid, const ptr entryPoint) { (void)pid; (void)entryPoint; }
+    void Debugger::cbCreateProcess(const pid_t pid, const uint64_t entryPoint) { (void)pid; (void)entryPoint; }
     void Debugger::cbExitProcess(const int exitCode) { (void)exitCode; }
     void Debugger::cbCreateThread(const pid_t tid) { (void)tid; }
     void Debugger::cbExitThread(const pid_t tid) { (void)tid; }
-    void Debugger::cbException(const int signal, const ptr address) { (void)signal; (void)address; }
+    void Debugger::cbException(const int signal, const uint64_t address) { (void)signal; (void)address; }
     void Debugger::cbBreakpoint(const BreakpointInfo & info) { (void)info; }
     void Debugger::cbStep() {}
     void Debugger::cbSystemBreakpoint() {}

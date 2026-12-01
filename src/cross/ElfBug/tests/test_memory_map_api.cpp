@@ -71,7 +71,7 @@ namespace
         return *value;
     }
 
-    ptr BssEnd(ApiSession & s)
+    uint64_t BssEnd(ApiSession & s)
     {
         return s.Symbol("mm_bss") + kMemMapBssSize - 1;
     }
@@ -81,7 +81,7 @@ namespace
     {
         REQUIRE(s.Started());
         REQUIRE(s.WaitForSystemBreakpoint());
-        const ptr workerTid = s.Symbol("mm_worker_tid");
+        const uint64_t workerTid = s.Symbol("mm_worker_tid");
         ElfBugContinue(s.dbg);
         REQUIRE(WaitUntil([&] { return TryRead<int>(s, workerTid).value_or(0) != 0; }));
         REQUIRE(s.Pause());
@@ -90,7 +90,7 @@ namespace
     // Writes 1 to one of a paused mem_map_target's flags, leaves it running and waits for it to answer done.
     void Request(ApiSession & s, const std::string & name)
     {
-        const ptr flag = s.Symbol(name);
+        const uint64_t flag = s.Symbol(name);
         const int request = 1;
         REQUIRE(ElfBugMemWrite(s.dbg, flag, &request, sizeof(request)));
         ElfBugContinue(s.dbg);
@@ -163,8 +163,8 @@ TEST_CASE("C API rows carry section names, parties and module bases", "[memoryma
 {
     ApiSession s(FIXTURE("mem_map_target"));
     RunToParked(s);
-    const ptr code = s.Symbol("mm_code");
-    const ptr bssEnd = BssEnd(s);
+    const uint64_t code = s.Symbol("mm_code");
+    const uint64_t bssEnd = BssEnd(s);
 
     uint64_t exeBase = 0;
     REQUIRE(ElfBugModBaseFromAddr(s.dbg, code, &exeBase));
@@ -264,7 +264,7 @@ TEST_CASE("C API keeps the mapped files' section names when the files on disk ar
 
     ApiSession s(target.string());
     RunToParked(s);
-    const ptr bssEnd = BssEnd(s);
+    const uint64_t bssEnd = BssEnd(s);
     Request(s, "mm_load_gap");
     REQUIRE(s.Pause());
 
@@ -305,7 +305,7 @@ TEST_CASE("C API returns no memory map once the session is over", "[memorymap][a
         ApiSession s(FIXTURE("segfault"));
         REQUIRE(s.Started());
         REQUIRE(s.WaitForSystemBreakpoint());
-        const ptr site = s.Symbol("sf_fault_site");
+        const uint64_t site = s.Symbol("sf_fault_site");
         REQUIRE_FALSE(ElfBugMemoryMap(s.dbg, false).empty());
 
         ElfBugContinue(s.dbg);
@@ -375,7 +375,7 @@ TEST_CASE("C API lookups stay correct while exports rebuild the map and load ima
 {
     ApiSession s(FIXTURE("mem_map_target"));
     RunToParked(s);
-    const ptr code = s.Symbol("mm_code");
+    const uint64_t code = s.Symbol("mm_code");
 
     std::atomic<int> answered{0};
     std::atomic<int> wrong{0};

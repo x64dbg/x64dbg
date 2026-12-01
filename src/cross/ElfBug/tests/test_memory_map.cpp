@@ -91,27 +91,27 @@ namespace
             : mProcess(mPath, std::move(environment))
         {
             REQUIRE(WaitForExeced(Pid(), mPath));
-            const ptr workerTid = Symbol("mm_worker_tid");
+            const uint64_t workerTid = Symbol("mm_worker_tid");
             REQUIRE(WaitUntil([&] { return ReadTraceeValue<int>(Pid(), workerTid).value_or(0) != 0; }));
         }
 
         [[nodiscard]] pid_t Pid() const { return mProcess.pid; }
         [[nodiscard]] const std::string & Path() const { return mPath; }
 
-        [[nodiscard]] ptr Symbol(const std::string & name) const
+        [[nodiscard]] uint64_t Symbol(const std::string & name) const
         {
             const auto address = ResolveRuntimeAddress(mPath, Pid(), name);
             REQUIRE(address.has_value());
             return *address;
         }
 
-        [[nodiscard]] ptr BssEnd() const
+        [[nodiscard]] uint64_t BssEnd() const
         {
             return Symbol("mm_bss") + kMemMapBssSize - 1;
         }
 
         // From the aux vector, so readelf-based checks don't take it from the map under test.
-        [[nodiscard]] ptr Bias() const
+        [[nodiscard]] uint64_t Bias() const
         {
             const auto bias = GetExecLoadBias(Pid(), mPath);
             REQUIRE(bias.has_value());
@@ -145,7 +145,7 @@ namespace
         // Writes request to one of the fixture's flags and returns its answer.
         int Ask(const std::string & flag, const int request) const
         {
-            const ptr address = Symbol(flag);
+            const uint64_t address = Symbol(flag);
             REQUIRE(WriteTraceeValue(Pid(), address, request));
             REQUIRE(WaitUntil([&] { return ReadTraceeValue<int>(Pid(), address) != request; }));
             const auto answer = ReadTraceeValue<int>(Pid(), address);
@@ -185,7 +185,7 @@ TEST_CASE("ReadTraceeMemory reads a process by pid", "[memorymap]")
 {
     const std::array<char, 8> source{'e', 'l', 'f', 'b', 'u', 'g', '!', '\0'};
     std::array<char, 8> copy{};
-    const auto address = reinterpret_cast<ptr>(source.data());
+    const auto address = reinterpret_cast<uint64_t>(source.data());
     REQUIRE(ReadTraceeMemory(getpid(), address, copy.data(), copy.size()) == static_cast<ssize_t>(copy.size()));
     REQUIRE(copy == source);
     REQUIRE(ReadTraceeMemory(getpid(), 0x10, copy.data(), copy.size()) == -1);
@@ -199,7 +199,7 @@ TEST_CASE("ReadTraceeMemory reads a page with no access", "[memorymap]")
     std::memcpy(page, source.data(), source.size());
     REQUIRE(mprotect(page, 4096, PROT_NONE) == 0);
     std::array<char, 8> copy{};
-    const ssize_t read = ReadTraceeMemory(getpid(), reinterpret_cast<ptr>(page), copy.data(), copy.size());
+    const ssize_t read = ReadTraceeMemory(getpid(), reinterpret_cast<uint64_t>(page), copy.data(), copy.size());
     munmap(page, 4096);
     REQUIRE(read == static_cast<ssize_t>(copy.size()));
     REQUIRE(copy == source);
@@ -224,7 +224,7 @@ TEST_CASE("MemoryMap groups the executable with its anonymous .bss tail", "[memo
     MemoryMap map;
     target.Build(map);
 
-    const ptr code = target.Symbol("mm_code");
+    const uint64_t code = target.Symbol("mm_code");
     const MemoryModule & exe = RequireModule(map, code);
     REQUIRE(exe.path == target.Path());
     REQUIRE(exe.base == GetExecBase(target.Pid(), target.Path()));
@@ -278,7 +278,7 @@ TEST_CASE("MemoryMap loads section names only through AttachImages", "[memorymap
     MapTarget target;
     MemoryMap map;
     map.Rebuild(target.Pid(), target.Threads());
-    const ptr code = target.Symbol("mm_code");
+    const uint64_t code = target.Symbol("mm_code");
     const MemoryModule & exe = RequireModule(map, code);
     REQUIRE(exe.mainProgram);
     REQUIRE_FALSE(exe.imageResolved);
@@ -306,7 +306,7 @@ TEST_CASE("MemoryMap shows no sections from a file whose headers differ from mem
     MapTarget target;
     MemoryMap map;
     map.Rebuild(target.Pid(), target.Threads());
-    const ptr code = target.Symbol("mm_code");
+    const uint64_t code = target.Symbol("mm_code");
     const ImageId file = RequireModule(map, code).file;
 
     auto parsed = ParseBytes(ReadFileBytes(FIXTURE("hello_elfbug")));
@@ -331,7 +331,7 @@ TEST_CASE("MemoryMap carries modules over between rebuilds", "[memorymap]")
     MapTarget target;
     MemoryMap map;
     target.Build(map);
-    const ptr code = target.Symbol("mm_code");
+    const uint64_t code = target.Symbol("mm_code");
     const ElfImage* image = RequireModule(map, code).image.get();
     REQUIRE(image);
 
@@ -704,7 +704,7 @@ TEST_CASE("Region view names the sections in each module region", "[memorymap][p
     MemoryMap map;
     target.Build(map);
     const auto pages = map.Pages(false);
-    const ptr code = target.Symbol("mm_code");
+    const uint64_t code = target.Symbol("mm_code");
     const uint64_t exeBase = RequireModule(map, code).base;
 
     const auto sections = ReadImageSections(target.Path());
@@ -724,7 +724,7 @@ TEST_CASE("Region view names the sections in each module region", "[memorymap][p
         return out;
     };
 
-    for(const ptr address : {code, exeBase, target.Symbol("mm_data"), target.BssEnd()})
+    for(const uint64_t address : {code, exeBase, target.Symbol("mm_data"), target.BssEnd()})
     {
         const MemoryPage & page = RequirePage(pages, address);
         CAPTURE(page.base);

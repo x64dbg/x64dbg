@@ -16,7 +16,7 @@ namespace ElfBug
         mImageId = ReadImageIdFromProcExe(pid);
 
         readRegisters(mThread);
-        const ptr entryPoint = mThread->registers.Gip();
+        const uint64_t entryPoint = mThread->registers.Rip();
         cbCreateProcess(pid, entryPoint);
     }
 

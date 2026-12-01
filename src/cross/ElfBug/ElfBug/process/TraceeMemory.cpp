@@ -6,7 +6,7 @@
 
 namespace ElfBug
 {
-    ssize_t ReadTraceeVm(const pid_t pid, const ptr address, void* buffer, const ptr size)
+    ssize_t ReadTraceeVm(const pid_t pid, const uint64_t address, void* buffer, const size_t size)
     {
         iovec local{};
         local.iov_base = buffer;
@@ -19,7 +19,7 @@ namespace ElfBug
         return process_vm_readv(pid, &local, 1, &remote, 1, 0);
     }
 
-    ssize_t ReadTraceeMemory(const pid_t pid, const ptr address, void* buffer, const ptr size)
+    ssize_t ReadTraceeMemory(const pid_t pid, const uint64_t address, void* buffer, const size_t size)
     {
         const ssize_t read = ReadTraceeVm(pid, address, buffer, size);
         if(read != -1)
