@@ -137,7 +137,7 @@ namespace ElfBug
     {
         cancelStepResume();
 
-        if(!mThread || !mProcess || !mThread->registers.Read())
+        if(!mThread || !mProcess || !readRegisters(mThread))
             return false;
 
         const ptr rip = mThread->registers.Gip();
@@ -188,8 +188,7 @@ namespace ElfBug
         if(!arrived && !mStepResume.planted)
             return false;
 
-        mThread->registers.Gip() = address;
-        mThread->registers.Write();
+        setRip(mThread, address);
 
         if(!arrived)
         {

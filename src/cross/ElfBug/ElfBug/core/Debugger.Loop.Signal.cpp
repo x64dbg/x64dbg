@@ -157,13 +157,8 @@ namespace ElfBug
             return false;
 
         // A thread killed by exit_group refuses the write, but the trap is still ours.
-        thread->registers.Gip() = bpAddr;
-        if(!thread->registers.Write())
-        {
-            const bool dying = errno == ESRCH;
-            thread->registers.Gip() = bpAddr + 1;
-            return dying;
-        }
+        if(!setRip(thread, bpAddr))
+            return errno == ESRCH;
         thread->SetAtBreakpoint(true);
         if(!takeSilentStepOff(thread->tid, bpAddr, thread->registers.Gsp()))
             thread->SetPendingBreakpoint(bpAddr);
@@ -175,7 +170,7 @@ namespace ElfBug
         if(!thread)
             return;
 
-        thread->registers.Read();
+        readRegisters(thread);
 
         siginfo_t info{};
         const bool haveInfo = ptrace(PTRACE_GETSIGINFO, thread->tid, nullptr, &info) != -1;
@@ -314,7 +309,7 @@ namespace ElfBug
                 continue;
 
             bool ours = false;
-            if(sig == SIGTRAP && thread->registers.Read())
+            if(sig == SIGTRAP && readRegisters(thread))
                 ours = claimBreakpointTrap(thread, status);
 
             if(thread->PendingSignal() == 0)
@@ -336,7 +331,13 @@ namespace ElfBug
             }
         }
 
-        return true;
+        cbInternalError("timed out draining pending SIGSTOP for thread " + std::to_string(tid));
+        if(inPtraceStop && ptrace(PTRACE_CONT, tid, nullptr, nullptr) != -1)
+        {
+            std::unique_lock lock(mProcessMutex);
+            thread->SetRunning(true);
+        }
+        return false;
     }
 
     void Debugger::reportLeaderExit(const int exitCode)
@@ -345,14 +346,17 @@ namespace ElfBug
         mIsRunning.store(false, std::memory_order_release);
     }
 
-    std::optional<int> Debugger::stopAllThreads(const pid_t except)
+    bool Debugger::stopAllThreads(const pid_t except)
     {
         if(!mProcess)
-            return std::nullopt;
+            return true;
 
         const pid_t tgid = mMainPid.load(std::memory_order_relaxed);
         if(tgid <= 0)
-            return std::nullopt;
+            return true;
+
+        std::unordered_set<pid_t> timedOut;
+        bool rejectedExec = false;
 
         for(;;)
         {
@@ -361,13 +365,21 @@ namespace ElfBug
                 std::shared_lock lock(mProcessMutex);
                 for(const auto & [tid, thread] : mProcess->threads)
                 {
-                    if(tid != except && thread->IsRunning())
+                    if(tid != except && thread->IsRunning() && timedOut.count(tid) == 0)
                         running.push_back(tid);
                 }
             }
 
             if(running.empty())
-                return std::nullopt;
+            {
+                if(rejectedExec)
+                {
+                    beginPause();
+                    pauseAndResume(tgid);
+                    return false;
+                }
+                return true;
+            }
 
             for(const pid_t tid : running)
             {
@@ -406,11 +418,11 @@ namespace ElfBug
                 const WaitResult waited = WaitForStop(tid, status);
                 if(waited == WaitResult::TimedOut)
                 {
+                    timedOut.insert(tid);
                     cbInternalError("thread " + std::to_string(tid) +
                                     " did not stop; it may be stuck in uninterruptible I/O");
                     {
                         std::unique_lock lock(mProcessMutex);
-                        thread->SetRunning(false);
                         thread->SetPendingSigstop(true);
                     }
                     continue;
@@ -425,7 +437,10 @@ namespace ElfBug
                 {
                     const int code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
                     if(tid == tgid)
-                        return code;
+                    {
+                        reportLeaderExit(code);
+                        return false;
+                    }
                     exitThreadEvent(tid);
                     continue;
                 }
@@ -437,7 +452,8 @@ namespace ElfBug
                         registerClone(tid);
                     else if(event == PTRACE_EVENT_EXEC && tid == tgid)
                     {
-                        (void)applyExec(tid);
+                        if(!applyExec(tid))
+                            rejectedExec = true;
                         std::unique_lock lock(mProcessMutex);
                         if(Thread* execed = mProcess->FindThread(tid))
                         {
@@ -525,7 +541,7 @@ namespace ElfBug
                 return true;
         }
 
-        if(thread->AtBreakpoint() && thread->registers.Read() &&
+        if(thread->AtBreakpoint() && readRegisters(thread) &&
                 mProcess->HasBreakpoint(thread->registers.Gip()))
         {
             const ptr rip = thread->registers.Gip();
@@ -586,7 +602,7 @@ namespace ElfBug
         }
 
         mPauseRequested.store(false, std::memory_order_release);
-        mThread->registers.Read();
+        readRegisters(mThread);
         beginPause();
         cbPaused();
         pauseAndResume(tid);
@@ -662,8 +678,7 @@ namespace ElfBug
                         if(!anyThreadRunning())
                         {
                             mPauseRequested.store(false, std::memory_order_release);
-                            if(mThread)
-                                mThread->registers.Read();
+                            readRegisters(mThread);
                             beginPause();
                             cbPaused();
                             pauseAndResume(tid);
@@ -685,11 +700,8 @@ namespace ElfBug
                             std::lock_guard pauseLock(mPauseMutex);
                             mPendingResume.clear();
                         }
-                        if(const auto leaderExit = stopAllThreads(tid))
-                        {
-                            reportLeaderExit(*leaderExit);
+                        if(!stopAllThreads(tid))
                             return;
-                        }
                         pauseAndResume(tid);
                         break;
                     }
@@ -703,14 +715,11 @@ namespace ElfBug
                 mPauseRequested.store(false, std::memory_order_release);
                 if(mThread)
                 {
-                    mThread->registers.Read();
+                    readRegisters(mThread);
                     abandonSingleStep(tid);
                     cancelStepOverIfOwner(tid);
-                    if(const auto leaderExit = stopAllThreads(tid))
-                    {
-                        reportLeaderExit(*leaderExit);
+                    if(!stopAllThreads(tid))
                         return;
-                    }
                     beginPause();
                     cbPaused();
 
@@ -800,15 +809,12 @@ namespace ElfBug
 
         if(mThread)
         {
-            mThread->registers.Read();
+            readRegisters(mThread);
             mOwedSignal = OwedSignal(deliver, ParkedSignal::Reported, info);
             abandonSingleStep(tid);
             cancelStepOverIfOwner(tid);
-            if(const auto leaderExit = stopAllThreads(tid))
-            {
-                reportLeaderExit(*leaderExit);
+            if(!stopAllThreads(tid))
                 return;
-            }
             beginPause();
             cbException(sig, faultAddr);
             pauseAndResume(tid);
@@ -978,12 +984,7 @@ namespace ElfBug
             }
 
             int stepStatus = 0;
-            pid_t waited = -1;
-            do
-            {
-                waited = waitpid(tid, &stepStatus, __WALL);
-            }
-            while(waited == -1 && errno == EINTR);
+            const pid_t waited = WaitPidNoIntr(tid, &stepStatus, __WALL);
 
             if(waited == -1)
             {
@@ -1026,7 +1027,7 @@ namespace ElfBug
             {
                 const int stepSig = WSTOPSIG(stepStatus);
                 const int stepEvent = PtraceEvent(stepStatus);
-                mThread->registers.Read();
+                readRegisters(mThread);
 
                 if(stepEvent == PTRACE_EVENT_EXEC)
                 {
@@ -1280,11 +1281,8 @@ namespace ElfBug
 
     void Debugger::parkForRejectedExec(const pid_t tid)
     {
-        if(const auto leaderExit = stopAllThreads(tid))
-        {
-            reportLeaderExit(*leaderExit);
+        if(!stopAllThreads(tid))
             return;
-        }
         beginPause();
         pauseAndResume(tid);
     }
@@ -1309,12 +1307,9 @@ namespace ElfBug
 
             if(wasStepping && mThread)
             {
-                mThread->registers.Read();
-                if(const auto leaderExit = stopAllThreads(tid))
-                {
-                    reportLeaderExit(*leaderExit);
+                readRegisters(mThread);
+                if(!stopAllThreads(tid))
                     return;
-                }
                 beginPause();
                 cbStep();
                 pauseAndResume(tid);
@@ -1359,7 +1354,7 @@ namespace ElfBug
                 break;
             }
 
-            mThread->registers.Read();
+            readRegisters(mThread);
 
             const ptr bpAddr = mThread->registers.Gip() - 1;
             const bool stepOverHit = mProcess && mStepOver.active && bpAddr == mStepOver.target;
@@ -1371,11 +1366,8 @@ namespace ElfBug
                 if(stepsPushf)
                     maskPushedTrapFlag();
                 restoreSourceByte(tid);
-                if(const auto leaderExit = stopAllThreads(tid))
-                {
-                    reportLeaderExit(*leaderExit);
+                if(!stopAllThreads(tid))
                     return;
-                }
                 beginPause();
                 cbStep();
                 if(!pauseAndResume(tid))
@@ -1388,8 +1380,7 @@ namespace ElfBug
                 if(stepOverHit)
                 {
                     mThread->ClearSingleStep();
-                    mThread->registers.Gip() = bpAddr;
-                    mThread->registers.Write();
+                    setRip(mThread, bpAddr);
 
                     const bool rightThread = (tid == mStepOver.tid);
                     const ptr rsp = mThread->registers.Gsp();
@@ -1415,11 +1406,8 @@ namespace ElfBug
 
                         restoreSourceByte(tid);
 
-                        if(const auto leaderExit = stopAllThreads(tid))
-                        {
-                            reportLeaderExit(*leaderExit);
+                        if(!stopAllThreads(tid))
                             return;
-                        }
                         beginPause();
                         if(!planted)
                             dispatchBreakpoint(target);
@@ -1444,17 +1432,13 @@ namespace ElfBug
 
                 if(mProcess->HasBreakpoint(bpAddr))
                 {
-                    mThread->registers.Gip() = bpAddr;
-                    mThread->registers.Write();
+                    setRip(mThread, bpAddr);
                     mThread->SetAtBreakpoint(true);
 
                     if(const auto silent = takeSilentStepOff(tid, bpAddr, mThread->registers.Gsp()))
                     {
-                        if(const auto leaderExit = stopAllThreads(tid))
-                        {
-                            reportLeaderExit(*leaderExit);
+                        if(!stopAllThreads(tid))
                             return;
-                        }
                         if(silent->stepOver)
                             mStepOverPending.store(true, std::memory_order_release);
                         pauseAndResume(tid);
@@ -1462,11 +1446,8 @@ namespace ElfBug
                     }
 
                     cancelStepOverIfOwner(tid);
-                    if(const auto leaderExit = stopAllThreads(tid))
-                    {
-                        reportLeaderExit(*leaderExit);
+                    if(!stopAllThreads(tid))
                         return;
-                    }
                     beginPause();
                     dispatchBreakpoint(bpAddr);
                     pauseAndResume(tid);

@@ -54,9 +54,9 @@ namespace ElfBug
         std::optional<size_t> module;
         std::vector<RegionLabel> labels;
 
-        [[nodiscard]] bool Readable() const { return perms[0] == 'r'; }
-        [[nodiscard]] bool Executable() const { return perms[2] == 'x'; }
-        [[nodiscard]] bool Shared() const { return perms[3] == 's'; }
+        [[nodiscard]] bool Readable() const { return perms.size() > 0 && perms[0] == 'r'; }
+        [[nodiscard]] bool Executable() const { return perms.size() > 2 && perms[2] == 'x'; }
+        [[nodiscard]] bool Shared() const { return perms.size() > 3 && perms[3] == 's'; }
     };
 
     struct MemoryModule

@@ -888,3 +888,16 @@ TEST_CASE("Pages show the vdso as a System image with its own sections", "[memor
         return piece.moduleBase == vdso.front().start && piece.section == ".text";
     }));
 }
+
+TEST_CASE("MemoryRegion permission queries handle empty or short strings", "[memorymap]")
+{
+    MemoryRegion region;
+    REQUIRE_FALSE(region.Readable());
+    REQUIRE_FALSE(region.Executable());
+    REQUIRE_FALSE(region.Shared());
+
+    region.perms = "r-";
+    REQUIRE(region.Readable());
+    REQUIRE_FALSE(region.Executable());
+    REQUIRE_FALSE(region.Shared());
+}

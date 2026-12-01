@@ -20,7 +20,7 @@ namespace ElfBug
         if(pid > 0 && mAttachPid == 0)
         {
             kill(pid, SIGKILL);
-            waitpid(pid, nullptr, __WALL);
+            WaitPidNoIntr(pid, nullptr, __WALL);
         }
         reapDetachedChildren();
     }
@@ -30,7 +30,7 @@ namespace ElfBug
         auto it = mDetachedChildren.begin();
         while(it != mDetachedChildren.end())
         {
-            const pid_t reaped = waitpid(*it, nullptr, WNOHANG | __WALL);
+            const pid_t reaped = WaitPidNoIntr(*it, nullptr, WNOHANG | __WALL);
             if(reaped == *it || (reaped == -1 && errno == ECHILD))
                 it = mDetachedChildren.erase(it);
             else
@@ -310,6 +310,27 @@ namespace ElfBug
             return false;
         std::erase_if(mSilentStepOffs, [address](const SilentStepOff & silent) { return silent.address == address; });
         return true;
+    }
+
+    bool Debugger::readRegisters(Thread* thread)
+    {
+        std::unique_lock lock(mProcessMutex);
+        return thread && thread->registers.Read();
+    }
+
+    bool Debugger::setRip(Thread* thread, const ptr address)
+    {
+        std::unique_lock lock(mProcessMutex);
+        if(!thread)
+            return false;
+        const ptr previous = thread->registers.Gip();
+        thread->registers.Gip() = address;
+        if(thread->registers.Write())
+            return true;
+        const int err = errno;
+        thread->registers.Gip() = previous;
+        errno = err;
+        return false;
     }
 
     void Debugger::onExec()

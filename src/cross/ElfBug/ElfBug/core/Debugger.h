@@ -113,6 +113,8 @@ namespace ElfBug
 
         // Also forgets any silent step-off owed at the address.
         bool deleteBreakpoint(ptr address);
+        bool readRegisters(Thread* thread);
+        bool setRip(Thread* thread, ptr address);
 
         Process* mProcess = nullptr;
         Thread* mThread = nullptr;
@@ -158,7 +160,8 @@ namespace ElfBug
         void parkForRejectedExec(pid_t tid);
         void replaceExecedThread(pid_t formerTid, pid_t tid);
 
-        std::optional<int> stopAllThreads(pid_t except);
+        // Stops every running thread other than except. False if the session ended (leader exit or rejected exec).
+        bool stopAllThreads(pid_t except);
         void reportLeaderExit(int exitCode);
         void drainPendingResumes();
         bool pendingResumeNeedsAllStop();

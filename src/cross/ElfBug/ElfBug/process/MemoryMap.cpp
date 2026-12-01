@@ -369,7 +369,7 @@ namespace ElfBug
             if(!module)
                 continue;
             module->path = first.name;
-            module->mainProgram = first.name == exePath;
+            module->mainProgram = !exePath.empty() && first.name == exePath;
             module->party = partyOf(first.name, module->mainProgram);
 
             const size_t index = mModules.size();
@@ -413,7 +413,10 @@ namespace ElfBug
             });
             if(asked)
                 continue;
-            requests.push_back({module.file, module.path, module.base, FindRegion(module.base)->end, module.mainProgram, module.headers});
+            const MemoryRegion* region = FindRegion(module.base);
+            if(!region)
+                continue;
+            requests.push_back({module.file, module.path, module.base, region->end, module.mainProgram, module.headers});
         }
         return requests;
     }

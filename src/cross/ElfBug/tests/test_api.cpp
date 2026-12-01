@@ -553,6 +553,76 @@ TEST_CASE("ElfBugSetRegister works from inside a stop callback", "[api][register
     CHECK(regs.r15 == kValue);
 }
 
+TEST_CASE("Redirecting RIP from one breakpoint onto another still hits the second breakpoint", "[api][registers][breakpoint]")
+{
+    ApiSession s(FIXTURE("step_over_targets"));
+    REQUIRE(s.Started());
+    REQUIRE(s.WaitForSystemBreakpoint());
+
+    const auto first = s.Symbol("so_call_site");
+    const auto second = s.Symbol("so_plain_site");
+    const auto recurseDepth = s.Symbol("so_recurse_depth");
+
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, first));
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, second));
+    ElfBugContinue(s.dbg);
+
+    REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress == first; }));
+    {
+        std::lock_guard lock(s.events.mutex);
+        s.events.breakpointAddress.reset();
+    }
+
+    REQUIRE(ElfBugSetRegister(s.dbg, "rip", second));
+    ElfBugContinue(s.dbg);
+
+    REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress.has_value(); }));
+    {
+        std::lock_guard lock(s.events.mutex);
+        REQUIRE(s.events.breakpointAddress == second);
+    }
+
+    // Hitting second immediately means so_recurse (which runs between them in so_run_all) did not run yet.
+    int depth = -1;
+    REQUIRE(ElfBugMemRead(s.dbg, recurseDepth, &depth, sizeof(depth)));
+    REQUIRE(depth == 0);
+}
+
+TEST_CASE("ElfBugGetRegisters is safe to poll concurrently while stepping", "[api][registers]")
+{
+    ApiSession s(FIXTURE("step_over_targets"));
+    REQUIRE(s.Started());
+    REQUIRE(s.WaitForSystemBreakpoint());
+
+    const auto site = s.Symbol("so_plain_site");
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, site));
+
+    std::atomic<bool> stopPolling{false};
+    std::thread reader([&]
+    {
+        while(!stopPolling.load(std::memory_order_relaxed))
+        {
+            ElfBugRegisters regs{};
+            (void)ElfBugGetRegisters(s.dbg, &regs);
+        }
+    });
+
+    ElfBugContinue(s.dbg);
+    REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress == site; }));
+
+    for(int i = 0; i < 8; ++i)
+    {
+        ElfBugStepInto(s.dbg);
+        REQUIRE(WaitUntil([&] { return ElfBugIsPaused(s.dbg); }));
+    }
+
+    stopPolling.store(true, std::memory_order_relaxed);
+    reader.join();
+
+    ElfBugContinue(s.dbg);
+    REQUIRE(s.WaitForExit());
+}
+
 TEST_CASE("C API attach hands the session over with threads and registers", "[api][attach]")
 {
     UntracedProcess target(FIXTURE("threads_spin"));

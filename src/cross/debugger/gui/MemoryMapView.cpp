@@ -256,7 +256,10 @@ void MemoryMapView::onSessionEnded()
 
 void MemoryMapView::onFollow()
 {
-    if(mAdapter->isCodePtr(getCellUserdata(getInitialSelection(), ColAddress)))
+    const duint row = getInitialSelection();
+    if(row >= getRowCount())
+        return;
+    if(mAdapter->isCodePtr(getCellUserdata(row, ColAddress)))
         onFollowDisassembly();
     else
         onFollowDump();
@@ -279,6 +282,8 @@ void MemoryMapView::onFollowDump()
 void MemoryMapView::onDumpMemory()
 {
     QList<duint> rows = getSelection();
+    if(rows.empty())
+        return;
     std::sort(rows.begin(), rows.end(), [this](const duint a, const duint b)
     {
         return getCellUserdata(a, ColAddress) < getCellUserdata(b, ColAddress);
@@ -299,6 +304,8 @@ void MemoryMapView::onDumpMemory()
         }
         end = base + getCellUserdata(row, ColSize);
     }
+    if(end <= start)
+        return;
 
     char module[MAX_MODULE_SIZE] = "";
     QString prefix;
@@ -320,11 +327,15 @@ void MemoryMapView::onDumpMemory()
 
 void MemoryMapView::onDumpProgress(const duint done, const duint total)
 {
+    if(!mDumpProgress || total == 0)
+        return;
     mDumpProgress->setValue(static_cast<int>(done * kDumpSteps / total));
 }
 
 void MemoryMapView::onDumpFinished()
 {
+    if(!mDumpProgress)
+        return;
     mDumpProgress->deleteLater();
     mDumpProgress = nullptr;
 }

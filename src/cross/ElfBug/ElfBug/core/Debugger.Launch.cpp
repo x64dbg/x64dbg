@@ -99,14 +99,14 @@ namespace ElfBug
         if(n == -1)
         {
             const std::string err = strerror(errno);
-            waitpid(pid, nullptr, 0);
+            WaitPidNoIntr(pid, nullptr, 0);
             cbInternalError("read() from child pipe failed: " + err);
             return false;
         }
 
         if(n > 0)
         {
-            waitpid(pid, nullptr, 0);
+            WaitPidNoIntr(pid, nullptr, 0);
             std::string reason = strerror(failure.err);
             if(failure.traceme)
             {
@@ -129,7 +129,7 @@ namespace ElfBug
         const pid_t mainPid = mMainPid.load(std::memory_order_relaxed);
 
         int status = 0;
-        if(waitpid(mainPid, &status, __WALL) == -1)
+        if(WaitPidNoIntr(mainPid, &status, __WALL) == -1)
         {
             cbInternalError("initial waitpid() failed: " + std::string(strerror(errno)));
             return false;
@@ -156,7 +156,7 @@ namespace ElfBug
             cbInternalError("cannot debug " + mFilePath + ": " + ArchRejectMessage(detectedArch));
             kill(mainPid, SIGKILL);
             int killStatus = 0;
-            waitpid(mainPid, &killStatus, __WALL);
+            WaitPidNoIntr(mainPid, &killStatus, __WALL);
             mMainPid.store(0, std::memory_order_release);
             const int exitCode = WIFEXITED(killStatus) ? WEXITSTATUS(killStatus)
                                  : -WTERMSIG(killStatus);

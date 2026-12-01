@@ -4,10 +4,9 @@ namespace ElfBug
 {
     void Debugger::createProcessEvent(const pid_t pid, const Arch arch)
     {
-        auto [it, inserted] = mProcesses.try_emplace(pid, pid);
-
         {
             std::unique_lock lock(mProcessMutex);
+            auto [it, inserted] = mProcesses.try_emplace(pid, pid);
             mProcess = &it->second;
             mProcess->arch = arch;
             mProcess->threads.emplace(pid, std::make_unique<Thread>(pid));
@@ -16,7 +15,7 @@ namespace ElfBug
 
         mImageId = ReadImageIdFromProcExe(pid);
 
-        mThread->registers.Read();
+        readRegisters(mThread);
         const ptr entryPoint = mThread->registers.Gip();
         cbCreateProcess(pid, entryPoint);
     }

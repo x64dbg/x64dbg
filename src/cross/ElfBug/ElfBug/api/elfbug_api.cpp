@@ -487,7 +487,7 @@ struct ElfBugDebugger : ElfBug::Debugger
         return mProcess->MemWrite(static_cast<ElfBug::ptr>(addr), src, static_cast<ElfBug::ptr>(size));
     }
 
-    bool SetRegister(const char* name, const uint64_t value) const
+    bool SetRegister(const char* name, const uint64_t value)
     {
         if(!mActive.load(std::memory_order_acquire) || !IsPaused())
             return false;
@@ -519,7 +519,6 @@ protected:
     void cbCreateProcess(const pid_t pid, const ElfBug::ptr ep) override
     {
         mActivePid.store(pid, std::memory_order_release);
-        mEntryPoint = ep;
         {
             std::lock_guard lock(mThreadMutex);
             mThreadNumbers.clear();
@@ -552,7 +551,6 @@ protected:
                 return !mProcess || !mProcess->HasBreakpoint(static_cast<ElfBug::ptr>(addr));
             });
         }
-        mEntryPoint = 0;
         {
             std::lock_guard lock(mMapMutex);
             mMemoryMap.Clear();
@@ -591,8 +589,6 @@ protected:
     {
         if(mThread)
         {
-            mThread->registers.Read();
-            mEntryPoint = mThread->registers.Gip();
             processPendingBreakpoints();
             snapshotStop(true);
         }
@@ -604,8 +600,6 @@ protected:
     {
         if(mThread)
         {
-            mThread->registers.Read();
-            mEntryPoint = mThread->registers.Gip();
             processPendingBreakpoints();
             snapshotStop(true);
         }
@@ -819,20 +813,28 @@ private:
         mPendingBreakpoints.clear();
     }
 
-    bool writeRegisterOnTracer(const std::size_t offset, const uint64_t value) const
+    bool writeRegisterOnTracer(const std::size_t offset, const uint64_t value)
     {
         std::unique_lock lock(mProcessMutex);
         if(!mThread)
             return false;
 
-        errno = 0;
-        if(ptrace(PTRACE_POKEUSER, mThread->tid, reinterpret_cast<void*>(offset), ElfBug::PtraceData(value)) == -1 && errno != 0)
+        const ElfBug::ptr previousRip = mThread->registers.Gip();
+        if(ptrace(PTRACE_POKEUSER, mThread->tid, reinterpret_cast<void*>(offset), ElfBug::PtraceData(value)) == -1)
             return false;
 
-        return mThread->registers.Read();
+        if(!mThread->registers.Read())
+            return false;
+
+        if(offset == offsetof(user_regs_struct, rip) && value != previousRip)
+        {
+            mThread->SetAtBreakpoint(false);
+            mThread->ClearPendingBreakpoint();
+        }
+        return true;
     }
 
-    void processPendingRegisters() const
+    void processPendingRegisters()
     {
         std::vector<std::shared_ptr<RegisterRequest>> requests;
         {
@@ -890,7 +892,6 @@ private:
     std::atomic<std::thread::id> mLoopThread{};
     std::atomic<bool> mActive{false};
     std::atomic<pid_t> mActivePid{0};
-    uint64_t mEntryPoint = 0;
 
     mutable std::mutex mMapMutex;
     mutable ElfBug::MemoryMap mMemoryMap;
@@ -904,9 +905,9 @@ private:
     mutable std::mutex mBreakpointQueueMutex;
     std::vector<BreakpointRequest> mPendingBreakpoints;
 
-    mutable std::mutex mRegisterQueueMutex;
-    mutable std::condition_variable mRegisterQueueCv;
-    mutable std::vector<std::shared_ptr<RegisterRequest>> mPendingRegisters;
+    std::mutex mRegisterQueueMutex;
+    std::condition_variable mRegisterQueueCv;
+    std::vector<std::shared_ptr<RegisterRequest>> mPendingRegisters;
 
     mutable std::mutex mThreadMutex;
     std::unordered_map<pid_t, uint32_t> mThreadNumbers;

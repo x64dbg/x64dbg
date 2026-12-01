@@ -130,7 +130,7 @@ namespace ElfBug
 
             // A thread frozen just before the byte has not hit it; stepping it off would
             // skip the hit. Only a rewound thread owes a step.
-            if(!thread->AtBreakpoint() || !thread->registers.Read())
+            if(!thread->AtBreakpoint() || !readRegisters(thread))
                 continue;
 
             const ptr rip = thread->registers.Gip();
@@ -265,12 +265,15 @@ namespace ElfBug
                     !mDetachRequested.load(std::memory_order_acquire))
             {
                 if(mPauseCv.wait_for(lock, kPauseTickInterval) == std::cv_status::timeout)
+                {
+                    lock.unlock();
                     cbPauseTick();
+                    lock.lock();
+                }
             }
 
-            cbPauseTick();
-
             lock.unlock();
+            cbPauseTick();
 
             if(mStopRequested.load(std::memory_order_acquire))
                 return false;
@@ -619,7 +622,7 @@ namespace ElfBug
 
         if(mThread)
         {
-            mThread->registers.Read();
+            readRegisters(mThread);
             beginPause();
             if(mAttachPid != 0)
                 cbAttachBreakpoint();
