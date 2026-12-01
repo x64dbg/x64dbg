@@ -15,7 +15,7 @@ namespace ElfBug
     {
         bool readFully(const int fd, void* buffer, const size_t size, const uint64_t offset)
         {
-            if(offset > static_cast<uint64_t>(INT64_MAX))
+            if(offset > static_cast<uint64_t>(INT64_MAX) || size > static_cast<uint64_t>(INT64_MAX) - offset)
                 return false;
             auto* out = static_cast<char*>(buffer);
             size_t done = 0;

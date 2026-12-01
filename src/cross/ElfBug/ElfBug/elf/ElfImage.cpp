@@ -49,6 +49,8 @@ namespace ElfBug
             {
                 if(!(section.sh_flags & SHF_ALLOC) || section.sh_size == 0)
                     continue;
+                if(section.sh_addr + section.sh_size < section.sh_addr)
+                    return {};
                 // .tbss takes no address space in the image.
                 if((section.sh_flags & SHF_TLS) && section.sh_type == SHT_NOBITS)
                     continue;

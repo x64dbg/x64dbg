@@ -98,15 +98,11 @@ namespace ElfBug
 
         ssize_t result = process_vm_writev(pid, &local, 1, &remote, 1, 0);
         if(result == -1)
-        {
             result = memPwrite(buffer, size, static_cast<off_t>(address));
-            if(result == -1)
-                return false;
-        }
-
+        const size_t done = result == -1 ? 0 : static_cast<size_t>(result);
         if(bytesWritten)
-            *bytesWritten = static_cast<size_t>(result);
-        return static_cast<size_t>(result) == size;
+            *bytesWritten = done;
+        return done == size;
     }
 
     bool Process::MemIsValidPtr(const uint64_t address) const

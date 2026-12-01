@@ -600,7 +600,8 @@ namespace ElfBug
                             stepErrno = errno;
                             if(stepErrno != ESRCH)
                             {
-                                restoreSourceByte(pid);
+                                if(const auto lifted = mThread->TakeLiftedBreakpoint(); lifted && mProcess)
+                                    mProcess->RearmBreakpointByte(*lifted);
                                 if(ptrace(PTRACE_CONT, pid, nullptr, PtraceData(sig)) == -1)
                                     contError = errno;
                                 else

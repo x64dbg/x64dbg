@@ -292,7 +292,7 @@ void CPUStack::mouseDoubleClickEvent(QMouseEvent* event)
 {
     HexDump::mouseDoubleClickEvent(event);
 
-    if(event->button() != Qt::LeftButton || !DbgIsDebugging())
+    if(event->button() != Qt::LeftButton || !mAdapter->isActive())
         return;
 
     switch(getColumnIndexFromX(event->pos().x()))

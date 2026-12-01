@@ -201,6 +201,7 @@ DbgAdapter::DbgAdapter(QObject* parent)
 
 DbgAdapter::~DbgAdapter()
 {
+    mDumpCancelled = true;
     mWorkerThread.quit();
     mWorkerThread.wait();
     DbgSetBreakpointQuery(nullptr);
@@ -290,6 +291,7 @@ bool DbgAdapter::writeRegister(const char* name, const duint value)
     ElfBugRegisters regs = {};
     if(ElfBugGetRegisters(mDebugger, &regs))
         emit registersUpdated(toRegDump(regs));
+    scheduleThreadRefresh();
     return true;
 }
 
@@ -794,12 +796,13 @@ void DbgAdapter::onSignalFiltered(const int signal, const pid_t tid, const bool 
 void DbgAdapter::onError(const char* error, void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
-    emit self->logMessage(QString("[x64dbg] Error: %1").arg(error));
-    emit self->errorMessage(QString::fromUtf8(error));
+    const QString message = QString::fromUtf8(error);
+    emit self->logMessage(QStringLiteral("[x64dbg] Error: %1").arg(message));
+    emit self->errorMessage(message);
 }
 
 void DbgAdapter::onDebugString(const char* text, void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
-    emit self->logMessage(QString("[dbg] %1").arg(text));
+    emit self->logMessage(QStringLiteral("[dbg] %1").arg(QString::fromUtf8(text)));
 }

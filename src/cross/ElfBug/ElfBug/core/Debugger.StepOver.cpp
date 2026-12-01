@@ -46,7 +46,12 @@ namespace ElfBug
         if(!mStepOver.active)
             return;
         if(mStepOver.planted && mProcess)
-            deleteBreakpoint(mStepOver.target);
+        {
+            if(mStepResume.active && mStepResume.address == mStepOver.target)
+                mStepResume.planted = true;
+            else
+                deleteBreakpoint(mStepOver.target);
+        }
         mStepOver = {};
     }
 
@@ -136,7 +141,12 @@ namespace ElfBug
         if(!mStepResume.active)
             return;
         if(mStepResume.planted && mProcess)
-            deleteBreakpoint(mStepResume.address);
+        {
+            if(mStepOver.active && mStepOver.target == mStepResume.address)
+                mStepOver.planted = true;
+            else
+                deleteBreakpoint(mStepResume.address);
+        }
         mStepResume = {};
         mStepPending.store(false, std::memory_order_release);
     }

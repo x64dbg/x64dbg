@@ -658,6 +658,9 @@ TEST_CASE("Redirecting RIP from one breakpoint onto another still hits the secon
     }
 
     REQUIRE(ElfBugSetRegister(s.dbg, "rip", second));
+    const auto threads = ElfBugThreadList(s.dbg);
+    REQUIRE(threads.size() == 1);
+    REQUIRE(threads[0].rip == second);
     ElfBugContinue(s.dbg);
 
     REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress.has_value(); }));

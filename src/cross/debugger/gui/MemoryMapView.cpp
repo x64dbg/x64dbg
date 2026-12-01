@@ -275,6 +275,10 @@ void MemoryMapView::selectAddress(const duint address)
 void MemoryMapView::onSessionEnded()
 {
     mRip = 0;
+    mSelectionStart = 0;
+    mSelectionCount = 0;
+    mSelectionAbove = 0;
+    mSelectPending = false;
     mPagesByBase.clear();
     setRowCount(0);
     setSingleSelection(0);

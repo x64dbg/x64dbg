@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#include <cerrno>
 
 namespace ElfBug
 {
@@ -27,7 +28,12 @@ namespace ElfBug
         const int fd = open(procfs::Path(pid, "mem").c_str(), O_RDONLY | O_CLOEXEC);
         if(fd == -1)
             return -1;
-        const ssize_t fallback = pread(fd, buffer, size, static_cast<off_t>(address));
+        ssize_t fallback;
+        do
+        {
+            fallback = pread(fd, buffer, size, static_cast<off_t>(address));
+        }
+        while(fallback == -1 && errno == EINTR);
         close(fd);
         return fallback;
     }

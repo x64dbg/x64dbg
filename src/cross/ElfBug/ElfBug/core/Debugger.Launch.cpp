@@ -190,7 +190,10 @@ namespace ElfBug
         {
             if(WaitPidNoIntr(mainPid, &status, __WALL) == -1)
             {
-                cbInternalError("initial waitpid() failed: " + std::string(strerror(errno)));
+                const std::string err = strerror(errno);
+                reapSeizedChild(mainPid);
+                mMainPid.store(0, std::memory_order_release);
+                cbInternalError("initial waitpid() failed: " + err);
                 return false;
             }
 
@@ -209,7 +212,10 @@ namespace ElfBug
             const int sig = PtraceEvent(status) == 0 ? WSTOPSIG(status) : 0;
             if(ptrace(PTRACE_CONT, mainPid, nullptr, PtraceData(sig)) == -1)
             {
-                cbInternalError("initial PTRACE_CONT failed: " + std::string(strerror(errno)));
+                const std::string err = strerror(errno);
+                reapSeizedChild(mainPid);
+                mMainPid.store(0, std::memory_order_release);
+                cbInternalError("initial PTRACE_CONT failed: " + err);
                 return false;
             }
         }
@@ -220,7 +226,10 @@ namespace ElfBug
         if(ptrace(PTRACE_SINGLESTEP, mainPid, nullptr, nullptr) == -1 ||
                 WaitPidNoIntr(mainPid, &status, __WALL) == -1)
         {
-            cbInternalError("post-exec step failed: " + std::string(strerror(errno)));
+            const std::string err = strerror(errno);
+            reapSeizedChild(mainPid);
+            mMainPid.store(0, std::memory_order_release);
+            cbInternalError("post-exec step failed: " + err);
             return false;
         }
 

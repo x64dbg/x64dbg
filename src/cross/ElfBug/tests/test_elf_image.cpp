@@ -321,6 +321,18 @@ TEST_CASE("ElfImage keeps only the segments when the section data is bad", "[elf
         REQUIRE_FALSE(image->Segments().empty());
         REQUIRE(image->Sections().empty());
     }
+    SECTION("a section that wraps the address space keeps the segments only")
+    {
+        const size_t offset = SectionHeaderOffset(bytes, SectionIndex(bytes, ".text"));
+        auto text = ReadAt<Elf64_Shdr>(bytes, offset);
+        text.sh_addr = ~uint64_t{0xfff};
+        text.sh_size = 0x2000;
+        WriteAt(bytes, offset, text);
+        const auto image = ParseBytes(bytes);
+        REQUIRE(image.has_value());
+        REQUIRE_FALSE(image->Segments().empty());
+        REQUIRE(image->Sections().empty());
+    }
 }
 
 TEST_CASE("ElfImage ends a segment past its file part even when memsz is smaller", "[elf]")

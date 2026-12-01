@@ -2,6 +2,7 @@
 #include <ElfBug/process/ProcFs.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <cerrno>
 
 namespace ElfBug
 {
@@ -40,7 +41,13 @@ namespace ElfBug
         const int fd = memFdLocked();
         if(fd == -1)
             return -1;
-        return pread(fd, buffer, size, offset);
+        ssize_t n;
+        do
+        {
+            n = pread(fd, buffer, size, offset);
+        }
+        while(n == -1 && errno == EINTR);
+        return n;
     }
 
     ssize_t Process::memPwrite(const void* buffer, const size_t size, const off_t offset) const
@@ -49,7 +56,13 @@ namespace ElfBug
         const int fd = memFdLocked();
         if(fd == -1)
             return -1;
-        return pwrite(fd, buffer, size, offset);
+        ssize_t n;
+        do
+        {
+            n = pwrite(fd, buffer, size, offset);
+        }
+        while(n == -1 && errno == EINTR);
+        return n;
     }
 
     void Process::ResetMemFd() const

@@ -165,16 +165,18 @@ namespace ElfBug
                 if(waited == WaitResult::Gone || !WIFSTOPPED(status))
                     continue;
 
-                acquired.push_back(tid);
-
                 if(ptrace(PTRACE_SETOPTIONS, tid, nullptr, PtraceData(kPtraceOptions)) == -1)
                 {
-                    const std::string err = strerror(errno);
+                    const int err = errno;
+                    if(err == ESRCH)
+                        continue;
                     rollback();
                     cbInternalError("PTRACE_SETOPTIONS failed for thread " +
-                                    std::to_string(tid) + ": " + err);
+                                    std::to_string(tid) + ": " + std::string(strerror(err)));
                     return false;
                 }
+
+                acquired.push_back(tid);
 
                 const StopInfo stop = InspectStop(tid, status);
                 if(stop.ShouldQueueOnSweep() || stop.IsForeignTrap())

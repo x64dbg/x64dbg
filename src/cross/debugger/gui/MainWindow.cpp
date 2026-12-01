@@ -456,7 +456,7 @@ void MainWindow::onAttach()
 
 void MainWindow::onDetach()
 {
-    if(!mDebugThread)
+    if(!mDebugThread || !mProvider->isActive())
     {
         onLogMessage(QString("[x64dbg] %1").arg(tr("Not debugging anything")));
         return;
@@ -498,6 +498,8 @@ void MainWindow::onProcessDetached()
 
 void MainWindow::onSessionEnded()
 {
+    mSessionStartPending = false;
+    mAttachedSession = false;
     DbgSetMemoryProvider(nullptr);
     clearDebuggeeViews();
 }

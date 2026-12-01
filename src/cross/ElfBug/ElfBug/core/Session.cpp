@@ -242,7 +242,10 @@ namespace ElfBug
     {
         if(!IsActive())
             return false;
-        return Debugger::SetRegister(offset, value);
+        if(!Debugger::SetRegister(offset, value))
+            return false;
+        refreshThreadList(false);
+        return true;
     }
 
     void Session::cbCreateProcess(const pid_t pid, const uint64_t entryPoint)

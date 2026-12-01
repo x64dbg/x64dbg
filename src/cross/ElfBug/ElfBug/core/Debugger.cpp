@@ -189,6 +189,8 @@ namespace ElfBug
     {
         {
             std::lock_guard lock(mPauseMutex);
+            if(!mPaused.load(std::memory_order_acquire))
+                return;
             mStepPending.store(false, std::memory_order_release);
             mStepOverPending.store(false, std::memory_order_release);
             mPaused.store(false, std::memory_order_release);
@@ -265,7 +267,10 @@ namespace ElfBug
         {
             thread->Resume();
             if(!thread->IsSuspended())
+            {
                 thread->SetWaitReason({});
+                mPendingInterrupts.erase(tid);
+            }
             if(thread->IsSuspended() || mPaused.load(std::memory_order_acquire))
                 return true;
 
@@ -274,6 +279,7 @@ namespace ElfBug
             return true;
         }
 
+        mPendingResume.erase(tid);
         if(!thread->IsRunning())
         {
             thread->Suspend();
@@ -318,6 +324,18 @@ namespace ElfBug
         if(!mProcess || !mProcess->DeleteBreakpoint(address))
             return false;
         std::erase_if(mSilentStepOffs, [address](const SilentStepOff & silent) { return silent.address == address; });
+        {
+            std::unique_lock lock(mProcessMutex);
+            if(mProcess)
+            {
+                for(const auto & [tid, thread] : mProcess->threads)
+                {
+                    (void)tid;
+                    if(const auto lifted = thread->TakeLiftedBreakpoint(); lifted && *lifted != address)
+                        thread->SetLiftedBreakpoint(*lifted);
+                }
+            }
+        }
         return true;
     }
 
@@ -513,22 +531,28 @@ namespace ElfBug
 
         return runOnTracer([this, offset, value]
         {
-            std::unique_lock lock(mProcessMutex);
-            if(!mThread || mThread->IsRunning())
-                return false;
-
-            const uint64_t previousRip = mThread->registers.Rip();
-            if(ptrace(PTRACE_POKEUSER, mThread->tid, reinterpret_cast<void*>(offset), PtraceData(value)) == -1)
-                return false;
-
-            if(!mThread->registers.Read())
-                return false;
-
-            if(offset == offsetof(user_regs_struct, rip) && value != previousRip)
+            pid_t changedRipTid = 0;
             {
-                mThread->SetAtBreakpoint(false);
-                mThread->ClearPendingBreakpoint();
+                std::unique_lock lock(mProcessMutex);
+                if(!IsPaused() || !mThread || mThread->IsRunning())
+                    return false;
+
+                const uint64_t previousRip = mThread->registers.Rip();
+                if(ptrace(PTRACE_POKEUSER, mThread->tid, reinterpret_cast<void*>(offset), PtraceData(value)) == -1)
+                    return false;
+
+                if(!mThread->registers.Read())
+                    return false;
+
+                if(offset == offsetof(user_regs_struct, rip) && value != previousRip)
+                {
+                    mThread->SetAtBreakpoint(false);
+                    mThread->ClearPendingBreakpoint();
+                    changedRipTid = mThread->tid;
+                }
             }
+            if(changedRipTid != 0)
+                cancelStepOverIfOwner(changedRipTid);
             return true;
         });
     }
