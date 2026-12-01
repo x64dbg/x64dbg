@@ -6,13 +6,13 @@
 
 namespace ElfBug
 {
-    void Debugger::maskPushedTrapFlag()
+    void Debugger::maskPushedTrapFlag(const Thread* thread)
     {
-        if(!mThread || !mProcess)
+        if(!thread || !mProcess)
             return;
 
         // TF is bit 8 of EFLAGS: bit 0 of the second pushed byte for pushf and pushfq alike.
-        const ptr flagsHigh = mThread->registers.Gsp() + 1;
+        const ptr flagsHigh = thread->registers.Native().rsp + 1;
         uint8 byte = 0;
         if(!mProcess->MemRead(flagsHigh, &byte, 1))
             return;
@@ -20,16 +20,23 @@ namespace ElfBug
         mProcess->MemWrite(flagsHigh, &byte, 1);
     }
 
+    void Debugger::liftBreakpointForStep(Thread* thread, const ptr address)
+    {
+        if(mProcess && thread && mProcess->DisarmBreakpointByte(address))
+            thread->SetLiftedBreakpoint(address);
+    }
+
     // Only the lifting thread may re-arm; anyone else would re-trap it in place.
     void Debugger::restoreSourceByte(const pid_t tid)
     {
-        const auto it = mSourceRearms.find(tid);
-        if(it == mSourceRearms.end())
-            return;
-
-        if(mProcess)
-            mProcess->RearmBreakpointByte(it->second);
-        mSourceRearms.erase(it);
+        std::optional<ptr> lifted;
+        {
+            std::shared_lock lock(mProcessMutex);
+            if(Thread* thread = mProcess ? mProcess->FindThread(tid) : nullptr)
+                lifted = thread->TakeLiftedBreakpoint();
+        }
+        if(lifted && mProcess)
+            mProcess->RearmBreakpointByte(*lifted);
     }
 
     void Debugger::cancelStepOver(const pid_t tid)
@@ -66,8 +73,7 @@ namespace ElfBug
         const StepOverKind kind = mProcess->ClassifyStepOverAt(rip, target);
         if(kind == StepOverKind::None || kind == StepOverKind::Pushf)
         {
-            if(mProcess->DisarmBreakpointByte(rip))
-                mSourceRearms[tid] = rip;
+            liftBreakpointForStep(mThread, rip);
             return StepOverArm::SingleStep;
         }
 
@@ -79,8 +85,7 @@ namespace ElfBug
                 char message[64];
                 snprintf(message, sizeof(message), "step-over: failed to set breakpoint at 0x%" PRIx64, target);
                 cbInternalError(message);
-                if(mProcess->DisarmBreakpointByte(rip))
-                    mSourceRearms[tid] = rip;
+                liftBreakpointForStep(mThread, rip);
                 return StepOverArm::SingleStep;
             }
             planted = true;
@@ -96,22 +101,25 @@ namespace ElfBug
         {
             if(kind == StepOverKind::Rep)
             {
-                if(mProcess->DisarmBreakpointByte(rip))
-                    mSourceRearms[tid] = rip;
+                liftBreakpointForStep(mThread, rip);
             }
             else
             {
-                switch(stepOffAlone(tid, rip))
+                switch(stepOffAlone(mThread, rip))
                 {
                 case StepOff::Stepped:
                     break;
                 case StepOff::Parked:
                     cancelStepOver(tid);
                     return StepOverArm::Parked;
+                case StepOff::Interrupted:
+                    cancelStepOver(tid);
+                    return StepOverArm::Interrupted;
                 case StepOff::Consumed:
                     cancelStepOver(tid);
                     return StepOverArm::Consumed;
                 case StepOff::Deferred:
+                case StepOff::Continued:
                     cancelStepOver(tid);
                     if(!mSilentStepOffs.empty() && mSilentStepOffs.back().tid == tid && mSilentStepOffs.back().address == rip)
                         mSilentStepOffs.back().stepOver = true;
@@ -192,7 +200,7 @@ namespace ElfBug
 
         if(!arrived)
         {
-            if(!stepOffAndRun(tid, address))
+            if(!stepOffAndRun(mThread, address))
                 abandonAllStop(tid);
             return true;
         }
@@ -201,7 +209,7 @@ namespace ElfBug
         cancelStepResume();
         mThread->SetAtBreakpoint(!planted);
         mStepPending.store(true, std::memory_order_release);
-        pauseAndResume(tid);
+        requestPause(tid);
         return true;
     }
 

@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <deque>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -64,6 +65,35 @@ namespace ElfBug
     bool StopShouldQueue(int status, bool haveInfo, const siginfo_t & info,
                          int & signal, ptr & address);
 
+    enum class StopKind
+    {
+        Exited,
+        Terminated,
+        PtraceEvent,
+        Sigstop,
+        GroupStop,
+        Trap,
+        Signal,
+        Unknown,
+    };
+
+    struct StopInfo
+    {
+        StopKind kind = StopKind::Unknown;
+        int code = 0;        // exit code, -termsig, or WSTOPSIG
+        int ptraceEvent = 0; // PTRACE_EVENT_* when kind == PtraceEvent
+        bool haveSiginfo = false;
+        siginfo_t siginfo{};
+        bool kernelFault = false;
+        ptr faultAddress = 0;
+
+        [[nodiscard]] const siginfo_t* Info() const { return haveSiginfo ? &siginfo : nullptr; }
+        [[nodiscard]] bool IsForeignTrap() const;
+        [[nodiscard]] bool ShouldQueueOnSweep() const;
+    };
+
+    StopInfo InspectStop(pid_t tid, int status);
+
     class Debugger
     {
     public:
@@ -122,6 +152,12 @@ namespace ElfBug
         mutable std::shared_mutex mProcessMutex;
 
     private:
+        struct RawStop
+        {
+            pid_t tid = 0;
+            int status = 0;
+        };
+
         void debugLoop();
         void resetSessionState();
         bool launchChild();
@@ -130,29 +166,29 @@ namespace ElfBug
         void interruptRunningThread(pid_t tgid);
         bool interruptRunningThreadLocked(pid_t tgid, pid_t except);
         void reapDetachedChildren();
-        void detachFromProcess(pid_t reportedTid);
+        void detachFromProcess();
         void handleSignal(pid_t tid, int status);
-        void handleSigtrap(pid_t tid, int status, bool wasRunning);
-        bool pauseAndResume(pid_t reported);
+        void handleSigstop(pid_t tid, bool wasRunning, bool suspended);
+        void handlePtraceEvent(pid_t tid, int event);
+        void handleTrap(pid_t tid, const StopInfo & stop, bool wasRunning);
+        void pauseAndResume(pid_t reported);
+        void requestPause(pid_t tid);
+
         enum class StepOff
         {
-            Stepped,  // RIP is past the byte and it is armed again
-            Parked,   // the thread is suspended: byte armed again, RIP still on it, signal parked
-            Consumed, // the stop was used up (exit, forwarded signal, error); abandon it
-            Deferred  // byte armed, thread still stopped: the caller continues it with mOwedSignal
+            Stepped,     // RIP is past the byte and it is armed again
+            Parked,      // thread is suspended: byte armed again, RIP still on it
+            Deferred,    // filtered non-fault signal parked on thread; caller continues it
+            Continued,   // deferred signal already continued (thread's signal slot was occupied)
+            Interrupted, // an unrelated stop was queued for debugLoop; caller aborts
+            Consumed,    // thread exited, exec'd, or failed and was continued
         };
-        StepOff stepPastBreakpointByte(pid_t tid, ptr addr);
-        StepOff deferStepOff(pid_t tid, ptr addr, int signal, const siginfo_t* info);
-        // A suspended thread whose slot is taken is continued anyway, so neither signal is lost.
-        StepOff resumeDeferred(pid_t tid);
-        // Parks the signal for the caller's continue; a slot already in use continues it now.
-        StepOff holdDeferred(pid_t tid);
-        // Steps the thread off its breakpoint with the signal parked on it.
-        StepOff stepOffHeld(Thread* thread, ptr addr);
-        // A Deferred thread is continued at once.
-        StepOff stepOffAlone(pid_t tid, ptr addr);
-        // False when the stop was used up.
-        bool stepOffAndRun(pid_t tid, ptr addr);
+        StepOff stepPastBreakpointByte(Thread* thread, ptr addr);
+        StepOff deferStepOff(Thread* thread, ptr addr, int signal, const siginfo_t* info);
+        // Continues a Deferred thread immediately.
+        StepOff stepOffAlone(Thread* thread, ptr addr);
+        // False when the stop was used up or interrupted.
+        bool stepOffAndRun(Thread* thread, ptr addr);
         void abandonSingleStep(pid_t tid);
         void onExec();
         bool applyExec(pid_t tid);
@@ -179,13 +215,14 @@ namespace ElfBug
         ContinueResult continueOrPark(pid_t tid, const OwedSignal & signal, bool forcePark);
         [[nodiscard]] bool anyThreadRunning() const;
         [[nodiscard]] bool anyThreadRunningLocked() const;
-        void resumeAllThreads(pid_t except);
+        // False if a pass-one step-off was interrupted or ended the session.
+        bool resumeAllThreads(pid_t except);
         void abandonAllStop(pid_t except);
         Thread* findPendingBreakpointThread() const;
         Thread* findPendingSignalThread() const;
         void repairStoppedThread(Thread* thread, int status);
-        bool claimBreakpointTrap(Thread* thread, int status);
-        void reportSignal(pid_t tid, int sig, bool wasRunning);
+        bool claimBreakpointTrap(Thread* thread, const StopInfo & stop);
+        void reportSignal(pid_t tid, const StopInfo & stop, bool wasRunning);
         void resumeFilteredSignal(pid_t tid, const OwedSignal & owed, bool fault, bool wasRunning);
         // Single-steps the current thread again, or continues it when the step fails.
         void reissueStep(pid_t tid, int signal);
@@ -205,12 +242,8 @@ namespace ElfBug
         [[nodiscard]] SignalDecision decideSignal(int signal, pid_t tid, bool fault, bool groupStop);
         // A sweep never parks a kernel fault, so it is decided as no fault.
         [[nodiscard]] SignalDecision decideParkedSignal(const Thread* thread);
-        // Before a step, the current thread's undecided signal is delivered unless it is to stop.
-        void takeUndecidedSignal();
-        // Moves the current thread's decided signal into mOwedSignal when nothing is held there.
-        void takeDecidedSignal();
-        // Dropped when the thread is gone. Caller holds mProcessMutex.
-        void parkOwedSignal(pid_t tid);
+        // Before a step, resolves an undecided parked signal in place unless it should stop.
+        void resolveUndecidedSignal(Thread* thread);
 
         struct StepOverRequest
         {
@@ -223,10 +256,11 @@ namespace ElfBug
 
         enum class StepOverArm
         {
-            Armed,      // temp breakpoint planted, caller continues the thread
-            SingleStep, // nothing to run to, caller single-steps
-            Parked,     // the thread is suspended: nothing armed, nothing stepped, caller drops the step
-            Consumed    // the stop was used up stepping off the source breakpoint
+            Armed,       // temp breakpoint planted, caller continues the thread
+            SingleStep,  // nothing to run to, caller single-steps
+            Parked,      // the thread is suspended: nothing armed, nothing stepped, caller drops the step
+            Interrupted, // step-off was interrupted by a queued stop; caller returns to debugLoop
+            Consumed     // the stop was used up stepping off the source breakpoint
         };
         StepOverArm armStepOver(pid_t tid);
         void cancelStepOver(pid_t tid);
@@ -245,6 +279,7 @@ namespace ElfBug
         void cancelStepResume();
         // sigreturn restores RSP exactly; a handler on an alternate stack can run above it, so no floor test.
         bool takeStepResumeTrap(pid_t tid, ptr address);
+        void liftBreakpointForStep(Thread* thread, ptr address);
         void restoreSourceByte(pid_t tid);
         // A thread returning from a hidden handler to a breakpoint it was already reported at.
         struct SilentStepOff
@@ -256,7 +291,7 @@ namespace ElfBug
         };
         std::optional<SilentStepOff> takeSilentStepOff(pid_t tid, ptr address, ptr rsp);
         // A single-stepped pushf pushes EFLAGS with TF set; clear it from the pushed word.
-        void maskPushedTrapFlag();
+        void maskPushedTrapFlag(const Thread* thread);
         void dispatchBreakpoint(ptr address);
         void beginPause();
         void createProcessEvent(pid_t pid, Arch arch);
@@ -278,12 +313,10 @@ namespace ElfBug
         StepOverRequest mStepOver;
         StepResume mStepResume;
         std::vector<SilentStepOff> mSilentStepOffs;
-        // Lifted breakpoint bytes, re-armed when the lifting thread next stops.
-        std::unordered_map<pid_t, ptr> mSourceRearms;
-        std::vector<pid_t> mResumeExcept;
+        std::deque<RawStop> mPendingStops;
+        pid_t mPendingPauseTid = 0;
         std::unordered_set<pid_t> mUnregisteredRunning;
         bool mAllStopped = false;
-        pid_t mSteppingOff = 0;
         // Tids whose next SIGSTOP came from SetThreadSuspended. Guarded by mPauseMutex.
         std::unordered_set<pid_t> mPendingSuspend;
         // Resume requests for a tid whose count reached zero while running. Guarded by mPauseMutex.
@@ -295,8 +328,6 @@ namespace ElfBug
         pid_t mAttachPid = 0;
         ImageId mImageId;
         std::vector<pid_t> mDetachedChildren;
-        // What the current thread is continued with; parked on its slot when another thread becomes current.
-        OwedSignal mOwedSignal;
         std::mutex mPauseMutex;
         std::condition_variable mPauseCv;
         SignalFilters mSignals;

@@ -51,7 +51,8 @@ namespace ElfBug
         mStepOver = {};
         mStepResume = {};
         mSilentStepOffs.clear();
-        mSourceRearms.clear();
+        mPendingStops.clear();
+        mPendingPauseTid = 0;
         mUnregisteredRunning.clear();
         {
             std::lock_guard pauseLock(mPauseMutex);
@@ -62,7 +63,6 @@ namespace ElfBug
         mPauseRequested.store(false, std::memory_order_release);
         mStopRequested.store(false, std::memory_order_release);
         mDetachRequested.store(false, std::memory_order_release);
-        mOwedSignal = {};
         mAttachPid = 0;
         mImageId = {};
         reapDetachedChildren();
@@ -338,8 +338,8 @@ namespace ElfBug
         if(mThread)
             mThread->ClearSingleStep();
 
-        mSourceRearms.clear();
         mSilentStepOffs.clear();
+        mPendingStops.clear();
         mUnregisteredRunning.clear();
 
         mAllStopped = false;
@@ -349,6 +349,7 @@ namespace ElfBug
             std::unique_lock lock(mProcessMutex);
             for(const auto & entry : mProcess->threads)
             {
+                entry.second->ClearLiftedBreakpoint();
                 entry.second->ClearPendingBreakpoint();
                 entry.second->ClearPendingSignal();
             }

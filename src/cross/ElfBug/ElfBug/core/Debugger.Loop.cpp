@@ -14,25 +14,6 @@ namespace ElfBug
     namespace
     {
         constexpr auto kPauseTickInterval = std::chrono::milliseconds(10);
-
-        struct ScopedExcept
-        {
-            std::vector<pid_t> & stack;
-
-            ScopedExcept(std::vector<pid_t> & excepts, const pid_t tid)
-                : stack(excepts)
-            {
-                stack.push_back(tid);
-            }
-
-            ~ScopedExcept()
-            {
-                stack.pop_back();
-            }
-
-            ScopedExcept(const ScopedExcept &) = delete;
-            ScopedExcept & operator=(const ScopedExcept &) = delete;
-        };
     }
 
     void Debugger::beginPause()
@@ -46,21 +27,9 @@ namespace ElfBug
         mPaused.store(true, std::memory_order_release);
     }
 
-    void Debugger::takeDecidedSignal()
+    void Debugger::requestPause(const pid_t tid)
     {
-        std::unique_lock lock(mProcessMutex);
-        if(!mThread || !mProcess || mOwedSignal.Signal() != 0 || !mThread->Owed().Decided())
-            return;
-        mOwedSignal = mThread->TakePendingSignal();
-    }
-
-    void Debugger::parkOwedSignal(const pid_t tid)
-    {
-        OwedSignal owed = std::exchange(mOwedSignal, {});
-        if(owed.Signal() == 0 || !mProcess)
-            return;
-        if(Thread* thread = mProcess->FindThread(tid))
-            thread->SetPendingSignal(std::move(owed));
+        mPendingPauseTid = tid;
     }
 
     Thread* Debugger::findPendingBreakpointThread() const
@@ -91,14 +60,12 @@ namespace ElfBug
         return nullptr;
     }
 
-    void Debugger::resumeAllThreads(const pid_t except)
+    bool Debugger::resumeAllThreads(const pid_t except)
     {
         mAllStopped = false;
 
         if(!mProcess)
-            return;
-
-        const ScopedExcept scopedExcept(mResumeExcept, except);
+            return true;
 
         std::vector<pid_t> stopped;
         {
@@ -106,8 +73,6 @@ namespace ElfBug
             for(const auto & [tid, thread] : mProcess->threads)
             {
                 if(tid == except || thread->IsRunning() || thread->IsSuspended())
-                    continue;
-                if(std::find(mResumeExcept.begin(), mResumeExcept.end(), tid) != mResumeExcept.end())
                     continue;
                 stopped.push_back(tid);
             }
@@ -118,7 +83,7 @@ namespace ElfBug
         for(const pid_t tid : stopped)
         {
             if(!mProcess || !mIsRunning.load(std::memory_order_acquire))
-                return;
+                return false;
 
             Thread* thread = nullptr;
             {
@@ -137,30 +102,23 @@ namespace ElfBug
             if(!mProcess->HasBreakpoint(rip))
                 continue;
 
-            Thread* previous = nullptr;
+            const StepOff stepped = stepPastBreakpointByte(thread, rip);
+            if(stepped == StepOff::Interrupted)
             {
-                std::unique_lock lock(mProcessMutex);
-                previous = mThread;
-                mThread = thread;
+                mAllStopped = true;
+                return false;
             }
-
-            const StepOff stepped = stepOffHeld(thread, rip);
             if(stepped == StepOff::Consumed && (!mProcess || !mIsRunning.load(std::memory_order_acquire)))
-                return;
+                return false;
             if(stepped == StepOff::Parked)
                 parked.push_back(tid);
-
-            {
-                std::unique_lock lock(mProcessMutex);
-                mThread = previous;
-            }
         }
 
         // Pass two: only now is anything actually running.
         for(const pid_t tid : stopped)
         {
             if(!mProcess || !mIsRunning.load(std::memory_order_acquire))
-                return;
+                return false;
 
             if(std::find(parked.begin(), parked.end(), tid) != parked.end())
                 continue;
@@ -187,8 +145,9 @@ namespace ElfBug
         for(const pid_t tid : parked)
         {
             if(!mIsRunning.load(std::memory_order_acquire) || !resumeStoppedThread(tid))
-                return;
+                return false;
         }
+        return true;
     }
 
     bool Debugger::anyThreadRunningLocked() const
@@ -244,7 +203,7 @@ namespace ElfBug
 
     void Debugger::abandonAllStop(const pid_t except)
     {
-        if(!mAllStopped)
+        if(!mAllStopped || !mPendingStops.empty() || mPendingPauseTid != 0)
             return;
 
         if(anyThreadRunning())
@@ -253,7 +212,7 @@ namespace ElfBug
         resumeAllThreads(except);
     }
 
-    bool Debugger::pauseAndResume(const pid_t reported)
+    void Debugger::pauseAndResume(const pid_t reported)
     {
         pid_t reportedTid = reported;
         for(;;)
@@ -276,31 +235,29 @@ namespace ElfBug
             cbPauseTick();
 
             if(mStopRequested.load(std::memory_order_acquire))
-                return false;
+                return;
 
             if(mDetachRequested.load(std::memory_order_acquire))
             {
-                detachFromProcess(reportedTid);
-                return false;
+                detachFromProcess();
+                return;
             }
 
             if(!mIsRunning.load(std::memory_order_acquire))
-                return false;
+                return;
 
             pid_t pid = reportedTid;
             {
-                std::unique_lock processLock(mProcessMutex);
+                std::shared_lock processLock(mProcessMutex);
                 if(mThread && mProcess && mThread->tid != reportedTid)
-                {
-                    parkOwedSignal(reportedTid);
                     pid = mThread->tid;
-                }
             }
 
             if(!mStepPending.load(std::memory_order_acquire) &&
                     !mStepOverPending.load(std::memory_order_acquire) &&
                     !mStopRequested.load(std::memory_order_acquire))
             {
+                bool queuedPause = false;
                 while(Thread* queued = findPendingBreakpointThread())
                 {
                     const ptr address = queued->PendingBreakpoint();
@@ -312,13 +269,16 @@ namespace ElfBug
 
                     {
                         std::unique_lock processLock(mProcessMutex);
-                        parkOwedSignal(pid);
                         mThread = queued;
                     }
                     beginPause();
                     dispatchBreakpoint(address);
-                    return pauseAndResume(queuedTid);
+                    reportedTid = queuedTid;
+                    queuedPause = true;
+                    break;
                 }
+                if(queuedPause)
+                    continue;
 
                 while(Thread* queued = findPendingSignalThread())
                 {
@@ -331,21 +291,21 @@ namespace ElfBug
                         queued->SetPendingSignal(OwedSignal(decision.deliver, ParkedSignal::Filtered, owed.Info(), owed.Address()));
                         continue;
                     }
-                    queued->ClearPendingSignal();
 
                     {
                         std::unique_lock processLock(mProcessMutex);
-                        parkOwedSignal(pid);
+                        queued->SetPendingSignal(OwedSignal(decision.deliver, ParkedSignal::Reported, owed.Info()));
                         mThread = queued;
                     }
-                    mOwedSignal = OwedSignal(decision.deliver, ParkedSignal::Reported, owed.Info());
                     beginPause();
                     cbException(owed.Signal(), owed.Address());
-                    return pauseAndResume(queuedTid);
+                    reportedTid = queuedTid;
+                    queuedPause = true;
+                    break;
                 }
+                if(queuedPause)
+                    continue;
             }
-
-            takeDecidedSignal();
 
             bool stepOverRequested = mStepOverPending.exchange(false, std::memory_order_acq_rel);
 
@@ -362,7 +322,7 @@ namespace ElfBug
                 {
                     mStepPending.store(false, std::memory_order_release);
                     if(mStopRequested.load(std::memory_order_acquire))
-                        return false;
+                        return;
 
                     beginPause();
                     cbPaused();
@@ -380,6 +340,7 @@ namespace ElfBug
                               mProcess->HasBreakpoint(mThread->registers.Gip());
             }
             bool parkedOnByte = false;
+            bool alreadyContinued = false;
             if(onArmedByte)
             {
                 const ptr rip = mThread->registers.Gip();
@@ -390,42 +351,47 @@ namespace ElfBug
                 // iteration, leaving RIP on the byte. Lift it and re-arm at the next stop.
                 if(stepIntoRequested || repeats)
                 {
-                    if(mProcess->DisarmBreakpointByte(rip))
-                        mSourceRearms[pid] = rip;
+                    liftBreakpointForStep(mThread, rip);
                 }
                 else
                 {
-                    switch(stepPastBreakpointByte(pid, rip))
+                    switch(stepPastBreakpointByte(mThread, rip))
                     {
                     case StepOff::Stepped:
+                    case StepOff::Deferred:
+                        break;
+                    case StepOff::Continued:
+                        alreadyContinued = true;
                         break;
                     case StepOff::Parked:
                         parkedOnByte = true;
                         break;
+                    case StepOff::Interrupted:
+                        return;
                     case StepOff::Consumed:
                         abandonAllStop(pid);
-                        return false;
-                    case StepOff::Deferred:
-                        break;
+                        return;
                     }
-                    takeDecidedSignal();
                 }
             }
 
             if(stepOverRequested && mThread)
             {
                 mStepPending.store(false, std::memory_order_release);
-                takeUndecidedSignal();
+                resolveUndecidedSignal(mThread);
 
                 switch(armStepOver(pid))
                 {
+                case StepOverArm::Interrupted:
+                    return;
+
                 case StepOverArm::Consumed:
                     abandonAllStop(pid);
-                    return false;
+                    return;
 
                 case StepOverArm::Parked:
                     if(mStopRequested.load(std::memory_order_acquire))
-                        return false;
+                        return;
 
                     beginPause();
                     cbPaused();
@@ -434,7 +400,6 @@ namespace ElfBug
 
                 case StepOverArm::Armed:
                 {
-                    takeDecidedSignal();
                     bool leftStopped = false;
                     int contError = 0;
                     {
@@ -444,7 +409,7 @@ namespace ElfBug
                         else
                         {
                             mThread->ClearPendingBreakpoint();
-                            if(continueWith(pid, std::exchange(mOwedSignal, {})))
+                            if(continueWith(pid, mThread->TakeDecidedSignal()))
                                 mThread->SetRunning(true);
                             else
                                 contError = errno;
@@ -454,7 +419,7 @@ namespace ElfBug
                     {
                         cancelStepOver(pid);
                         if(mStopRequested.load(std::memory_order_acquire))
-                            return false;
+                            return;
 
                         beginPause();
                         cbPaused();
@@ -467,7 +432,7 @@ namespace ElfBug
                             cbInternalError("PTRACE_CONT failed: " + std::string(strerror(contError)));
                         cancelStepOver(pid);
                     }
-                    return true;
+                    return;
                 }
 
                 case StepOverArm::SingleStep:
@@ -479,25 +444,25 @@ namespace ElfBug
             if(stepping)
             {
                 mStepPending.store(false, std::memory_order_release);
-                takeUndecidedSignal();
+                resolveUndecidedSignal(mThread);
 
                 if(!swallowPendingSigstop(pid))
                 {
                     restoreSourceByte(pid);
                     abandonAllStop(pid);
-                    return false;
+                    return;
                 }
-                if(HidesHandler(mThread->Owed()))
-                    takeDecidedSignal();
             }
 
-            if(stepping && HidesHandler(mOwedSignal))
+            if(stepping && HidesHandler(mThread->Owed()))
             {
                 restoreSourceByte(pid);
-                if(armStepResume(pid, mOwedSignal))
+                const OwedSignal owed = mThread->Owed();
+                if(armStepResume(pid, owed))
                 {
-                    mOwedSignal = {};
-                    return true;
+                    std::unique_lock processLock(mProcessMutex);
+                    mThread->ClearPendingSignal();
+                    return;
                 }
             }
 
@@ -517,7 +482,7 @@ namespace ElfBug
                     else
                     {
                         mThread->ClearPendingBreakpoint();
-                        const OwedSignal owed = std::exchange(mOwedSignal, {});
+                        const OwedSignal owed = mThread->TakeDecidedSignal();
                         const int sig = owed.Signal();
                         takeSilentStepOff(pid, mThread->registers.Gip(), mThread->registers.Gsp());
                         restoreSignalInfo(pid, owed);
@@ -544,7 +509,7 @@ namespace ElfBug
                 {
                     restoreSourceByte(pid);
                     if(mStopRequested.load(std::memory_order_acquire))
-                        return false;
+                        return;
 
                     beginPause();
                     cbPaused();
@@ -583,7 +548,7 @@ namespace ElfBug
                 if(!runnable)
                 {
                     if(mStopRequested.load(std::memory_order_acquire))
-                        return false;
+                        return;
 
                     beginPause();
                     cbPaused();
@@ -591,22 +556,28 @@ namespace ElfBug
                     continue;
                 }
 
-                const OwedSignal owed = std::exchange(mOwedSignal, {});
+                if(!resumeAllThreads(pid))
+                    return;
 
-                resumeAllThreads(pid);
-                if(!mProcess || !mIsRunning.load(std::memory_order_acquire))
-                    return false;
-
-                if(continueOrPark(pid, owed, parkedOnByte) == ContinueResult::ParkedAlone)
+                if(!alreadyContinued)
                 {
-                    mPauseRequested.store(false, std::memory_order_release);
-                    beginPause();
-                    cbPaused();
-                    reportedTid = pid;
-                    continue;
+                    OwedSignal owed;
+                    {
+                        std::unique_lock processLock(mProcessMutex);
+                        if(mThread)
+                            owed = mThread->TakeDecidedSignal();
+                    }
+                    if(continueOrPark(pid, owed, parkedOnByte) == ContinueResult::ParkedAlone)
+                    {
+                        mPauseRequested.store(false, std::memory_order_release);
+                        beginPause();
+                        cbPaused();
+                        reportedTid = pid;
+                        continue;
+                    }
                 }
             }
-            return true;
+            return;
         }
     }
 
@@ -630,20 +601,38 @@ namespace ElfBug
                 cbSystemBreakpoint();
         }
 
-        pauseAndResume(mainPid);
+        requestPause(mainPid);
 
-        while(mIsRunning)
+        while(mIsRunning.load(std::memory_order_acquire))
         {
-            int status = 0;
-            const pid_t pid = waitpid(-1, &status, __WALL | __WNOTHREAD);
-            if(pid == -1)
+            if(mPendingPauseTid != 0)
             {
-                if(errno == ECHILD)
-                {
-                    mIsRunning.store(false, std::memory_order_release);
-                    break;
-                }
+                const pid_t pauseTid = std::exchange(mPendingPauseTid, 0);
+                pauseAndResume(pauseTid);
                 continue;
+            }
+
+            pid_t pid = 0;
+            int status = 0;
+            if(!mPendingStops.empty())
+            {
+                const RawStop next = mPendingStops.front();
+                mPendingStops.pop_front();
+                pid = next.tid;
+                status = next.status;
+            }
+            else
+            {
+                pid = waitpid(-1, &status, __WALL | __WNOTHREAD);
+                if(pid == -1)
+                {
+                    if(errno == ECHILD)
+                    {
+                        mIsRunning.store(false, std::memory_order_release);
+                        break;
+                    }
+                    continue;
+                }
             }
 
             if(WIFEXITED(status) || WIFSIGNALED(status))
@@ -660,9 +649,7 @@ namespace ElfBug
             }
 
             if(WIFSTOPPED(status))
-            {
                 handleSignal(pid, status);
-            }
         }
     }
 }

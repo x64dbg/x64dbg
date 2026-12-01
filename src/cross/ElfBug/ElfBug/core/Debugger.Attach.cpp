@@ -50,16 +50,11 @@ namespace ElfBug
 
         void keepReleaseSignal(const pid_t tid, const int status, const Process* process, std::vector<OwedSignal> & signals)
         {
-            if(PtraceEvent(status) != 0)
-                return;
-            siginfo_t info{};
-            const bool haveInfo = ptrace(PTRACE_GETSIGINFO, tid, nullptr, &info) != -1;
-            int signal = 0;
-            ptr address = 0;
-            if(StopShouldQueue(status, haveInfo, info, signal, address))
-                addReleaseSignal(signals, OwedSignal(signal, ParkedSignal::Unreported, &info));
-            else if(haveInfo && ForeignTrapShouldQueue(WSTOPSIG(status), info) && !rewindOwnTrap(tid, process))
-                addReleaseSignal(signals, OwedSignal(SIGTRAP, ParkedSignal::Unreported, &info));
+            const StopInfo stop = InspectStop(tid, status);
+            if(stop.ShouldQueueOnSweep())
+                addReleaseSignal(signals, OwedSignal(stop.code, ParkedSignal::Unreported, stop.Info()));
+            else if(stop.IsForeignTrap() && !rewindOwnTrap(tid, process))
+                addReleaseSignal(signals, OwedSignal(SIGTRAP, ParkedSignal::Unreported, stop.Info()));
         }
 
         WaitResult drainQueuedSigstop(const pid_t tid, const Process* process, std::vector<OwedSignal> & signals,
@@ -208,20 +203,9 @@ namespace ElfBug
 
                 if(WSTOPSIG(status) != SIGSTOP)
                 {
-                    const int sig = WSTOPSIG(status);
-                    siginfo_t info{};
-                    if(ptrace(PTRACE_GETSIGINFO, tid, nullptr, &info) != -1)
-                    {
-                        if(SweepShouldQueue(sig, info.si_code > 0) ||
-                                ForeignTrapShouldQueue(sig, info))
-                            attachPendingSignals[tid] = OwedSignal(sig, ParkedSignal::Unreported, &info, FaultAddress(sig, info));
-                    }
-                    else if(errno != EINVAL)
-                    {
-                        // EINVAL is a group-stop and carries nothing; anything else is a signal we lost.
-                        if(SweepShouldQueue(sig, false))
-                            attachPendingSignals[tid] = OwedSignal(sig, ParkedSignal::Unreported, nullptr);
-                    }
+                    const StopInfo stop = InspectStop(tid, status);
+                    if(stop.ShouldQueueOnSweep() || stop.IsForeignTrap())
+                        attachPendingSignals[tid] = OwedSignal(stop.code, ParkedSignal::Unreported, stop.Info(), stop.faultAddress);
                     owesSigstop.push_back(tid);
                 }
             }
@@ -340,9 +324,11 @@ namespace ElfBug
         releaseRunningThread(tid, tgid, !running, {});
     }
 
-    void Debugger::detachFromProcess(const pid_t reportedTid)
+    void Debugger::detachFromProcess()
     {
         mDetachRequested.store(false, std::memory_order_release);
+        mPendingStops.clear();
+        mPendingPauseTid = 0;
 
         if(!mProcess)
         {
@@ -354,7 +340,11 @@ namespace ElfBug
 
         const pid_t pid = mProcess->pid;
 
-        mSourceRearms.clear();
+        {
+            std::unique_lock lock(mProcessMutex);
+            for(const auto & [tid, thread] : mProcess->threads)
+                thread->ClearLiftedBreakpoint();
+        }
         cancelStepOver(pid);
         if(!mProcess->DisarmAllBreakpointBytes())
             cbInternalError("could not restore every breakpoint byte before detaching");
@@ -389,12 +379,6 @@ namespace ElfBug
 
         if(mProcess)
         {
-            if(mOwedSignal.Signal() != 0)
-            {
-                std::unique_lock lock(mProcessMutex);
-                parkOwedSignal(reportedTid);
-            }
-
             std::shared_lock lock(mProcessMutex);
             for(const auto & [tid, thread] : mProcess->threads)
             {
@@ -409,7 +393,6 @@ namespace ElfBug
         }
         else
         {
-            mOwedSignal = {};
             for(const pid_t tid : acquired)
                 targets.emplace_back(tid, OwedSignal());
         }

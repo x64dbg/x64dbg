@@ -86,8 +86,7 @@ namespace ElfBug
         // Suspends nest. Written under mProcessMutex; atomic for unlocked pre-checks.
         void Suspend()
         {
-            const uint32 count = mSuspendCount.load(std::memory_order_relaxed);
-            mSuspendCount.store(count + 1, std::memory_order_relaxed);
+            mSuspendCount.fetch_add(1, std::memory_order_relaxed);
         }
         void Resume()
         {
@@ -124,10 +123,19 @@ namespace ElfBug
         [[nodiscard]] bool HasPendingBreakpoint() const { return mHasPendingBreakpoint; }
         [[nodiscard]] ptr PendingBreakpoint() const { return mPendingBreakpoint; }
 
-        // Read off the wait status by the sweep, forwarded on the resume that unfreezes it.
+        // Software breakpoint byte lifted for this thread's step; re-armed at its next stop.
+        void SetLiftedBreakpoint(const ptr address) { mLiftedBreakpoint = address; }
+        void ClearLiftedBreakpoint() { mLiftedBreakpoint.reset(); }
+        [[nodiscard]] std::optional<ptr> TakeLiftedBreakpoint() { return std::exchange(mLiftedBreakpoint, std::nullopt); }
+
+        // Signal held for this thread's next resume (from an exception stop, sweep, or filter).
         void SetPendingSignal(OwedSignal signal) { mPendingSignal = std::move(signal); }
         void ClearPendingSignal() { mPendingSignal = {}; }
         [[nodiscard]] OwedSignal TakePendingSignal() { return std::exchange(mPendingSignal, {}); }
+        [[nodiscard]] OwedSignal TakeDecidedSignal()
+        {
+            return mPendingSignal.Decided() ? std::exchange(mPendingSignal, {}) : OwedSignal{};
+        }
         [[nodiscard]] const OwedSignal & Owed() const { return mPendingSignal; }
         [[nodiscard]] int PendingSignal() const { return mPendingSignal.Signal(); }
 
@@ -148,6 +156,7 @@ namespace ElfBug
         bool mPendingSigstop = false;
         bool mHasPendingBreakpoint = false;
         ptr mPendingBreakpoint = 0;
+        std::optional<ptr> mLiftedBreakpoint;
         OwedSignal mPendingSignal;
     };
 }
