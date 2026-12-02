@@ -160,6 +160,23 @@ bool cbInstrVirtualmod(int argc, char* argv[])
     return true;
 }
 
+// Resolve by name or address to distinguish modules with identical names.
+static duint resolveSymbolModule(const char* arg)
+{
+    if(strlen(arg) < MAX_MODULE_SIZE)
+    {
+        duint base = ModBaseFromName(arg);
+        if(base)
+            return base;
+    }
+
+    duint value = 0;
+    if(!valfromstring(arg, &value))
+        return 0;
+
+    return ModBaseFromAddr(value);
+}
+
 bool cbDebugDownloadSymbol(int argc, char* argv[])
 {
     dputs(QT_TRANSLATE_NOOP("DBG", "This may take very long, depending on your network connection and data in the debug directory..."));
@@ -178,7 +195,7 @@ bool cbDebugDownloadSymbol(int argc, char* argv[])
         return true;
     }
     //get some module information
-    duint modbase = ModBaseFromName(argv[1]);
+    duint modbase = resolveSymbolModule(argv[1]);
     if(!modbase)
     {
         dprintf(QT_TRANSLATE_NOOP("DBG", "Invalid module \"%s\"!\n"), argv[1]);
@@ -201,7 +218,7 @@ bool cbDebugLoadSymbol(int argc, char* argv[])
     if(IsArgumentsLessThan(argc, 3))
         return false;
     //get some module information
-    duint modbase = ModBaseFromName(argv[1]);
+    duint modbase = resolveSymbolModule(argv[1]);
     if(!modbase)
     {
         dprintf(QT_TRANSLATE_NOOP("DBG", "Invalid module \"%s\"!\n"), argv[1]);
@@ -239,7 +256,7 @@ bool cbDebugUnloadSymbol(int argc, char* argv[])
     if(IsArgumentsLessThan(argc, 2))
         return false;
     //get some module information
-    duint modbase = ModBaseFromName(argv[1]);
+    duint modbase = resolveSymbolModule(argv[1]);
     if(!modbase)
     {
         dprintf(QT_TRANSLATE_NOOP("DBG", "Invalid module \"%s\"!\n"), argv[1]);

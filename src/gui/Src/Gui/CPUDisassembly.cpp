@@ -2156,9 +2156,9 @@ bool CPUDisassembly::getTokenValueText(QString & text)
 
 void CPUDisassembly::downloadCurrentSymbolsSlot()
 {
-    char module[MAX_MODULE_SIZE] = "";
-    if(DbgGetModuleAt(rvaToVa(getInitialSelection()), module))
-        DbgCmdExec(QString("symdownload \"%0\"").arg(module));
+    auto base = DbgFunctions()->ModBaseFromAddr(rvaToVa(getInitialSelection()));
+    if(base)
+        DbgCmdExec(QString("symdownload 0x%1").arg(ToPtrString(base)));
 }
 
 void CPUDisassembly::traceCoverageToggleTraceRecordingSlot()

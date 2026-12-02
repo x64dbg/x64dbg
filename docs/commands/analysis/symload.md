@@ -4,7 +4,7 @@ Attempt to load a symbol from disk.
 
 ## arguments
 
-`arg1` Module name (with or without extension) to attempt to load symbols for.
+`arg1` Module name (with or without extension) to attempt to load symbols for, or an expression evaluating to an address inside the module. The module name is checked first.
 
 `arg2` Path to the symbol file.
 
