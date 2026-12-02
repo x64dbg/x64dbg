@@ -128,7 +128,7 @@ namespace ElfBug
             while(!waiting.empty())
             {
                 int status = 0;
-                const pid_t tid = waitpid(-1, &status, __WALL | WNOHANG);
+                const pid_t tid = waitpid(-1, &status, __WALL | __WNOTHREAD | WNOHANG);
                 if(tid == -1 && errno == EINTR)
                     continue;
                 if(tid == -1 && errno == ECHILD)

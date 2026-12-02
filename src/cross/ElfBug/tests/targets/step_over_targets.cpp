@@ -1,5 +1,7 @@
 // Hand-written for byte-exact addresses.
+#include <unistd.h>
 #include <cstdint>
+#include <cstring>
 
 extern "C"
 {
@@ -15,6 +17,8 @@ extern "C"
     void so_pushf_site();
     void so_plain_site();
     void so_getpc_site();
+    void so_block_read(int fd, void* buf, size_t n);
+    void so_block_syscall();
     void so_run_all();
 }
 
@@ -82,6 +86,15 @@ so_plain_site:
     nop
     ret
 
+    .globl so_block_read
+    .type  so_block_read, @function
+so_block_read:
+    xorl    %eax, %eax
+    .globl so_block_syscall
+so_block_syscall:
+    syscall
+    ret
+
     .globl so_run_all
     .type  so_run_all, @function
 so_run_all:
@@ -97,8 +110,19 @@ so_run_all:
     ret
 )");
 
-int main()
+int main(int argc, char** argv)
 {
+    if(argc > 1 && std::strcmp(argv[1], "block") == 0)
+    {
+        int fds[2] = {-1, -1};
+        if(pipe(fds) != 0)
+            return 1;
+        char byte = 0;
+        so_block_read(fds[0], &byte, 1);
+        close(fds[0]);
+        close(fds[1]);
+        return 0;
+    }
     so_run_all();
     return 0;
 }

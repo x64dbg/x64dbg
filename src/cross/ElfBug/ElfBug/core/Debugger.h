@@ -179,6 +179,7 @@ namespace ElfBug
         void cancelPendingCommands();
         void drainTracerRequests();
         pid_t waitForNextEvent(int childEventFd, int & status);
+        pid_t waitForStepStop(pid_t tid, int & status);
         void reapDetachedChildren();
         void detachFromProcess();
         void handleSignal(pid_t tid, int status);
@@ -338,6 +339,7 @@ namespace ElfBug
         // Resume requests for a tid whose count reached zero while running. Guarded by mPauseMutex.
         std::unordered_set<pid_t> mPendingResume;
         int mCmdEventFd = -1;
+        int mChildEventFd = -1;
         std::atomic<bool> mPauseRequested{false};
         std::atomic<bool> mStopRequested{false};
         std::atomic<bool> mDetachRequested{false};

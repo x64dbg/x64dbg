@@ -661,6 +661,51 @@ namespace ElfBug
         return 0;
     }
 
+    pid_t Debugger::waitForStepStop(const pid_t tid, int & status)
+    {
+        bool interrupted = false;
+        for(;;)
+        {
+            const pid_t waited = WaitPidNoIntr(tid, &status, __WALL | WNOHANG);
+            if(waited != 0)
+                return waited;
+
+            drainCommands();
+
+            bool needInterrupt = mPauseRequested.load(std::memory_order_acquire) ||
+                                 mDetachRequested.load(std::memory_order_acquire);
+            if(!needInterrupt)
+            {
+                std::lock_guard pauseLock(mPauseMutex);
+                needInterrupt = mPendingInterrupts.erase(tid) != 0 || mPendingSuspend.count(tid) != 0;
+            }
+            if(needInterrupt && !interrupted)
+            {
+                interrupted = true;
+                if(ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == -1)
+                    reportPtraceError("PTRACE_INTERRUPT", errno);
+                continue;
+            }
+
+            if(mChildEventFd < 0)
+                return WaitPidNoIntr(tid, &status, __WALL);
+
+            struct pollfd fds[2] =
+            {
+                { mChildEventFd, POLLIN, 0 },
+                { mCmdEventFd, POLLIN, 0 },
+            };
+            const nfds_t count = mCmdEventFd >= 0 ? 2 : 1;
+            if(poll(fds, count, -1) > 0)
+            {
+                if((fds[0].revents & POLLIN) != 0)
+                    drainEventFd(mChildEventFd);
+                if(count > 1 && (fds[1].revents & POLLIN) != 0)
+                    drainEventFd(mCmdEventFd);
+            }
+        }
+    }
+
     void Debugger::debugLoop()
     {
         struct ScopedTracer
@@ -672,6 +717,7 @@ namespace ElfBug
             }
             ~ScopedTracer()
             {
+                self.mChildEventFd = -1;
                 self.mTracerThread.store({}, std::memory_order_release);
                 self.mIsRunning.store(false, std::memory_order_release);
                 self.cancelPendingCommands();
@@ -690,6 +736,7 @@ namespace ElfBug
             cbInternalError("failed to initialize SIGCHLD eventfd");
             return;
         }
+        mChildEventFd = childEventFd;
 
         if(!(mAttachPid != 0 ? attachToProcess() : startLaunchedProcess()))
             return;

@@ -109,7 +109,7 @@ namespace ElfBug
             }
 
             int stepStatus = 0;
-            const pid_t waited = WaitPidNoIntr(tid, &stepStatus, __WALL);
+            const pid_t waited = waitForStepStop(tid, stepStatus);
 
             if(waited == -1)
             {
@@ -176,7 +176,8 @@ namespace ElfBug
                         std::shared_lock lock(mProcessMutex);
                         suspended = thread->IsSuspended();
                     }
-                    if(mPauseRequested.load(std::memory_order_acquire))
+                    if(mPauseRequested.load(std::memory_order_acquire) ||
+                            mDetachRequested.load(std::memory_order_acquire))
                     {
                         if(lifted)
                             mProcess->RearmBreakpointByte(addr);

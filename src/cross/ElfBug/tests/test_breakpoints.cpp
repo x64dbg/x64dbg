@@ -550,3 +550,59 @@ TEST_CASE("MemRead never returns a breakpoint byte while breakpoints change", "[
     dbg.WaitForExit();
     dbg.JoinThread();
 }
+
+TEST_CASE("Pause and breakpoint commands wake a step-off blocked in a syscall", "[breakpoint][pause]")
+{
+    using namespace ElfBug::test;
+    RecordingDebugger dbg;
+    const std::string path = FIXTURE("step_over_targets");
+    const char* argv[] = {path.c_str(), "block", nullptr};
+    REQUIRE(dbg.Init(path.c_str(), argv));
+
+    struct Sites
+    {
+        std::optional<uint64_t> block;
+        std::optional<uint64_t> plain;
+    };
+    std::promise<Sites> sitesPromise;
+    auto sitesFuture = sitesPromise.get_future();
+    dbg.OnSystemBreakpoint([&]
+    {
+        const pid_t pid = dbg.process()->pid;
+        const auto block = ResolveRuntimeAddress(path, pid, "so_block_syscall");
+        const auto plain = ResolveRuntimeAddress(path, pid, "so_plain_site");
+        if(block)
+            dbg.process()->SetBreakpoint(*block, false);
+        sitesPromise.set_value({block, plain});
+    });
+
+    dbg.StartOnThread();
+    dbg.WaitForSystemBreakpoint();
+    const auto sites = sitesFuture.get();
+    REQUIRE(sites.block.has_value());
+    REQUIRE(sites.plain.has_value());
+
+    dbg.Continue();
+    dbg.WaitForBreakpointAt(*sites.block);
+    const pid_t pid = dbg.process()->pid;
+
+    // Continuing steps off the breakpoint right into read() on an empty pipe.
+    dbg.Continue();
+    REQUIRE(WaitUntil([&] { return TaskState(pid, pid) == 'S'; }));
+
+    // Synchronous tracer commands must still execute instead of deadlocking while the step-off blocks.
+    REQUIRE(dbg.SetBreakpoint(*sites.plain));
+    REQUIRE(dbg.HasBreakpoint(*sites.plain));
+    REQUIRE(dbg.DeleteBreakpoint(*sites.plain));
+    REQUIRE_FALSE(dbg.HasBreakpoint(*sites.plain));
+
+    // Pause must interrupt the blocking step-off and re-arm the breakpoint byte.
+    dbg.Pause();
+    dbg.WaitForPaused();
+    REQUIRE(dbg.IsPaused());
+    REQUIRE(ReadProcessByte(dbg.process(), *sites.block) == 0xCC);
+
+    REQUIRE(dbg.Stop());
+    dbg.WaitForExit();
+    dbg.JoinThread();
+}
