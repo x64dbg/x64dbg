@@ -47,6 +47,19 @@ struct DbgMemoryPage
 
 Q_DECLARE_METATYPE(QVector<DbgMemoryPage>)
 
+struct DbgBreakpointInfo
+{
+    duint address = 0;
+    ElfBugBreakpointType type = ElfBugBreakpoint_Software;
+    bool enabled = true;
+    bool singleshot = false;
+    uint32_t hitCount = 0;
+    QString module;
+    QString name;
+};
+
+Q_DECLARE_METATYPE(QVector<DbgBreakpointInfo>)
+
 class QTimer;
 
 class DbgAdapter : public QObject, public MemoryProvider
@@ -86,7 +99,16 @@ public:
     [[nodiscard]] int lastSignal() const { return mLastSignal.load(std::memory_order_relaxed); }
 
     bool toggleBreakpoint(duint addr);
+    bool deleteBreakpoint(duint addr);
+    bool setBreakpointEnabled(duint addr, bool enabled);
+    bool resetBreakpointHitCount(duint addr);
+    // Empty name clears the label.
+    void setBreakpointName(duint addr, const QString & name);
+    void setAllBreakpointsEnabled(bool enabled);
+    void deleteAllBreakpoints();
     [[nodiscard]] bool hasBreakpoint(duint addr) const;
+    [[nodiscard]] bool isBreakpointEffective(duint addr) const;
+    void setBreakpointListVisible(bool visible);
     void setThreadListVisible(bool visible);
     bool switchThread(pid_t tid);
 
@@ -114,6 +136,9 @@ signals:
     void stopped(duint rip, const QString & reason);
     void threadsUpdated(const QVector<DbgThreadInfo> & threads, pid_t currentTid);
     void memoryMapUpdated(const QVector<DbgMemoryPage> & pages);
+    void breakpointsUpdated(const QVector<DbgBreakpointInfo> & breakpoints);
+    // Raised when breakpoints are added, removed, or toggled so Disassembly can repaint.
+    void breakpointsChanged();
     void dumpProgress(duint done, duint total);
     void dumpFinished();
 
@@ -152,6 +177,9 @@ private:
     void scheduleRefresh(RefreshGate & gate, void (DbgAdapter::*refresh)());
     void refreshThreads();
     void scheduleThreadRefresh();
+    void refreshBreakpoints();
+    void scheduleBreakpointRefresh();
+    void clearBreakpointNames();
 
     struct DumpJob;
 
@@ -162,6 +190,7 @@ private:
     std::atomic<int> mLastSignal{0};
     RefreshGate mThreadListGate;
     RefreshGate mMemoryMapGate;
+    RefreshGate mBreakpointGate;
     std::atomic<bool> mMemoryMapSectionView{false};
     QTimer* mRunningMemoryMapTimer = nullptr;
     std::atomic<bool> mDumpCancelled{false};
@@ -170,4 +199,6 @@ private:
 
     std::mutex mThreadNameMutex;
     QHash<pid_t, QString> mThreadNames;
+    std::mutex mBreakpointNameMutex;
+    QHash<duint, QString> mBreakpointNames;
 };
