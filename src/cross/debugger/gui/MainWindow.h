@@ -14,6 +14,7 @@
 #include "core/DbgAdapter.h"
 
 class QThread;
+class BreakpointsView;
 class CPUStack;
 class MemoryMapView;
 class ThreadView;
@@ -72,6 +73,7 @@ private:
     Disassembly* mDisassembly = nullptr;
     HexDump* mHexDump = nullptr;
     CPUStack* mStack = nullptr;
+    BreakpointsView* mBreakpointsView = nullptr;
     ThreadView* mThreadView = nullptr;
     MemoryMapView* mMemoryMapView = nullptr;
     RegistersView* mRegisters = nullptr;
