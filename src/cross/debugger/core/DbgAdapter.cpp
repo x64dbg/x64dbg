@@ -426,10 +426,12 @@ void DbgAdapter::setMemoryMapVisible(const bool visible)
         mRunningMemoryMapTimer->stop();
 }
 
-void DbgAdapter::setMemoryMapSectionView(const bool sectionView)
+bool DbgAdapter::setMemoryMapSectionView(const bool sectionView)
 {
-    if(mMemoryMapSectionView.exchange(sectionView) != sectionView)
-        scheduleMemoryMapRefresh();
+    if(mMemoryMapSectionView.exchange(sectionView) == sectionView)
+        return false;
+    scheduleMemoryMapRefresh();
+    return true;
 }
 
 void DbgAdapter::scheduleMemoryMapRefresh()

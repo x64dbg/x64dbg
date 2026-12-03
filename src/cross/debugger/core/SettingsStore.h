@@ -1,9 +1,10 @@
 #pragma once
 
 #include <Bridge.h>
-#include <QSettings>
 #include <QString>
+#include <map>
 #include <mutex>
+#include <string>
 
 class SettingsStore final : public SettingsProvider
 {
@@ -22,8 +23,14 @@ public:
     void loadIntoConfiguration() const;
 
 private:
+    using KeyValueMap = std::map<std::string, std::string>;
+    using SectionMap = std::map<std::string, KeyValueMap>;
+
+    void loadFromDisk();
+    [[nodiscard]] std::string serializeLocked() const;
+
     QString mFilePath;
     mutable std::mutex mMutex;
-    QSettings mSettings;
+    SectionMap mSections;
     bool mDirty = false;
 };

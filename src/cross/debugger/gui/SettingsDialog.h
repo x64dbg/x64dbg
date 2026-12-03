@@ -25,9 +25,12 @@ private slots:
     void onAccept();
     void onSignalItemChanged(QTableWidgetItem* item);
     void onSignalFilterTextChanged();
+    void onSignalSearchReturnPressed();
     void onSelectLastSignal();
     void onResetSignals();
     void onSignalContextMenu(const QPoint & pos);
+    void updateLastSignalButton();
+    void updateDirtyState();
 
 private:
     enum SignalColumn
@@ -43,10 +46,12 @@ private:
 
     QWidget* createSignalsTab();
     QWidget* createDisassemblerTab();
-    QWidget* createGeneralTab(const QString & settingsPath);
+    QWidget* createGeneralTab();
 
     void loadSettings();
-    void saveSettings();
+    bool saveSettings();
+    [[nodiscard]] bool signalsModifiedFromSaved() const;
+    [[nodiscard]] bool hasUnsavedChanges() const;
     void populateSignalTable();
     void updateSignalRowVisuals(int signal);
     void updateSignalSummary();
@@ -55,7 +60,13 @@ private:
     void resetSelectedSignals();
 
     DbgAdapter* mAdapter = nullptr;
+    QString mSettingsPath;
     SignalFilterTable mSignalFilters{};
+    SignalFilterTable mSavedSignalFilters{};
+    int mDisplayedLastSignal = 0;
+    bool mFlushFailed = false;
+
+    QPushButton* mApplyButton = nullptr;
 
     // Signals tab
     QLineEdit* mSignalSearch = nullptr;

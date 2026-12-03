@@ -96,7 +96,7 @@ public:
     void setAllThreadsSuspended(bool suspended);
     // Call from the GUI thread; while visible, the map also refreshes on a timer when the target runs.
     void setMemoryMapVisible(bool visible);
-    void setMemoryMapSectionView(bool sectionView);
+    bool setMemoryMapSectionView(bool sectionView);
     void scheduleMemoryMapRefresh();
     // Writes [start, start + size) to path on the worker, unreadable pages as zeros like Windows savedata; the outcome goes to the log.
     void dumpMemory(duint start, duint size, const QString & path);

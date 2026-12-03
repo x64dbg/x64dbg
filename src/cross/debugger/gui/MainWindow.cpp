@@ -17,6 +17,7 @@
 
 #include "core/LinuxArchitecture.h"
 #include "core/SettingsStore.h"
+#include "core/SignalInfo.h"
 #include "gui/AttachDialog.h"
 #include "gui/CPUStack.h"
 #include "gui/MemoryMapView.h"
@@ -38,7 +39,6 @@ MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
     setWindowTitle("x64dbg");
     setWindowIcon(DIcon("bug"));
     resize(1200, 800);
-    Config()->loadWindowGeometry(this);
 
     mAdapter = new DbgAdapter(this);
 
@@ -168,14 +168,14 @@ bool MainWindow::endCurrentSession()
             return false;
 
         detachOnAttach = code == QMessageBox::No;
-        Config()->setBool("Engine", "DetachOnAttach", detachOnAttach);
-        BridgeSettingSetUint("Engine", "DetachOnAttach", detachOnAttach ? 1 : 0);
         if(remember->isChecked())
         {
+            Config()->setBool("Engine", "DetachOnAttach", detachOnAttach);
             Config()->setBool("Gui", "ShowAttachConfirmation", false);
+            BridgeSettingSetUint("Engine", "DetachOnAttach", detachOnAttach ? 1 : 0);
             BridgeSettingSetUint("Gui", "ShowAttachConfirmation", 0);
+            BridgeSettingFlush();
         }
-        BridgeSettingFlush();
     }
     else
         detachOnAttach = mAttachedSession || ConfigBool("Engine", "DetachOnAttach");
@@ -505,7 +505,7 @@ void MainWindow::onProcessExited(const int exitCode)
 {
     if(exitCode < 0)
     {
-        statusBar()->showMessage(tr("Process terminated by signal %1").arg(-exitCode));
+        statusBar()->showMessage(tr("Process terminated by signal %1").arg(linuxSignalName(-exitCode)));
         return;
     }
     statusBar()->showMessage(tr("Process exited with code %1").arg(exitCode));

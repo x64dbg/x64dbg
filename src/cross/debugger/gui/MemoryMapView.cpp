@@ -121,7 +121,11 @@ MemoryMapView::MemoryMapView(DbgAdapter* adapter, QWidget* parent)
     connect(this, &AbstractStdTable::sortChangedSignal, this, &MemoryMapView::restoreSelection);
     connect(Config(), &Configuration::guiOptionsUpdated, this, [this]
     {
-        mAdapter->setMemoryMapSectionView(!ConfigBool("Engine", "ListAllPages"));
+        if(mAdapter->setMemoryMapSectionView(!ConfigBool("Engine", "ListAllPages")))
+        {
+            setSingleSelection(0);
+            setTableOffset(0);
+        }
     });
 
     mAdapter->setMemoryMapSectionView(!ConfigBool("Engine", "ListAllPages"));

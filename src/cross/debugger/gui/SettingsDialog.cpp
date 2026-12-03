@@ -4,6 +4,7 @@
 #include <Bridge.h>
 #include <Configuration.h>
 #include <MiscUtil.h>
+#include <QAbstractButton>
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
@@ -15,12 +16,12 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
-#include <vector>
 
 namespace
 {
@@ -36,28 +37,27 @@ namespace
 
     void saveBoolSetting(const char* section, const char* key, const bool value, bool & changed)
     {
-        if(ConfigBool(section, key) != value)
-        {
-            Config()->setBool(section, key, value);
-            changed = true;
-        }
+        if(ConfigBool(section, key) == value)
+            return;
+        Config()->setBool(section, key, value);
         BridgeSettingSetUint(section, key, value ? 1 : 0);
+        changed = true;
     }
 
     void saveUintSetting(const char* section, const char* key, const duint value, bool & changed)
     {
-        if(ConfigUint(section, key) != value)
-        {
-            Config()->setUint(section, key, value);
-            changed = true;
-        }
+        if(ConfigUint(section, key) == value)
+            return;
+        Config()->setUint(section, key, value);
         BridgeSettingSetUint(section, key, value);
+        changed = true;
     }
 }
 
 SettingsDialog::SettingsDialog(DbgAdapter* adapter, const QString & settingsPath, QWidget* parent)
     : QDialog(parent),
-      mAdapter(adapter)
+      mAdapter(adapter),
+      mSettingsPath(settingsPath)
 {
     setWindowTitle(tr("Preferences"));
     setWindowIcon(DIcon("settings"));
@@ -67,18 +67,33 @@ SettingsDialog::SettingsDialog(DbgAdapter* adapter, const QString & settingsPath
     const auto tabs = new QTabWidget(this);
     tabs->addTab(createSignalsTab(), tr("Signals"));
     tabs->addTab(createDisassemblerTab(), tr("Disassembler"));
-    tabs->addTab(createGeneralTab(settingsPath), tr("General"));
+    tabs->addTab(createGeneralTab(), tr("General"));
 
     const auto buttons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Apply | QDialogButtonBox::Cancel, this);
+    for(QAbstractButton* btn : buttons->buttons())
+    {
+        if(auto* push = qobject_cast<QPushButton*>(btn))
+        {
+            push->setAutoDefault(false);
+            push->setDefault(false);
+        }
+    }
     connect(buttons, &QDialogButtonBox::accepted, this, &SettingsDialog::onAccept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    if(auto* applyButton = buttons->button(QDialogButtonBox::Apply))
-        connect(applyButton, &QPushButton::clicked, this, &SettingsDialog::onApply);
+    mApplyButton = buttons->button(QDialogButtonBox::Apply);
+    if(mApplyButton)
+        connect(mApplyButton, &QPushButton::clicked, this, &SettingsDialog::onApply);
 
     const auto mainLayout = new QVBoxLayout(this);
     mainLayout->addWidget(tabs);
     mainLayout->addWidget(buttons);
+
+    if(mAdapter)
+    {
+        connect(mAdapter, &DbgAdapter::stopped, this, &SettingsDialog::updateLastSignalButton, Qt::QueuedConnection);
+        connect(mAdapter, &DbgAdapter::sessionEnded, this, &SettingsDialog::updateLastSignalButton, Qt::QueuedConnection);
+    }
 
     loadSettings();
     Config()->loadWindowGeometry(this);
@@ -97,19 +112,14 @@ QWidget* SettingsDialog::createSignalsTab()
     mSignalSearch->setPlaceholderText(tr("Filter by number, name, or description..."));
     mSignalSearch->setClearButtonEnabled(true);
     connect(mSignalSearch, &QLineEdit::textChanged, this, &SettingsDialog::onSignalFilterTextChanged);
+    connect(mSignalSearch, &QLineEdit::returnPressed, this, &SettingsDialog::onSignalSearchReturnPressed);
 
     mModifiedOnly = new QCheckBox(tr("Modified only"), tab);
     connect(mModifiedOnly, &QCheckBox::toggled, this, &SettingsDialog::onSignalFilterTextChanged);
 
-    const int lastSig = mAdapter ? mAdapter->lastSignal() : 0;
-    const bool hasLastSig = lastSig > 0 && ElfBugIsSignalFilterable(lastSig);
-    mLastSignalButton = new QPushButton(
-        hasLastSig ? tr("Last: %1").arg(linuxSignalName(lastSig)) : tr("Last signal"), tab);
-    mLastSignalButton->setEnabled(hasLastSig);
-    mLastSignalButton->setToolTip(hasLastSig
-                                  ? tr("Jump to the last signal that stopped the debugger (%1)").arg(linuxSignalName(lastSig))
-                                  : tr("No signal has stopped the debugger in the current session"));
+    mLastSignalButton = new QPushButton(tr("Last signal"), tab);
     connect(mLastSignalButton, &QPushButton::clicked, this, &SettingsDialog::onSelectLastSignal);
+    updateLastSignalButton();
 
     mResetSignalsButton = new QPushButton(tr("Reset defaults"), tab);
     connect(mResetSignalsButton, &QPushButton::clicked, this, &SettingsDialog::onResetSignals);
@@ -196,6 +206,18 @@ QWidget* SettingsDialog::createDisassemblerTab()
     interactionLayout->addWidget(mChkPermanentHighlighting);
     interactionLayout->addWidget(mChkNoBranchPreview);
 
+    for(auto* chk :
+            {
+                mChkUppercase, mChkArgumentSpaces, mChkMemorySpaces, mChkTabbedMnemonic,
+                mChkHidePointerSizes, mChkHideNormalSegments, mChkNoHighlightOperands,
+                mChkPermanentHighlighting, mChkNoBranchPreview
+            })
+    {
+        connect(chk, &QCheckBox::toggled, this, &SettingsDialog::updateDirtyState);
+    }
+    connect(mComboValueNotation, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &SettingsDialog::updateDirtyState);
+
     const auto layout = new QVBoxLayout(tab);
     layout->addWidget(formattingGroup);
     layout->addWidget(interactionGroup);
@@ -203,15 +225,21 @@ QWidget* SettingsDialog::createDisassemblerTab()
     return tab;
 }
 
-QWidget* SettingsDialog::createGeneralTab(const QString & settingsPath)
+QWidget* SettingsDialog::createGeneralTab()
 {
     const auto tab = new QWidget(this);
 
     const auto sessionGroup = new QGroupBox(tr("Session"), tab);
     mChkShowAttachConfirmation = new QCheckBox(
-        tr("Ask whether to terminate or detach when opening or attaching while debugging"), sessionGroup);
+        tr("Ask whether to terminate or detach when switching or closing a debuggee"), sessionGroup);
     mChkDetachOnAttach = new QCheckBox(
-        tr("Detach instead of terminating when confirmation is disabled"), sessionGroup);
+        tr("Detach instead of terminating launched processes when confirmation is disabled"), sessionGroup);
+    connect(mChkShowAttachConfirmation, &QCheckBox::toggled, this, [this](const bool checked)
+    {
+        mChkDetachOnAttach->setEnabled(!checked);
+        updateDirtyState();
+    });
+    connect(mChkDetachOnAttach, &QCheckBox::toggled, this, &SettingsDialog::updateDirtyState);
 
     const auto sessionLayout = new QVBoxLayout(sessionGroup);
     sessionLayout->addWidget(mChkShowAttachConfirmation);
@@ -219,12 +247,13 @@ QWidget* SettingsDialog::createGeneralTab(const QString & settingsPath)
 
     const auto memMapGroup = new QGroupBox(tr("Memory Map"), tab);
     mChkListAllPages = new QCheckBox(tr("Show region view instead of section view"), memMapGroup);
+    connect(mChkListAllPages, &QCheckBox::toggled, this, &SettingsDialog::updateDirtyState);
 
     const auto memMapLayout = new QVBoxLayout(memMapGroup);
     memMapLayout->addWidget(mChkListAllPages);
 
     const auto storageGroup = new QGroupBox(tr("Settings File"), tab);
-    const auto pathEdit = new QLineEdit(settingsPath, storageGroup);
+    const auto pathEdit = new QLineEdit(mSettingsPath, storageGroup);
     pathEdit->setReadOnly(true);
     const auto storageLayout = new QFormLayout(storageGroup);
     storageLayout->addRow(tr("INI path:"), pathEdit);
@@ -242,6 +271,7 @@ void SettingsDialog::loadSettings()
     char setting[MAX_SETTING_SIZE] = "";
     BridgeSettingGet("Signals", "Filters", setting);
     mSignalFilters = parseSignalFilterSetting(setting);
+    mSavedSignalFilters = mSignalFilters;
     populateSignalTable();
 
     mChkUppercase->setChecked(ConfigBool("Disassembler", "Uppercase"));
@@ -250,21 +280,68 @@ void SettingsDialog::loadSettings()
     mChkTabbedMnemonic->setChecked(ConfigBool("Disassembler", "TabbedMnemonic"));
     mChkHidePointerSizes->setChecked(ConfigBool("Disassembler", "HidePointerSizes"));
     mChkHideNormalSegments->setChecked(ConfigBool("Disassembler", "HideNormalSegments"));
-    const int notationIndex = mComboValueNotation->findData(static_cast<int>(ConfigUint("Disassembler", "0xPrefixValues")));
+    const duint notation = ConfigUint("Disassembler", "0xPrefixValues");
+    const int notationIndex = notation <= static_cast<duint>(DisasmValueNotationMASM)
+                              ? mComboValueNotation->findData(static_cast<int>(notation))
+                              : -1;
     mComboValueNotation->setCurrentIndex(notationIndex >= 0 ? notationIndex : 0);
     mChkNoHighlightOperands->setChecked(ConfigBool("Disassembler", "NoHighlightOperands"));
     mChkPermanentHighlighting->setChecked(ConfigBool("Disassembler", "PermanentHighlightingMode"));
     mChkNoBranchPreview->setChecked(ConfigBool("Disassembler", "NoBranchDisasmPreview"));
 
-    mChkShowAttachConfirmation->setChecked(ConfigBool("Gui", "ShowAttachConfirmation"));
+    const bool showAttachConfirm = ConfigBool("Gui", "ShowAttachConfirmation");
+    mChkShowAttachConfirmation->setChecked(showAttachConfirm);
     mChkDetachOnAttach->setChecked(ConfigBool("Engine", "DetachOnAttach"));
+    mChkDetachOnAttach->setEnabled(!showAttachConfirm);
     mChkListAllPages->setChecked(ConfigBool("Engine", "ListAllPages"));
+
+    updateDirtyState();
 }
 
-void SettingsDialog::saveSettings()
+bool SettingsDialog::signalsModifiedFromSaved() const
+{
+    for(int sig = 1; sig <= kMaxLinuxSignal; ++sig)
+    {
+        if(ElfBugIsSignalFilterable(sig) && !signalFiltersEqual(mSignalFilters[sig], mSavedSignalFilters[sig]))
+            return true;
+    }
+    return false;
+}
+
+bool SettingsDialog::hasUnsavedChanges() const
+{
+    if(mFlushFailed || signalsModifiedFromSaved())
+        return true;
+
+    const duint notation = ConfigUint("Disassembler", "0xPrefixValues");
+    const duint selectedNotation = static_cast<duint>(mComboValueNotation->currentData().toInt());
+
+    return mChkUppercase->isChecked() != ConfigBool("Disassembler", "Uppercase") ||
+           mChkArgumentSpaces->isChecked() != ConfigBool("Disassembler", "ArgumentSpaces") ||
+           mChkMemorySpaces->isChecked() != ConfigBool("Disassembler", "MemorySpaces") ||
+           mChkTabbedMnemonic->isChecked() != ConfigBool("Disassembler", "TabbedMnemonic") ||
+           mChkHidePointerSizes->isChecked() != ConfigBool("Disassembler", "HidePointerSizes") ||
+           mChkHideNormalSegments->isChecked() != ConfigBool("Disassembler", "HideNormalSegments") ||
+           selectedNotation != notation ||
+           mChkNoHighlightOperands->isChecked() != ConfigBool("Disassembler", "NoHighlightOperands") ||
+           mChkPermanentHighlighting->isChecked() != ConfigBool("Disassembler", "PermanentHighlightingMode") ||
+           mChkNoBranchPreview->isChecked() != ConfigBool("Disassembler", "NoBranchDisasmPreview") ||
+           mChkShowAttachConfirmation->isChecked() != ConfigBool("Gui", "ShowAttachConfirmation") ||
+           mChkDetachOnAttach->isChecked() != ConfigBool("Engine", "DetachOnAttach") ||
+           mChkListAllPages->isChecked() != ConfigBool("Engine", "ListAllPages");
+}
+
+void SettingsDialog::updateDirtyState()
+{
+    if(mApplyButton)
+        mApplyButton->setEnabled(hasUnsavedChanges());
+}
+
+bool SettingsDialog::saveSettings()
 {
     bool tokenizerChanged = false;
     bool guiOptionsChanged = false;
+    const bool signalsChanged = signalsModifiedFromSaved();
 
     saveBoolSetting("Disassembler", "Uppercase", mChkUppercase->isChecked(), tokenizerChanged);
     saveBoolSetting("Disassembler", "ArgumentSpaces", mChkArgumentSpaces->isChecked(), tokenizerChanged);
@@ -282,11 +359,14 @@ void SettingsDialog::saveSettings()
     saveBoolSetting("Engine", "DetachOnAttach", mChkDetachOnAttach->isChecked(), guiOptionsChanged);
     saveBoolSetting("Engine", "ListAllPages", mChkListAllPages->isChecked(), guiOptionsChanged);
 
-    const QString serializedSignals = formatSignalFilterSetting(mSignalFilters);
-    BridgeSettingSet("Signals", "Filters", serializedSignals.toUtf8().constData());
-    BridgeSettingFlush();
+    if(signalsChanged)
+    {
+        const QString serializedSignals = formatSignalFilterSetting(mSignalFilters);
+        BridgeSettingSet("Signals", "Filters", serializedSignals.toUtf8().constData());
+        mSavedSignalFilters = mSignalFilters;
+    }
 
-    if(mAdapter)
+    if(signalsChanged && mAdapter)
         mAdapter->reloadSignalFilters();
 
     if(tokenizerChanged)
@@ -296,8 +376,23 @@ void SettingsDialog::saveSettings()
     }
     if(guiOptionsChanged)
         emit Config()->guiOptionsUpdated();
+    if(tokenizerChanged || guiOptionsChanged)
+        GuiUpdateAllViews();
 
-    GuiUpdateAllViews();
+    if(tokenizerChanged || guiOptionsChanged || signalsChanged || mFlushFailed)
+    {
+        mFlushFailed = !BridgeSettingFlush();
+        if(mFlushFailed)
+        {
+            updateDirtyState();
+            QMessageBox::warning(this, tr("Cannot save settings"),
+                                 tr("Failed to write settings to \"%1\".").arg(mSettingsPath));
+            return false;
+        }
+    }
+
+    updateDirtyState();
+    return true;
 }
 
 void SettingsDialog::populateSignalTable()
@@ -420,6 +515,18 @@ void SettingsDialog::applySignalTableFilter()
     }
 }
 
+void SettingsDialog::updateLastSignalButton()
+{
+    const int lastSig = mAdapter ? mAdapter->lastSignal() : 0;
+    const bool usable = lastSig > 0 && ElfBugIsSignalFilterable(lastSig);
+    mDisplayedLastSignal = usable ? lastSig : 0;
+    mLastSignalButton->setText(usable ? tr("Last: %1").arg(linuxSignalName(lastSig)) : tr("Last signal"));
+    mLastSignalButton->setEnabled(usable);
+    mLastSignalButton->setToolTip(usable
+                                  ? tr("Jump to the last signal that stopped the debugger (%1)").arg(linuxSignalName(lastSig))
+                                  : tr("No signal has stopped the debugger yet"));
+}
+
 void SettingsDialog::onSignalItemChanged(QTableWidgetItem* item)
 {
     if(!item)
@@ -448,6 +555,7 @@ void SettingsDialog::onSignalItemChanged(QTableWidgetItem* item)
     const QSignalBlocker blocker(mSignalTable);
     updateSignalRowVisuals(sig);
     updateSignalSummary();
+    updateDirtyState();
 }
 
 void SettingsDialog::onSignalFilterTextChanged()
@@ -455,9 +563,24 @@ void SettingsDialog::onSignalFilterTextChanged()
     applySignalTableFilter();
 }
 
+void SettingsDialog::onSignalSearchReturnPressed()
+{
+    for(int row = 0; row < mSignalTable->rowCount(); ++row)
+    {
+        if(!mSignalTable->isRowHidden(row))
+        {
+            mSignalTable->selectRow(row);
+            if(auto* item = mSignalTable->item(row, ColName))
+                mSignalTable->scrollToItem(item, QAbstractItemView::PositionAtCenter);
+            mSignalTable->setFocus();
+            return;
+        }
+    }
+}
+
 void SettingsDialog::onSelectLastSignal()
 {
-    const int lastSig = mAdapter ? mAdapter->lastSignal() : 0;
+    const int lastSig = mDisplayedLastSignal;
     if(lastSig < 1 || lastSig > kMaxLinuxSignal)
         return;
 
@@ -491,6 +614,7 @@ void SettingsDialog::onResetSignals()
     }
     updateSignalSummary();
     applySignalTableFilter();
+    updateDirtyState();
 }
 
 void SettingsDialog::applyToSelectedSignals(const bool setBreak, const bool breakVal,
@@ -525,6 +649,7 @@ void SettingsDialog::applyToSelectedSignals(const bool setBreak, const bool brea
         updateSignalRowVisuals(sig);
     }
     updateSignalSummary();
+    updateDirtyState();
 }
 
 void SettingsDialog::resetSelectedSignals()
@@ -547,17 +672,22 @@ void SettingsDialog::resetSelectedSignals()
         updateSignalRowVisuals(sig);
     }
     updateSignalSummary();
+    applySignalTableFilter();
+    updateDirtyState();
 }
 
 void SettingsDialog::onSignalContextMenu(const QPoint & pos)
 {
-    std::vector<int> targets;
+    bool hasTarget = false;
     for(const QModelIndex & idx : mSignalTable->selectionModel()->selectedRows())
     {
         if(!mSignalTable->isRowHidden(idx.row()) && ElfBugIsSignalFilterable(signalForRow(idx.row())))
-            targets.push_back(signalForRow(idx.row()));
+        {
+            hasTarget = true;
+            break;
+        }
     }
-    if(targets.empty())
+    if(!hasTarget)
         return;
 
     QMenu menu(this);
@@ -576,11 +706,13 @@ void SettingsDialog::onSignalContextMenu(const QPoint & pos)
 
 void SettingsDialog::onApply()
 {
-    saveSettings();
+    if(hasUnsavedChanges())
+        saveSettings();
 }
 
 void SettingsDialog::onAccept()
 {
-    saveSettings();
+    if(hasUnsavedChanges() && !saveSettings())
+        return;
     accept();
 }

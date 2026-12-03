@@ -163,6 +163,8 @@ QString linuxSignalDescription(const int signal)
     default:
         if(signal >= 32 && signal < SIGRTMIN)
             return trDesc("C library internal signal");
+        if(signal == 34 && signal >= SIGRTMIN)
+            return trDesc("Real-time signal (quiet by default; reserved by musl)");
         if(signal >= SIGRTMIN && signal <= SIGRTMAX)
             return trDesc("Real-time signal");
         return {};
@@ -213,14 +215,18 @@ SignalFilterTable parseSignalFilterSetting(std::string_view text)
 
         std::string_view parts[4];
         size_t count = 0;
-        while(!entry.empty() && count < 4)
+        bool extraColon = false;
+        while(count < 4)
         {
             const size_t colon = entry.find(':');
             parts[count++] = trimWs(entry.substr(0, colon));
-            entry = colon == std::string_view::npos ? std::string_view{} :
-                    entry.substr(colon + 1);
+            if(colon == std::string_view::npos)
+                break;
+            entry.remove_prefix(colon + 1);
+            if(count == 4)
+                extraColon = true;
         }
-        if(count != 4 || !entry.empty())
+        if(count != 4 || extraColon)
             continue;
 
         const size_t dash = parts[0].find('-');

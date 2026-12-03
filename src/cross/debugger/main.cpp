@@ -29,13 +29,17 @@ int main(int argc, char* argv[])
         Config()->Fonts[fontName] = tableFont;
 
     SettingsStore settings;
-    BridgeSetSettingsProvider(&settings);
     settings.loadIntoConfiguration();
 
-    MainWindow w(settings.filePath());
-    w.show();
-    QDarkApplication::applyDarkTitleBar(&w);
-    const int result = app.exec();
+    int result = 0;
+    {
+        MainWindow w(settings.filePath());
+        BridgeSetSettingsProvider(&settings);
+        Config()->loadWindowGeometry(&w);
+        w.show();
+        QDarkApplication::applyDarkTitleBar(&w);
+        result = app.exec();
+    }
     BridgeSettingFlush();
     BridgeSetSettingsProvider(nullptr);
     return result;
