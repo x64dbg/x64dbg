@@ -1,5 +1,8 @@
 
 #include <atomic>
+#include <charconv>
+#include <cstdio>
+#include <cstring>
 #include <QGuiApplication>
 #include <QClipboard>
 #include <QThread>
@@ -41,24 +44,64 @@ void DbgSetMemoryProvider(MemoryProvider* provider)
 
 // BRIDGE
 
+static std::atomic<SettingsProvider*> gSettings{nullptr};
+
+void BridgeSetSettingsProvider(SettingsProvider* provider)
+{
+    gSettings.store(provider, std::memory_order_release);
+}
+
 bool BridgeSettingGet(const char* section, const char* key, char* value)
 {
-    return false;
+    if(!section || !key || !value)
+        return false;
+    auto* provider = gSettings.load(std::memory_order_acquire);
+    if(!provider)
+        return false;
+    return provider->get(section, key, value, MAX_SETTING_SIZE);
 }
 
 bool BridgeSettingSet(const char* section, const char* key, const char* value)
 {
-    return false;
+    if(!section)
+        return false;
+    auto* provider = gSettings.load(std::memory_order_acquire);
+    if(!provider)
+        return false;
+    return provider->set(section, key, value);
 }
 
 bool BridgeSettingGetUint(const char* section, const char* key, duint* value)
 {
-    return false;
+    if(!section || !key || !value)
+        return false;
+    char setting[MAX_SETTING_SIZE] = "";
+    if(!BridgeSettingGet(section, key, setting))
+        return false;
+    const size_t len = std::strlen(setting);
+    duint parsed = 0;
+    const auto [ptr, ec] = std::from_chars(setting, setting + len, parsed, 16);
+    if(ec != std::errc{} || ptr != setting + len)
+        return false;
+    *value = parsed;
+    return true;
 }
 
 bool BridgeSettingSetUint(const char* section, const char* key, duint value)
 {
-    return false;
+    if(!section || !key)
+        return false;
+    char setting[32] = "";
+    std::snprintf(setting, sizeof(setting), "%llX", static_cast<unsigned long long>(value));
+    return BridgeSettingSet(section, key, setting);
+}
+
+bool BridgeSettingFlush()
+{
+    auto* provider = gSettings.load(std::memory_order_acquire);
+    if(!provider)
+        return false;
+    return provider->flush();
 }
 
 const wchar_t* BridgeUserDirectory()

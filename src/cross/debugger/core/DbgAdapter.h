@@ -83,6 +83,7 @@ public:
     [[nodiscard]] bool isActive() const;
     [[nodiscard]] bool isPaused() const;
     [[nodiscard]] bool isEngineLoaded() const { return mDebugger != nullptr; }
+    [[nodiscard]] int lastSignal() const { return mLastSignal.load(std::memory_order_relaxed); }
 
     bool toggleBreakpoint(duint addr);
     [[nodiscard]] bool hasBreakpoint(duint addr) const;
@@ -158,6 +159,7 @@ private:
     void dumpChunk(const std::shared_ptr<DumpJob> & job);
 
     ElfBugDebugger* mDebugger = nullptr;
+    std::atomic<int> mLastSignal{0};
     RefreshGate mThreadListGate;
     RefreshGate mMemoryMapGate;
     std::atomic<bool> mMemoryMapSectionView{false};

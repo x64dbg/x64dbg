@@ -831,6 +831,20 @@ TEST_CASE("C API sets and reads signal filters before a session starts", "[api][
     ElfBugResetSignalFilters(dbg.get());
     REQUIRE(ElfBugGetSignalFilter(dbg.get(), SIGUSR1, &filter));
     REQUIRE((filter.stop && filter.log && filter.pass));
+
+    REQUIRE(ElfBugIsSignalFilterable(SIGUSR1));
+    REQUIRE_FALSE(ElfBugIsSignalFilterable(SIGKILL));
+    REQUIRE_FALSE(ElfBugIsSignalFilterable(SIGSTOP));
+    REQUIRE_FALSE(ElfBugIsSignalFilterable(0));
+    REQUIRE_FALSE(ElfBugIsSignalFilterable(65));
+
+    REQUIRE(ElfBugGetDefaultSignalFilter(SIGCHLD, &filter));
+    REQUIRE((!filter.stop && !filter.log && filter.pass));
+    REQUIRE(ElfBugGetDefaultSignalFilter(SIGSEGV, &filter));
+    REQUIRE((filter.stop && filter.log && filter.pass));
+    REQUIRE_FALSE(ElfBugGetDefaultSignalFilter(0, &filter));
+    REQUIRE_FALSE(ElfBugGetDefaultSignalFilter(65, &filter));
+    REQUIRE_FALSE(ElfBugGetDefaultSignalFilter(SIGUSR1, nullptr));
 }
 
 TEST_CASE("C API reports a filtered signal that is logged", "[api][signalfilter]")

@@ -119,6 +119,10 @@ MemoryMapView::MemoryMapView(DbgAdapter* adapter, QWidget* parent)
     connect(this, &AbstractTableView::enterPressedSignal, this, &MemoryMapView::onFollow);
     connect(this, &AbstractStdTable::selectionChanged, this, &MemoryMapView::onSelectionChanged);
     connect(this, &AbstractStdTable::sortChangedSignal, this, &MemoryMapView::restoreSelection);
+    connect(Config(), &Configuration::guiOptionsUpdated, this, [this]
+    {
+        mAdapter->setMemoryMapSectionView(!ConfigBool("Engine", "ListAllPages"));
+    });
 
     mAdapter->setMemoryMapSectionView(!ConfigBool("Engine", "ListAllPages"));
 }
@@ -376,7 +380,8 @@ void MemoryMapView::onSwitchView()
 {
     const bool listAllPages = !ConfigBool("Engine", "ListAllPages");
     Config()->setBool("Engine", "ListAllPages", listAllPages);
-    Config()->writeBools();
+    BridgeSettingSetUint("Engine", "ListAllPages", listAllPages ? 1 : 0);
+    BridgeSettingFlush();
     setSingleSelection(0);
     setTableOffset(0);
     mAdapter->setMemoryMapSectionView(!listAllPages);

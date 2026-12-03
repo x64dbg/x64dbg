@@ -16,9 +16,11 @@
 #include <QToolBar>
 
 #include "core/LinuxArchitecture.h"
+#include "core/SettingsStore.h"
 #include "gui/AttachDialog.h"
 #include "gui/CPUStack.h"
 #include "gui/MemoryMapView.h"
+#include "gui/SettingsDialog.h"
 #include "gui/ThreadView.h"
 
 namespace
@@ -29,12 +31,14 @@ namespace
     LinuxArchitecture gArch;
 }
 
-MainWindow::MainWindow(QWidget* parent)
-    : QMainWindow(parent)
+MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
+    : QMainWindow(parent),
+      mSettingsPath(settingsPath.isEmpty() ? SettingsStore::defaultFilePath() : settingsPath)
 {
     setWindowTitle("x64dbg");
     setWindowIcon(DIcon("bug"));
     resize(1200, 800);
+    Config()->loadWindowGeometry(this);
 
     mAdapter = new DbgAdapter(this);
 
@@ -95,6 +99,10 @@ MainWindow::MainWindow(QWidget* parent)
     actionBp->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     mCpuTab->addAction(actionBp);
 
+    const auto menuOptions = menuBar()->addMenu(tr("&Options"));
+    const auto actionPreferences = menuOptions->addAction(DIcon("settings"), tr("&Preferences"), this, &MainWindow::onPreferences);
+    actionPreferences->setShortcut(ConfigShortcut("OptionsPreferences"));
+
     statusBar()->showMessage(tr("Ready"));
 }
 
@@ -116,6 +124,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
         event->ignore();
         return;
     }
+    Config()->saveWindowGeometry(this);
     QMainWindow::closeEvent(event);
 }
 
@@ -160,8 +169,13 @@ bool MainWindow::endCurrentSession()
 
         detachOnAttach = code == QMessageBox::No;
         Config()->setBool("Engine", "DetachOnAttach", detachOnAttach);
+        BridgeSettingSetUint("Engine", "DetachOnAttach", detachOnAttach ? 1 : 0);
         if(remember->isChecked())
+        {
             Config()->setBool("Gui", "ShowAttachConfirmation", false);
+            BridgeSettingSetUint("Gui", "ShowAttachConfirmation", 0);
+        }
+        BridgeSettingFlush();
     }
     else
         detachOnAttach = mAttachedSession || ConfigBool("Engine", "DetachOnAttach");
@@ -462,6 +476,12 @@ void MainWindow::onDetach()
         return;
     }
     detachDebugThread();
+}
+
+void MainWindow::onPreferences()
+{
+    SettingsDialog dialog(mAdapter, mSettingsPath, this);
+    dialog.exec();
 }
 
 void MainWindow::onContinue()
