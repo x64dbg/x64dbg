@@ -525,14 +525,13 @@ extern "C" {
     {
         if(!dbg)
             return 0;
+        if(!list || capacity == 0)
+            return static_cast<uint32_t>(dbg->BreakpointCount());
         const auto bps = dbg->Breakpoints();
         const auto count = static_cast<uint32_t>(bps.size());
-        if(list)
-        {
-            const uint32_t n = std::min(count, capacity);
-            for(uint32_t i = 0; i < n; ++i)
-                list[i] = toApiBreakpoint(bps[i]);
-        }
+        const uint32_t n = std::min(count, capacity);
+        for(uint32_t i = 0; i < n; ++i)
+            list[i] = toApiBreakpoint(bps[i]);
         return count;
     }
 

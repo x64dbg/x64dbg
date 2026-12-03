@@ -106,6 +106,11 @@ namespace ElfBug
             restoreSourceByte(tid);
         if(mStepResume.active && mStepResume.tid == tid)
             cancelStepResume();
+        for(const auto & silent : mSilentStepOffs)
+        {
+            if(silent.tid == tid && silent.ownsInternal)
+                releaseInternalBreakpoint(silent.address);
+        }
         std::erase_if(mSilentStepOffs, [tid](const SilentStepOff & silent) { return silent.tid == tid; });
 
         cbExitThread(tid);
@@ -129,6 +134,11 @@ namespace ElfBug
         if(mThread)
             mThread->ClearSingleStep();
 
+        for(const auto & silent : mSilentStepOffs)
+        {
+            if(silent.ownsInternal && mProcess)
+                mProcess->ForgetInternalBreakpoint(silent.address);
+        }
         mSilentStepOffs.clear();
         mPendingStops.clear();
         mUnregisteredRunning.clear();
@@ -148,14 +158,14 @@ namespace ElfBug
 
         if(mStepOver.active)
         {
-            if(mStepOver.planted && mProcess)
+            if(mProcess)
                 mProcess->ForgetInternalBreakpoint(mStepOver.target);
             mStepOver = {};
         }
 
         if(mStepResume.active)
         {
-            if(mStepResume.planted && mProcess)
+            if(mProcess)
                 mProcess->ForgetInternalBreakpoint(mStepResume.address);
             mStepResume = {};
         }

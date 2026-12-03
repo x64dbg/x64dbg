@@ -66,6 +66,7 @@ namespace ElfBug
             return true;
 
         std::unordered_set<pid_t> timedOut;
+        std::unordered_set<pid_t> drainedTraps;
         bool rejectedExec = false;
 
         for(;;)
@@ -244,6 +245,25 @@ namespace ElfBug
                     continue;
                 }
 
+                // Linux checks PTRACE_INTERRUPT before dequeue_signal() in get_signal().
+                // If this thread already hit our int3, continue it once inside get_signal()
+                // so the queued SIGTRAP is reaped and rewound before any breakpoint disarm.
+                if(stop.kind == StopKind::Interrupt && !thread->IsSingleStepping() &&
+                        drainedTraps.count(tid) == 0 && readRegisters(thread))
+                {
+                    const uint64_t rip = thread->registers.Rip();
+                    if(rip > 0 && mProcess->HasBreakpoint(rip - 1) &&
+                            procfs::HasPendingSignal(tgid, tid, SIGTRAP))
+                    {
+                        drainedTraps.insert(tid);
+                        if(ptraceCont(tid))
+                        {
+                            waiting.insert(tid);
+                            continue;
+                        }
+                    }
+                }
+
                 const bool ownReason = stop.kind == StopKind::Trap || stop.kind == StopKind::Signal;
                 {
                     std::unique_lock lock(mProcessMutex);
@@ -346,7 +366,18 @@ namespace ElfBug
                 if(!thread || thread->IsRunning() || thread->IsSuspended())
                     continue;
 
-                if(continueWith(tid, thread->TakePendingSignal()))
+                if(thread->IsSingleStepping())
+                {
+                    const OwedSignal delivered = resolveForDelivery(thread->TakePendingSignal());
+                    restoreSignalInfo(tid, delivered);
+                    if(delivered.Signal() != 0)
+                        thread->SetStepsPushf(false);
+                    if(thread->StepInto(delivered.Signal()))
+                        thread->SetRunning(true);
+                    else
+                        contError = errno;
+                }
+                else if(continueWith(tid, thread->TakePendingSignal()))
                     thread->SetRunning(true);
                 else
                     contError = errno;

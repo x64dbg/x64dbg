@@ -591,7 +591,6 @@ void MainWindow::onToggleBreakpoint()
     const duint addr = mDisassembly->rvaToVa(mDisassembly->getInitialSelection());
     if(!mAdapter->toggleBreakpoint(addr))
         onLogMessage(QString("[x64dbg] Failed to toggle breakpoint at 0x%1").arg(addr, 0, 16));
-    mDisassembly->reloadData();
 }
 
 void MainWindow::showInCpu(QWidget* focus)

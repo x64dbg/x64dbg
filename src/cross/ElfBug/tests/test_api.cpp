@@ -870,7 +870,9 @@ TEST_CASE("C API reports a filtered signal that is logged", "[api][signalfilter]
 TEST_CASE("C API lists, toggles, and resets hit counts for breakpoints", "[api][breakpoint]")
 {
     REQUIRE(ElfBugGetBreakpoints(nullptr, nullptr, 0) == 0);
+    REQUIRE(ElfBugBreakpointList(nullptr).empty());
     REQUIRE_FALSE(ElfBugHasBreakpoint(nullptr, 0x1000));
+    REQUIRE_FALSE(ElfBugIsBreakpointEffective(nullptr, 0x1000));
     REQUIRE_FALSE(ElfBugSetBreakpointEnabled(nullptr, 0x1000, false));
     REQUIRE_FALSE(ElfBugResetBreakpointHitCount(nullptr, 0x1000));
 
@@ -888,17 +890,29 @@ TEST_CASE("C API lists, toggles, and resets hit counts for breakpoints", "[api][
     REQUIRE(ElfBugHasBreakpoint(s.dbg, hitMe));
     REQUIRE(ElfBugIsBreakpointEffective(s.dbg, hitMe));
 
-    // Short-buffer query returns total count while writing only up to capacity.
-    ElfBugBreakpointInfo one{};
-    REQUIRE(ElfBugGetBreakpoints(s.dbg, &one, 1) == 2);
-    REQUIRE(one.address == hitMe);
-    REQUIRE(one.type == ElfBugBreakpoint_Software);
-    REQUIRE(one.enabled);
-    REQUIRE_FALSE(one.singleshot);
-    REQUIRE(one.hit_count == 0);
+    // Count-only queries (null buffer or zero capacity) return total without writing.
+    REQUIRE(ElfBugGetBreakpoints(s.dbg, nullptr, 10) == 2);
+    ElfBugBreakpointInfo buf[2] = {};
+    buf[0].address = 0xDEADBEEFULL;
+    buf[1].address = 0xCAFEBABEULL;
+    REQUIRE(ElfBugGetBreakpoints(s.dbg, buf, 0) == 2);
+    REQUIRE(buf[0].address == 0xDEADBEEFULL);
+    REQUIRE(buf[1].address == 0xCAFEBABEULL);
 
-    // Disable secondAddr before continuing so only hit_me traps.
+    // Short-buffer query returns total count while leaving sentinel slot untouched.
+    REQUIRE(ElfBugGetBreakpoints(s.dbg, buf, 1) == 2);
+    REQUIRE(buf[0].address == hitMe);
+    REQUIRE(buf[0].type == ElfBugBreakpoint_Software);
+    REQUIRE(buf[0].enabled);
+    REQUIRE_FALSE(buf[0].singleshot);
+    REQUIRE(buf[0].hit_count == 0);
+    REQUIRE(buf[1].address == 0xCAFEBABEULL);
+
+    // Disable secondAddr before continuing; setting on an existing disabled BP fails.
     REQUIRE(ElfBugSetBreakpointEnabled(s.dbg, secondAddr, false));
+    REQUIRE(ElfBugSetBreakpointEnabled(s.dbg, secondAddr, false));
+    REQUIRE_FALSE(ElfBugSetBreakpointEnabled(s.dbg, hitMe + 0x100, false));
+    REQUIRE_FALSE(ElfBugSetBreakpoint(s.dbg, secondAddr));
     REQUIRE(ElfBugHasBreakpoint(s.dbg, secondAddr));
     REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, secondAddr));
 
@@ -914,19 +928,38 @@ TEST_CASE("C API lists, toggles, and resets hit counts for breakpoints", "[api][
     REQUIRE_FALSE(list[1].enabled);
     REQUIRE(list[1].hit_count == 0);
 
+    // Delete a disabled breakpoint and re-enable hitMe after disabling it.
+    REQUIRE(ElfBugDeleteBreakpoint(s.dbg, secondAddr));
+    REQUIRE_FALSE(ElfBugHasBreakpoint(s.dbg, secondAddr));
+    REQUIRE(ElfBugBreakpointList(s.dbg).size() == 1);
+
+    REQUIRE(ElfBugSetBreakpointEnabled(s.dbg, hitMe, false));
+    REQUIRE(ElfBugHasBreakpoint(s.dbg, hitMe));
+    REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, hitMe));
     REQUIRE(ElfBugResetBreakpointHitCount(s.dbg, hitMe));
     REQUIRE_FALSE(ElfBugResetBreakpointHitCount(s.dbg, hitMe + 0x100));
     list = ElfBugBreakpointList(s.dbg);
     REQUIRE(list[0].hit_count == 0);
 
-    REQUIRE(ElfBugSetBreakpointEnabled(s.dbg, hitMe, false));
-    REQUIRE(ElfBugHasBreakpoint(s.dbg, hitMe));
-    REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, hitMe));
+    // Re-enabling via C API makes the second call to hit_me trap again.
+    REQUIRE(ElfBugSetBreakpointEnabled(s.dbg, hitMe, true));
+    REQUIRE(ElfBugSetBreakpointEnabled(s.dbg, hitMe, true));
+    REQUIRE(ElfBugIsBreakpointEffective(s.dbg, hitMe));
 
+    s.events.breakpointAddress = 0;
+    ElfBugContinue(s.dbg);
+    REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress == hitMe; }));
+    list = ElfBugBreakpointList(s.dbg);
+    REQUIRE(list.size() == 1);
+    REQUIRE(list[0].hit_count == 1);
+
+    REQUIRE(ElfBugSetBreakpointEnabled(s.dbg, hitMe, false));
     ElfBugContinue(s.dbg);
     REQUIRE(s.WaitForExit());
+    REQUIRE(s.events.exitCode == 0);
 
     // After session exit, no breakpoints are reported.
     REQUIRE(ElfBugBreakpointList(s.dbg).empty());
     REQUIRE_FALSE(ElfBugHasBreakpoint(s.dbg, hitMe));
+    REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, hitMe));
 }

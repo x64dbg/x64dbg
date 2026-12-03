@@ -1,4 +1,5 @@
 #include <ElfBug/process/Process.h>
+#include <limits>
 
 namespace ElfBug
 {
@@ -13,41 +14,36 @@ namespace ElfBug
         return MemWriteRaw(address, &byte, 1);
     }
 
-    bool Process::SetBreakpoint(const uint64_t address, const bool singleshot)
+    bool Process::SetBreakpoint(const uint64_t address, const bool singleshot, const bool armNow)
     {
         std::unique_lock lock(mBreakpointMutex);
-        return setBreakpointLocked(address, singleshot, false) != nullptr;
+        return setBreakpointLocked(address, singleshot, false, armNow) != nullptr;
     }
 
-    bool Process::SetInternalBreakpoint(const uint64_t address)
+    bool Process::SetInternalBreakpoint(const uint64_t address, const bool armNow)
     {
         std::unique_lock lock(mBreakpointMutex);
-        return setBreakpointLocked(address, false, true) != nullptr;
+        return setBreakpointLocked(address, false, true, armNow) != nullptr;
     }
 
     bool Process::ReleaseInternalBreakpoint(const uint64_t address)
     {
         std::unique_lock lock(mBreakpointMutex);
         const auto it = mBreakpoints.find(address);
-        if(it == mBreakpoints.end())
+        if(it == mBreakpoints.end() || it->second.internalRefs == 0)
             return false;
 
         SoftwareBreakpoint & bp = it->second;
-        if(!bp.user)
-        {
-            if(bp.info.armed && !pokeByte(address, bp.info.savedByte))
-                return false;
-            mBreakpoints.erase(it);
-            return true;
-        }
-
-        if(!bp.info.enabled && bp.info.armed)
+        const bool keepArmed = bp.internalRefs > 1 || (bp.user && bp.info.enabled);
+        if(!keepArmed && bp.info.armed)
         {
             if(!pokeByte(address, bp.info.savedByte))
                 return false;
             bp.info.armed = false;
         }
-        bp.internal = false;
+        --bp.internalRefs;
+        if(!bp.user && bp.internalRefs == 0)
+            mBreakpoints.erase(it);
         return true;
     }
 
@@ -55,30 +51,15 @@ namespace ElfBug
     {
         std::unique_lock lock(mBreakpointMutex);
         const auto it = mBreakpoints.find(address);
-        if(it == mBreakpoints.end())
+        if(it == mBreakpoints.end() || it->second.internalRefs == 0)
             return false;
-        it->second.internal = false;
-        if(!it->second.user)
+        --it->second.internalRefs;
+        if(!it->second.user && it->second.internalRefs == 0)
             mBreakpoints.erase(it);
         return true;
     }
 
-    bool Process::MarkBreakpointInternal(const uint64_t address)
-    {
-        std::unique_lock lock(mBreakpointMutex);
-        const auto it = mBreakpoints.find(address);
-        if(it == mBreakpoints.end())
-            return false;
-        it->second.user = false;
-        it->second.internal = true;
-        it->second.info.enabled = false;
-        it->second.info.singleshot = false;
-        it->second.info.hitCount = 0;
-        it->second.callback = {};
-        return true;
-    }
-
-    bool Process::SetBreakpointEnabled(const uint64_t address, const bool enabled, const bool keepInternal)
+    bool Process::SetBreakpointEnabled(const uint64_t address, const bool enabled, const bool armNow)
     {
         std::unique_lock lock(mBreakpointMutex);
         const auto it = mBreakpoints.find(address);
@@ -95,34 +76,28 @@ namespace ElfBug
                 uint8_t savedByte = 0;
                 if(!MemReadRaw(address, &savedByte, 1))
                     return false;
-                if(!pokeByte(address, kInt3))
-                    return false;
+                if(armNow)
+                {
+                    if(!pokeByte(address, kInt3))
+                        return false;
+                    bp.info.armed = true;
+                }
                 bp.info.savedByte = savedByte;
-                bp.info.armed = true;
             }
             bp.info.enabled = true;
-            bp.internal = false;
             return true;
         }
 
-        if(keepInternal)
-        {
-            bp.info.enabled = false;
-            bp.internal = true;
-            return true;
-        }
-
-        if(!bp.info.enabled && !bp.internal && !bp.info.armed)
+        if(!bp.info.enabled)
             return true;
 
-        if(bp.info.armed)
+        if(bp.internalRefs == 0 && bp.info.armed)
         {
             if(!pokeByte(address, bp.info.savedByte))
                 return false;
             bp.info.armed = false;
         }
         bp.info.enabled = false;
-        bp.internal = false;
         return true;
     }
 
@@ -136,34 +111,48 @@ namespace ElfBug
         return true;
     }
 
-    SoftwareBreakpoint* Process::setBreakpointLocked(const uint64_t address, const bool singleshot, const bool internal)
+    SoftwareBreakpoint* Process::setBreakpointLocked(const uint64_t address, const bool singleshot,
+            const bool internal, const bool armNow)
     {
         if(const auto it = mBreakpoints.find(address); it != mBreakpoints.end())
         {
             SoftwareBreakpoint & bp = it->second;
             if(internal)
             {
-                if(bp.internal)
-                    return nullptr;
                 if(!bp.info.armed)
                 {
                     uint8_t savedByte = 0;
                     if(!MemReadRaw(address, &savedByte, 1))
                         return nullptr;
-                    if(!pokeByte(address, kInt3))
-                        return nullptr;
+                    if(armNow)
+                    {
+                        if(!pokeByte(address, kInt3))
+                            return nullptr;
+                        bp.info.armed = true;
+                    }
                     bp.info.savedByte = savedByte;
-                    bp.info.armed = true;
                 }
-                bp.internal = true;
+                ++bp.internalRefs;
                 return &bp;
             }
 
             if(bp.user)
                 return nullptr;
 
+            if(!bp.info.armed)
+            {
+                uint8_t savedByte = 0;
+                if(!MemReadRaw(address, &savedByte, 1))
+                    return nullptr;
+                if(armNow)
+                {
+                    if(!pokeByte(address, kInt3))
+                        return nullptr;
+                    bp.info.armed = true;
+                }
+                bp.info.savedByte = savedByte;
+            }
             bp.user = true;
-            bp.internal = false;
             bp.info.enabled = true;
             bp.info.singleshot = singleshot;
             bp.info.hitCount = 0;
@@ -174,7 +163,7 @@ namespace ElfBug
         if(!MemReadRaw(address, &savedByte, 1))
             return nullptr;
 
-        if(!pokeByte(address, kInt3))
+        if(armNow && !pokeByte(address, kInt3))
             return nullptr;
 
         SoftwareBreakpoint & bp = mBreakpoints[address];
@@ -182,18 +171,19 @@ namespace ElfBug
         bp.info.type = BreakpointType::Software;
         bp.info.singleshot = singleshot;
         bp.info.enabled = !internal;
-        bp.info.armed = true;
+        bp.info.armed = armNow;
         bp.info.hitCount = 0;
         bp.info.savedByte = savedByte;
         bp.user = !internal;
-        bp.internal = internal;
+        bp.internalRefs = internal ? 1u : 0u;
         return &bp;
     }
 
-    bool Process::SetBreakpoint(const uint64_t address, const BreakpointCallback & cbBreakpoint, const bool singleshot)
+    bool Process::SetBreakpoint(const uint64_t address, const BreakpointCallback & cbBreakpoint,
+                                const bool singleshot, const bool armNow)
     {
         std::unique_lock lock(mBreakpointMutex);
-        SoftwareBreakpoint* bp = setBreakpointLocked(address, singleshot, false);
+        SoftwareBreakpoint* bp = setBreakpointLocked(address, singleshot, false, armNow);
         if(!bp)
             return false;
 
@@ -205,11 +195,21 @@ namespace ElfBug
     {
         std::unique_lock lock(mBreakpointMutex);
         const auto it = mBreakpoints.find(address);
-        if(it == mBreakpoints.end())
+        if(it == mBreakpoints.end() || !it->second.user)
             return false;
 
-        const BreakpointInfo & info = it->second.info;
-        if(info.armed && !pokeByte(address, info.savedByte))
+        SoftwareBreakpoint & bp = it->second;
+        if(bp.internalRefs > 0)
+        {
+            bp.user = false;
+            bp.info.enabled = false;
+            bp.info.singleshot = false;
+            bp.info.hitCount = 0;
+            bp.callback = {};
+            return true;
+        }
+
+        if(bp.info.armed && !pokeByte(address, bp.info.savedByte))
             return false;
 
         mBreakpoints.erase(it);
@@ -253,9 +253,14 @@ namespace ElfBug
         if(it == mBreakpoints.end() || it->second.info.armed || !it->second.Active())
             return false;
 
+        uint8_t savedByte = 0;
+        if(!MemReadRaw(address, &savedByte, 1))
+            return false;
+
         if(!pokeByte(address, kInt3))
             return false;
 
+        it->second.info.savedByte = savedByte;
         it->second.info.armed = true;
         return true;
     }
@@ -272,7 +277,7 @@ namespace ElfBug
         for(auto it = mBreakpoints.begin(); it != mBreakpoints.end();)
         {
             SoftwareBreakpoint & bp = it->second;
-            bp.internal = false;
+            bp.internalRefs = 0;
             bp.info.armed = false;
             bp.info.savedByte = 0;
 
@@ -293,6 +298,10 @@ namespace ElfBug
                 bp.info.savedByte = savedByte;
                 bp.info.armed = true;
             }
+            else
+            {
+                bp.info.enabled = false;
+            }
             ++it;
         }
     }
@@ -311,7 +320,8 @@ namespace ElfBug
         if(it == mBreakpoints.end() || !it->second.user || !it->second.info.enabled)
             return false;
 
-        ++it->second.info.hitCount;
+        if(it->second.info.hitCount < std::numeric_limits<uint32_t>::max())
+            ++it->second.info.hitCount;
         info = it->second.info;
         callback = it->second.callback;
         return true;
@@ -338,11 +348,31 @@ namespace ElfBug
         return it != mBreakpoints.end() && it->second.user && it->second.info.enabled;
     }
 
+    bool Process::WillDisarmOnUserDisable(const uint64_t address) const
+    {
+        std::shared_lock lock(mBreakpointMutex);
+        const auto it = mBreakpoints.find(address);
+        return it != mBreakpoints.end() && it->second.user && it->second.info.armed && it->second.internalRefs == 0;
+    }
+
     bool Process::HasBreakpointCallback(const uint64_t address) const
     {
         std::shared_lock lock(mBreakpointMutex);
         const auto it = mBreakpoints.find(address);
         return it != mBreakpoints.end() && it->second.user && it->second.callback;
+    }
+
+    size_t Process::UserBreakpointCount() const
+    {
+        std::shared_lock lock(mBreakpointMutex);
+        size_t count = 0;
+        for(const auto & [address, bp] : mBreakpoints)
+        {
+            (void)address;
+            if(bp.user)
+                ++count;
+        }
+        return count;
     }
 
     std::vector<BreakpointInfo> Process::UserBreakpoints() const

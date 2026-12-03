@@ -39,13 +39,12 @@ namespace ElfBug
         bool MemWriteRaw(uint64_t address, const void* buffer, size_t size, size_t* bytesWritten = nullptr);
         [[nodiscard]] bool MemIsValidPtr(uint64_t address) const;
 
-        bool SetBreakpoint(uint64_t address, bool singleshot = false);
-        bool SetBreakpoint(uint64_t address, const BreakpointCallback & cbBreakpoint, bool singleshot = false);
-        bool SetInternalBreakpoint(uint64_t address);
+        bool SetBreakpoint(uint64_t address, bool singleshot = false, bool armNow = true);
+        bool SetBreakpoint(uint64_t address, const BreakpointCallback & cbBreakpoint, bool singleshot = false, bool armNow = true);
+        bool SetInternalBreakpoint(uint64_t address, bool armNow = true);
         bool ReleaseInternalBreakpoint(uint64_t address);
         bool ForgetInternalBreakpoint(uint64_t address);
-        bool MarkBreakpointInternal(uint64_t address);
-        bool SetBreakpointEnabled(uint64_t address, bool enabled, bool keepInternal = false);
+        bool SetBreakpointEnabled(uint64_t address, bool enabled, bool armNow = true);
         bool ResetBreakpointHitCount(uint64_t address);
         bool DeleteBreakpoint(uint64_t address);
 
@@ -64,7 +63,10 @@ namespace ElfBug
         // True when any user breakpoint record exists at address (enabled or disabled).
         [[nodiscard]] bool HasUserBreakpoint(uint64_t address) const;
         [[nodiscard]] bool IsUserBreakpointEnabled(uint64_t address) const;
+        // True when disabling or deleting the user breakpoint at address will unpatch an armed byte.
+        [[nodiscard]] bool WillDisarmOnUserDisable(uint64_t address) const;
         [[nodiscard]] bool HasBreakpointCallback(uint64_t address) const;
+        [[nodiscard]] size_t UserBreakpointCount() const;
         [[nodiscard]] std::vector<BreakpointInfo> UserBreakpoints() const;
         // Increments hitCount and copies out what a hit needs so the callback runs without holding the lock.
         [[nodiscard]] bool TakeBreakpointDispatch(uint64_t address, BreakpointInfo & info, BreakpointCallback & callback);
@@ -77,7 +79,7 @@ namespace ElfBug
         // Guards mBreakpoints; accessed from both the tracer and caller threads.
         mutable std::shared_mutex mBreakpointMutex;
         SoftwareBreakpointMap mBreakpoints;
-        SoftwareBreakpoint* setBreakpointLocked(uint64_t address, bool singleshot, bool internal);
+        SoftwareBreakpoint* setBreakpointLocked(uint64_t address, bool singleshot, bool internal, bool armNow);
         bool pokeByte(uint64_t address, uint8_t byte);
         BreakpointInfo* findSoftwareBreakpoint(uint64_t address);
         void unpatchBreakpointBytesLocked(uint64_t address, void* buffer, size_t size) const;

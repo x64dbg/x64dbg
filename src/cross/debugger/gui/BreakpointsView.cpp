@@ -23,7 +23,7 @@ namespace
 BreakpointsView::BreakpointsView(Architecture* architecture, DbgAdapter* adapter, QWidget* parent)
     : StdTable(parent)
     , mAdapter(adapter)
-    , mDisasm(std::make_unique<QZydis>(ConfigUint("Disassembler", "MaxModuleSize"), architecture))
+    , mDisasm(std::make_unique<QZydis>(static_cast<int>(ConfigUint("Disassembler", "MaxModuleSize")), architecture))
 {
     auto charWidth = [this](const int count)
     {
@@ -35,7 +35,7 @@ BreakpointsView::BreakpointsView(Architecture* architecture, DbgAdapter* adapter
     addColumnAt(charWidth(10), tr("State"), true);
     addColumnAt(charWidth(32), tr("Disassembly"), true);
     addColumnAt(charWidth(6), tr("Hits"), true, "", SortBy::AsInt);
-    addColumnAt(0, tr("Name"), true);
+    addColumnAt(charWidth(20), tr("Name"), true);
     enableMultiSelection(true);
 
     setupContextMenu();
@@ -55,7 +55,7 @@ BreakpointsView::BreakpointsView(Architecture* architecture, DbgAdapter* adapter
 
     Initialize();
 
-    new DisassemblyPopup(this, architecture);
+    mDisassemblyPopup = new DisassemblyPopup(this, architecture);
 }
 
 void BreakpointsView::setupContextMenu()
@@ -178,6 +178,7 @@ void BreakpointsView::updateColors()
     mCipColor = ConfigColor("ThreadCurrentColor");
     if(mDisasm)
     {
+        ZydisTokenizer::UpdateColors();
         mDisasm->UpdateConfig();
         refreshDisassembly();
     }
@@ -350,13 +351,9 @@ void BreakpointsView::onBreakpointsUpdated(const QVector<DbgBreakpointInfo> & br
         }
     }
 
-    reloadData();
-
     const duint rowCount = getRowCount();
     if(rowCount == 0)
     {
-        mHasSelectedBp = false;
-        setSingleSelection(0);
         setTableOffset(0);
     }
     else
@@ -365,7 +362,28 @@ void BreakpointsView::onBreakpointsUpdated(const QVector<DbgBreakpointInfo> & br
         const duint maxOffset = (viewable > 0 && rowCount > viewable) ? (rowCount - viewable + 1) : 0;
         if(getTableOffset() > maxOffset)
             setTableOffset(maxOffset);
+    }
 
+    reloadData();
+
+    if(mDisassemblyPopup && mDisassemblyPopup->getAddress() != 0)
+    {
+        const duint popupAddr = mDisassemblyPopup->getAddress();
+        const bool stillPresent = std::any_of(mRows.begin(), mRows.end(), [popupAddr](const RowEntry & e)
+        {
+            return e.isBreakpoint && e.bp.address == popupAddr;
+        });
+        if(!stillPresent)
+            mDisassemblyPopup->hide();
+    }
+
+    if(rowCount == 0)
+    {
+        mHasSelectedBp = false;
+        setSingleSelection(0);
+    }
+    else
+    {
         if(hadSelectedBp)
         {
             duint found = rowCount;
@@ -411,14 +429,16 @@ void BreakpointsView::onBreakpointsUpdated(const QVector<DbgBreakpointInfo> & br
 
 void BreakpointsView::onSessionEnded()
 {
+    if(mDisassemblyPopup)
+        mDisassemblyPopup->hide();
     mRip = 0;
     mHasSelectedBp = false;
     mSelectedAddr = 0;
     mRows.clear();
     mRichDisasm.clear();
     setRowCount(0);
-    setSingleSelection(0);
     setTableOffset(0);
+    setSingleSelection(0);
     reloadData();
 }
 
@@ -480,30 +500,27 @@ void BreakpointsView::onFollow()
 
 void BreakpointsView::onRemove()
 {
-    if(!mAdapter->isActive())
+    if(!mAdapter->isActive() || mRows.empty())
         return;
     QVector<duint> addresses;
-    for(const duint row : getSelection())
-    {
-        if(isValidBp(row))
-            addresses.push_back(rowEntry(row).bp.address);
-    }
+    for(const duint row : selectedBpRows())
+        addresses.push_back(rowEntry(row).bp.address);
     for(const duint addr : addresses)
         mAdapter->deleteBreakpoint(addr);
 }
 
 void BreakpointsView::onToggleEnabled()
 {
-    if(!mAdapter->isActive())
+    if(!mAdapter->isActive() || mRows.empty())
         return;
     const duint primaryRow = primarySelectedBpRow();
     if(primaryRow >= getRowCount())
         return;
     const bool targetEnabled = !rowEntry(primaryRow).bp.enabled;
     QVector<duint> addresses;
-    for(const duint row : getSelection())
+    for(const duint row : selectedBpRows())
     {
-        if(isValidBp(row) && rowEntry(row).bp.enabled != targetEnabled)
+        if(rowEntry(row).bp.enabled != targetEnabled)
             addresses.push_back(rowEntry(row).bp.address);
     }
     for(const duint addr : addresses)
@@ -519,19 +536,19 @@ void BreakpointsView::onSetName()
     QString name = rowEntry(row).bp.name;
     if(!SimpleInputBox(this, tr("Breakpoint name - %1").arg(ToPtrString(addr)), name, name, QString()))
         return;
-    if(!mAdapter->isActive())
+    if(!mAdapter->isActive() || !mAdapter->hasBreakpoint(addr))
         return;
     mAdapter->setBreakpointName(addr, name);
 }
 
 void BreakpointsView::onResetHitCount()
 {
-    if(!mAdapter->isActive())
+    if(!mAdapter->isActive() || mRows.empty())
         return;
     QVector<duint> addresses;
-    for(const duint row : getSelection())
+    for(const duint row : selectedBpRows())
     {
-        if(isValidBp(row) && rowEntry(row).bp.hitCount > 0)
+        if(rowEntry(row).bp.hitCount > 0)
             addresses.push_back(rowEntry(row).bp.address);
     }
     for(const duint addr : addresses)
@@ -571,7 +588,7 @@ QString BreakpointsView::disassembleAt(const duint address, RichTextPainter::Lis
         duint rangeSize = 0;
         if(mAdapter->getRange(address, rangeBase, rangeSize) && address >= rangeBase)
         {
-            const duint avail = rangeBase + rangeSize - address;
+            const duint avail = rangeSize - (address - rangeBase);
             if(avail > 0 && avail < readSize)
             {
                 readSize = avail;
@@ -614,6 +631,13 @@ void BreakpointsView::refreshDisassembly()
         setCellContent(r, ColDisasm, text);
     }
     reloadData();
+    if(mSort.column == ColDisasm)
+    {
+        if(mHasSelectedBp)
+            onSortChanged();
+        else
+            onSelectionChanged();
+    }
 }
 
 bool BreakpointsView::hasRowEntry(const duint row) const
@@ -643,23 +667,37 @@ bool BreakpointsView::isValidBp() const
     return isValidBp(getInitialSelection());
 }
 
+QVector<duint> BreakpointsView::selectedBpRows() const
+{
+    QVector<duint> rows;
+    const duint rowCount = getRowCount();
+    if(rowCount == 0 || mRows.empty() || mSelection.fromIndex >= rowCount)
+        return rows;
+    const duint last = std::min(mSelection.toIndex, rowCount - 1);
+    if(last < mSelection.fromIndex)
+        return rows;
+    rows.reserve(static_cast<int>(last - mSelection.fromIndex + 1));
+    for(duint r = mSelection.fromIndex; r <= last; ++r)
+    {
+        if(isValidBp(r))
+            rows.push_back(r);
+    }
+    return rows;
+}
+
 duint BreakpointsView::primarySelectedBpRow() const
 {
     if(isValidBp())
         return getInitialSelection();
-    for(const duint row : getSelection())
-    {
-        if(isValidBp(row))
-            return row;
-    }
-    return getRowCount();
+    const QVector<duint> rows = selectedBpRows();
+    return rows.isEmpty() ? getRowCount() : rows.first();
 }
 
 bool BreakpointsView::hasSelectedWithHits() const
 {
-    for(const duint row : getSelection())
+    for(const duint row : selectedBpRows())
     {
-        if(isValidBp(row) && rowEntry(row).bp.hitCount > 0)
+        if(rowEntry(row).bp.hitCount > 0)
             return true;
     }
     return false;

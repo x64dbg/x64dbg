@@ -9,6 +9,7 @@
 #include "core/DbgAdapter.h"
 
 class Architecture;
+class DisassemblyPopup;
 class MenuBuilder;
 class QHideEvent;
 class QShowEvent;
@@ -76,6 +77,7 @@ private:
     const RowEntry & rowEntry(duint row) const;
     bool isValidBp(duint row) const;
     bool isValidBp() const;
+    QVector<duint> selectedBpRows() const;
     duint primarySelectedBpRow() const;
     bool hasSelectedWithHits() const;
     bool selectedGroupType(ElfBugBreakpointType & type) const;
@@ -84,6 +86,7 @@ private:
     DbgAdapter* mAdapter = nullptr;
     std::unique_ptr<QZydis> mDisasm;
     MenuBuilder* mMenuBuilder = nullptr;
+    DisassemblyPopup* mDisassemblyPopup = nullptr;
     std::vector<RowEntry> mRows;
     std::vector<RichTextPainter::List> mRichDisasm;
     duint mRip = 0;
@@ -92,6 +95,4 @@ private:
     ElfBugBreakpointType mSelectedType = ElfBugBreakpoint_Software;
     QColor mDisasmBackgroundColor;
     QColor mDisasmSelectionColor;
-    QColor mCipBackgroundColor;
-    QColor mCipColor;
 };

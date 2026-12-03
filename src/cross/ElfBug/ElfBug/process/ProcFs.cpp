@@ -215,6 +215,17 @@ namespace ElfBug::procfs
         return reason;
     }
 
+    bool HasPendingSignal(const pid_t pid, const pid_t tid, const int signal)
+    {
+        if(signal < 1 || signal > 64)
+            return false;
+        const std::string status = ReadFile(TaskPath(pid, tid, "status"));
+        const auto mask = ParseNumber<uint64_t>(FindValue(status, "SigPnd:"), 16);
+        if(!mask)
+            return false;
+        return (*mask & (uint64_t{1} << (signal - 1))) != 0;
+    }
+
     int ReadPtraceScope()
     {
         return ParseNumber<int>(ReadLine("/proc/sys/kernel/yama/ptrace_scope")).value_or(0);

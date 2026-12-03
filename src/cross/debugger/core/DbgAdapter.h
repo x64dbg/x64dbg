@@ -103,7 +103,7 @@ public:
     bool setBreakpointEnabled(duint addr, bool enabled);
     bool resetBreakpointHitCount(duint addr);
     // Empty name clears the label.
-    void setBreakpointName(duint addr, const QString & name);
+    bool setBreakpointName(duint addr, const QString & name);
     void setAllBreakpointsEnabled(bool enabled);
     void deleteAllBreakpoints();
     [[nodiscard]] bool hasBreakpoint(duint addr) const;
@@ -191,6 +191,7 @@ private:
     RefreshGate mThreadListGate;
     RefreshGate mMemoryMapGate;
     RefreshGate mBreakpointGate;
+    std::atomic<uint64_t> mBreakpointGeneration{0};
     std::atomic<bool> mMemoryMapSectionView{false};
     QTimer* mRunningMemoryMapTimer = nullptr;
     std::atomic<bool> mDumpCancelled{false};

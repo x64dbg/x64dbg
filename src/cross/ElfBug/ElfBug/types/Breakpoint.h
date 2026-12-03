@@ -34,10 +34,10 @@ namespace ElfBug
         BreakpointCallback callback;
         // True when a user-visible breakpoint record exists at this address.
         bool user = false;
-        // True while an engine operation (step-over, step-resume) holds an internal trap here.
-        bool internal = false;
+        // Number of active engine operations (step-over, step-resume, deferred step-over) holding a trap here.
+        uint32_t internalRefs = 0;
 
-        [[nodiscard]] bool Active() const { return (user && info.enabled) || internal; }
+        [[nodiscard]] bool Active() const { return (user && info.enabled) || internalRefs > 0; }
     };
 
     // Ordered so a memory access can visit only the breakpoints inside its range.
