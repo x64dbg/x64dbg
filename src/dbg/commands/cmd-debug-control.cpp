@@ -355,6 +355,7 @@ bool cbDebugDetach(int argc, char* argv[])
     detachInfo.fdProcessInfo = fdProcessInfo;
     plugincbcall(CB_DETACH, &detachInfo);
     BpEnumAll(dbgdetachDisableAllBreakpoints); // Disable all software breakpoints before detaching.
+    dbgclearpendingpause(true);
     if(!DetachDebuggerEx(fdProcessInfo->dwProcessId))
         dputs(QT_TRANSLATE_NOOP("DBG", "DetachDebuggerEx failed..."));
     else
@@ -416,21 +417,16 @@ bool cbDebugPause(int argc, char* argv[])
         dputs(QT_TRANSLATE_NOOP("DBG", "Program is not running"));
         return false;
     }
-    // If the previous pause request could not break the debuggee and no debug
-    // events happened since, the debuggee is stuck in a wait that the code
-    // below cannot interrupt. Requesting a pause again after a few seconds
-    // falls back to a break-in thread. This is not done right away because the
-    // extra thread can be used by the debuggee to detect the debugger.
-    static ULONGLONG lastPauseRequestTime = 0;
-    static duint lastPauseRequestEventCount = 0;
-    auto now = GetTickCount64();
-    auto eventCount = dbggetdbgeventcount();
-    auto stuck = lastPauseRequestTime != 0
-                 && now - lastPauseRequestTime >= 2000
-                 && eventCount == lastPauseRequestEventCount;
-    lastPauseRequestTime = now;
-    lastPauseRequestEventCount = eventCount;
-    if(stuck && dbgspawnbreakinthread())
+    // If a previous pause request has still not paused the debuggee after a
+    // few seconds, the debuggee is stuck in a wait that a current-IP
+    // breakpoint cannot interrupt. Requesting a pause again falls back to a
+    // break-in thread. This is not done right away because the extra thread
+    // can be used by the debuggee to detect the debugger.
+    uint64_t pauseGeneration = 0;
+    auto pauseAction = dbgbeginpauserequest(pauseGeneration);
+    if(pauseAction == PauseRequestAction::EscalateBreakIn)
+        return dbgspawnbreakinthread();
+    if(pauseAction == PauseRequestAction::AlreadyArmed)
         return true;
     // After attaching, the active thread is whatever thread reported the last
     // attach event (usually an idle worker that never wakes up). Target the
@@ -468,6 +464,7 @@ bool cbDebugPause(int argc, char* argv[])
         }
         return false;
     }
+    dbgrecordpausebreakpoint(pauseGeneration, CIP);
     //WORKAROUND: If a program is stuck in NtUserGetMessage (GetMessage was called), this
     //will send a WM_NULL to stop the waiting. This only works if the message is not filtered.
     //OllyDbg also does this in a similar way.

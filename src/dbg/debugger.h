@@ -31,6 +31,13 @@ enum class ExceptionHandledBy
     Debuggee
 };
 
+enum class PauseRequestAction
+{
+    ArmBreakpoint,
+    AlreadyArmed,
+    EscalateBreakIn
+};
+
 //structures
 struct INIT_STRUCT
 {
@@ -80,7 +87,9 @@ bool dbgisdll();
 void dbgsetattachevent(HANDLE handle);
 DWORD dbggetattachmainthread();
 void dbgclearattachmainthread();
-duint dbggetdbgeventcount();
+PauseRequestAction dbgbeginpauserequest(uint64_t & generation);
+void dbgrecordpausebreakpoint(uint64_t generation, duint addr);
+void dbgclearpendingpause(bool deleteBreakpoint);
 bool dbgspawnbreakinthread();
 void dbgsetresumetid(duint tid);
 void DebugUpdateGui(duint disasm_addr, bool stack);

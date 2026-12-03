@@ -37,6 +37,7 @@
 #include "debugger_cookie.h"
 #include "debugger_tracing.h"
 #include "handles.h"
+#include <mutex>
 #include <shellapi.h>
 #include <tlhelp32.h>
 
@@ -57,7 +58,11 @@ static std::atomic<DWORD> dwAttachMainThread{ 0 };
 static std::atomic_bool bBreakInExpected{ false };
 static std::atomic<DWORD> dwBreakInThreadId{ 0 };
 static std::atomic<duint> breakInThreadStartAddress{ 0 };
-static volatile long DbgEventsTotal = 0;
+static std::mutex pauseRequestMutex;
+static bool bPauseRequestPending = false;
+static ULONGLONG pauseRequestTime = 0;
+static duint pauseBreakpointAddr = 0;
+static uint64_t pauseRequestGeneration = 0;
 static bool bSkipExceptions = false;
 static duint skipExceptionCount = 0;
 static bool bFreezeStack = false;
@@ -284,6 +289,7 @@ void cbDebuggerPaused()
     // Clear tracing conditions
     dbgcleartracestate();
     dbgClearRtuBreakpoints();
+    dbgclearpendingpause(true);
     bAbortStepping = false;
     stepRepeat = 0;
     // Trace record is not handled by this function currently.
@@ -373,9 +379,53 @@ void dbgclearattachmainthread()
     dwAttachMainThread = 0;
 }
 
-duint dbggetdbgeventcount()
+PauseRequestAction dbgbeginpauserequest(uint64_t & generation)
 {
-    return (duint)InterlockedCompareExchange(&DbgEventsTotal, 0, 0);
+    std::lock_guard<std::mutex> lock(pauseRequestMutex);
+    auto now = GetTickCount64();
+    if(bPauseRequestPending)
+    {
+        generation = pauseRequestGeneration;
+        if(now - pauseRequestTime >= 2000)
+            return PauseRequestAction::EscalateBreakIn;
+        if(pauseBreakpointAddr != 0)
+            return PauseRequestAction::AlreadyArmed;
+        return PauseRequestAction::ArmBreakpoint;
+    }
+    bPauseRequestPending = true;
+    pauseRequestTime = now;
+    pauseBreakpointAddr = 0;
+    generation = ++pauseRequestGeneration;
+    return PauseRequestAction::ArmBreakpoint;
+}
+
+void dbgrecordpausebreakpoint(uint64_t generation, duint addr)
+{
+    bool orphaned = false;
+    {
+        std::lock_guard<std::mutex> lock(pauseRequestMutex);
+        if(bPauseRequestPending && pauseRequestGeneration == generation)
+            pauseBreakpointAddr = addr;
+        else
+            orphaned = true;
+    }
+    if(orphaned && dbgisdebugging() && addr != 0 && !BpGet(addr, BPNORMAL, nullptr, nullptr))
+        DeleteBPX(addr);
+}
+
+void dbgclearpendingpause(bool deleteBreakpoint)
+{
+    duint bpAddr = 0;
+    {
+        std::lock_guard<std::mutex> lock(pauseRequestMutex);
+        bpAddr = pauseBreakpointAddr;
+        bPauseRequestPending = false;
+        pauseRequestTime = 0;
+        pauseBreakpointAddr = 0;
+        pauseRequestGeneration++;
+    }
+    if(deleteBreakpoint && bpAddr != 0 && !BpGet(bpAddr, BPNORMAL, nullptr, nullptr))
+        DeleteBPX(bpAddr);
 }
 
 static duint getBreakInThreadStartAddress()
@@ -2354,7 +2404,6 @@ static void cbDebugEvent(DEBUG_EVENT* DebugEvent)
     if(DebugEvent->dwDebugEventCode == EXCEPTION_DEBUG_EVENT)
         dwAttachMainThread = 0; //an exception makes the active thread meaningful, stop overriding the pause target
     InterlockedIncrement((volatile long*)&DbgEvents);
-    InterlockedIncrement(&DbgEventsTotal);
     PLUG_CB_DEBUGEVENT debugEventInfo;
     debugEventInfo.DebugEvent = DebugEvent;
     plugincbcall(CB_DEBUGEVENT, &debugEventInfo);
@@ -3071,6 +3120,7 @@ static void debugLoopFunction(INIT_STRUCT* init)
     bBreakInExpected = false;
     dwBreakInThreadId = 0;
     breakInThreadStartAddress = 0;
+    dbgclearpendingpause(false);
     dbgsetskipexceptions(false);
     bFreezeStack = false;
 
@@ -3287,6 +3337,7 @@ static void debugLoopFunction(INIT_STRUCT* init)
     bBreakInExpected = false;
     dwBreakInThreadId = 0;
     breakInThreadStartAddress = 0;
+    dbgclearpendingpause(false);
     GuiSetDebugState(stopped);
     GuiUpdateAllViews();
     dputs(QT_TRANSLATE_NOOP("DBG", "Debugging stopped!"));

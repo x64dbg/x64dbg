@@ -146,13 +146,22 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 pass
 
-    # test.txt drives the base test, test.breakin.txt the break-in fallback.
+    # test.txt drives the base test, test.breakin.txt the break-in fallback,
+    # and test.breakin-events.txt the break-in fallback with intervening
+    # non-pausing debug events between pause requests.
     script_name = Path(args.script).name
     breakin_mode = script_name == "test.breakin.txt"
+    breakin_events_mode = script_name == "test.breakin-events.txt"
+
+    target_args = [str(debuggee)]
+    if breakin_mode:
+        target_args.append("block")
+    elif breakin_events_mode:
+        target_args.append("block-events")
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if args.no_console_window else 0
     target = subprocess.Popen(
-        [str(debuggee)] + (["block"] if breakin_mode else []),
+        target_args,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -163,11 +172,17 @@ def main() -> int:
 
     headless: Headless | None = None
     main_tid = 0
+    event_tid = 0
     try:
         ready_line = wait_for_ready(target, timeout=10)
         if not ready_line or not ready_line.startswith("ready "):
             return fail("target_not_ready", f"target did not print a ready line: {ready_line!r}")
-        pid, main_tid = (int(part) for part in ready_line.split()[1:3])
+        parts = ready_line.split()
+        pid, main_tid = (int(part) for part in parts[1:3])
+        if breakin_events_mode:
+            if len(parts) < 4:
+                return fail("target_not_ready", f"target did not print event thread id: {ready_line!r}")
+            event_tid = int(parts[3])
 
         command = [
             str(headless_path),
@@ -188,15 +203,30 @@ def main() -> int:
         # Let the attach event storm and symbol loading settle.
         headless.wait_for_quiescence(idle=2, timeout=30)
 
-        if breakin_mode:
-            # Every thread of the target blocks forever, so the first pause
-            # request cannot interrupt anything.
+        if breakin_mode or breakin_events_mode:
+            # Every thread that would hit the pause breakpoint blocks forever,
+            # so the first pause request cannot interrupt anything.
+            pause_start = time.monotonic()
             headless.send("pause")
-            if headless.wait_for_line(lambda line: line == "[STATE] paused", 4) is not None:
-                return fail("unexpected_pause", "first pause request should not break a fully blocked debuggee")
+            if breakin_events_mode:
+                # Wait briefly so the first pause command has armed its
+                # breakpoint, then trigger background thread/debug-string
+                # events before the second pause request.
+                if headless.wait_for_line(lambda line: line == "[STATE] paused", 0.5) is not None:
+                    return fail("unexpected_pause", "first pause request should not break a blocked debuggee")
+                ctypes.windll.user32.PostThreadMessageW(event_tid, WM_APP, 0, 0)
+                if headless.wait_for_line(lambda line: "attach_pause: background event" in line, 5) is None:
+                    return fail("no_background_event", "target did not emit the background debug event")
+                remaining = max(0.0, 4.0 - (time.monotonic() - pause_start))
+                if headless.wait_for_line(lambda line: line == "[STATE] paused", remaining) is not None:
+                    return fail("unexpected_pause", "first pause request should not break a blocked debuggee")
+            else:
+                if headless.wait_for_line(lambda line: line == "[STATE] paused", 4) is not None:
+                    return fail("unexpected_pause", "first pause request should not break a fully blocked debuggee")
 
             # A repeated pause request after a few seconds must fall back to a
-            # break-in thread and interrupt the debuggee.
+            # break-in thread and interrupt the debuggee, even if non-pausing
+            # debug events arrived in between.
             headless.send("pause")
             if headless.wait_for_line(lambda line: line == "[STATE] paused", 10) is None:
                 return fail("breakin_no_effect", "repeated pause request did not break in")
@@ -230,6 +260,8 @@ def main() -> int:
             if headless.process.poll() is None:
                 headless.process.kill()
         if target.poll() is None:
+            if event_tid:
+                ctypes.windll.user32.PostThreadMessageW(event_tid, WM_QUIT, 0, 0)
             if main_tid:
                 ctypes.windll.user32.PostThreadMessageW(main_tid, WM_QUIT, 0, 0)
             try:
