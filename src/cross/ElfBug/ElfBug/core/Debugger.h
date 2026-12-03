@@ -242,6 +242,8 @@ namespace ElfBug
         void reissueStep(pid_t tid, int signal);
         // Reports a pause when the park leaves nothing running.
         void continueOrPause(pid_t tid, const OwedSignal & signal, bool forcePark);
+        // Re-checks the pass filter for a reported signal so live filter edits affect the parked stop.
+        [[nodiscard]] OwedSignal resolveForDelivery(const OwedSignal & owed) const;
         // Injected at a later stop, the kernel would otherwise build an SI_USER siginfo.
         void restoreSignalInfo(pid_t tid, const OwedSignal & owed) const;
         // PTRACE_CONT with the signal and its siginfo. False with errno set when it fails.

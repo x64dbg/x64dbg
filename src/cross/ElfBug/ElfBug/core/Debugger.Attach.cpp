@@ -327,7 +327,7 @@ namespace ElfBug
         {
             std::shared_lock lock(mProcessMutex);
             for(const auto & [tid, thread] : mProcess->threads)
-                targets.push_back({tid, thread->Owed(), thread->IsRunning()});
+                targets.push_back({tid, resolveForDelivery(thread->Owed()), thread->IsRunning()});
         }
 
         mMainPid.store(0, std::memory_order_release);

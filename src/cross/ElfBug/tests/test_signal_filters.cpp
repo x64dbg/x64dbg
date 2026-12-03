@@ -490,6 +490,49 @@ TEST_CASE("A filter changed while the program runs applies to the next signal", 
     REQUIRE(target.Finish().exitCode == 0);
 }
 
+TEST_CASE("Changing Pass while stopped on a signal applies to that signal on resume", "[signalfilter][exception]")
+{
+    FilterTarget target({"raise"});
+
+    SECTION("clearing Pass suppresses the parked signal on continue")
+    {
+        target.dbg.Continue();
+        target.dbg.WaitForException(SIGUSR1);
+
+        target.dbg.Signals().Set(SIGUSR1, {true, true, false});
+        target.dbg.Continue();
+        target.dbg.WaitForBreakpointAt(target.Site("flt_done"));
+        REQUIRE(target.Handled(SIGUSR1) == 0);
+    }
+
+    SECTION("enabling Pass delivers the parked signal on continue")
+    {
+        target.dbg.Signals().Set(SIGUSR1, {true, true, false});
+        target.dbg.Continue();
+        target.dbg.WaitForException(SIGUSR1);
+
+        target.dbg.Signals().Set(SIGUSR1, {true, true, true});
+        target.dbg.Continue();
+        target.dbg.WaitForBreakpointAt(target.Site("flt_done"));
+        REQUIRE(target.Handled(SIGUSR1) == 1);
+    }
+
+    SECTION("clearing Pass suppresses the parked signal on step")
+    {
+        target.dbg.Continue();
+        target.dbg.WaitForException(SIGUSR1);
+
+        target.dbg.Signals().Set(SIGUSR1, {true, true, false});
+        target.dbg.StepInto();
+        target.dbg.WaitForStep();
+        target.dbg.Continue();
+        target.dbg.WaitForBreakpointAt(target.Site("flt_done"));
+        REQUIRE(target.Handled(SIGUSR1) == 0);
+    }
+
+    REQUIRE(target.Finish().exitCode == 0);
+}
+
 TEST_CASE("A fast timer set not to stop never stops the program", "[signalfilter][exception]")
 {
     FilterTarget target({"timer"});

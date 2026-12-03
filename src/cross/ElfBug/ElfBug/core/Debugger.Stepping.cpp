@@ -86,6 +86,7 @@ namespace ElfBug
                 }
                 else
                 {
+                    owed = resolveForDelivery(owed);
                     restoreSignalInfo(tid, owed);
                     if(!thread->StepInto(owed.Signal()))
                         stepErrno = errno;
