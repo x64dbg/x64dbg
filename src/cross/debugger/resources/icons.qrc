@@ -2,15 +2,4 @@
     <qresource prefix="/Default">
         <file>icons/thread-setname.png</file>
     </qresource>
-    <qresource prefix="/">
-        <file>style.qss</file>
-        <file>rc/up_arrow.png</file>
-        <file>rc/down_arrow.png</file>
-        <file>rc/left_arrow.png</file>
-        <file>rc/right_arrow.png</file>
-        <file>rc/up_arrow_disabled.png</file>
-        <file>rc/down_arrow_disabled.png</file>
-        <file>rc/left_arrow_disabled.png</file>
-        <file>rc/right_arrow_disabled.png</file>
-    </qresource>
 </RCC>

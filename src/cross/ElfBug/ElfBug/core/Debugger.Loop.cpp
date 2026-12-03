@@ -1,11 +1,16 @@
 #include <ElfBug/core/Debugger.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/ptrace.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
-#include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -13,25 +18,105 @@ namespace ElfBug
 {
     namespace
     {
-        constexpr auto kPauseTickInterval = std::chrono::milliseconds(10);
+        // Each active debug loop claims a fixed slot so the async-signal-safe SIGCHLD handler can wake
+        // poll() via eventfd. Slot fds stay open for the process lifetime so the handler never races close().
+        constexpr size_t kMaxSigchldSlots = 32;
 
-        struct ScopedExcept
+        struct SigchldSlot
         {
-            std::vector<pid_t> & stack;
+            std::atomic<bool> inUse{false};
+            std::atomic<int> fd{-1};
+        };
 
-            ScopedExcept(std::vector<pid_t> & excepts, const pid_t tid)
-                : stack(excepts)
+        SigchldSlot gSigchldSlots[kMaxSigchldSlots];
+        struct sigaction gPrevSigchld {};
+        bool gSigchldInstalled = false;
+        std::mutex gSigchldMutex;
+
+        void drainEventFd(const int fd)
+        {
+            uint64_t value = 0;
+            while(read(fd, &value, sizeof(value)) == -1 && errno == EINTR)
             {
-                stack.push_back(tid);
+            }
+        }
+
+        void sigchldHandler(const int sig, siginfo_t* info, void* uctx)
+        {
+            const int savedErrno = errno;
+            constexpr uint64_t one = 1;
+            for(const SigchldSlot & slot : gSigchldSlots)
+            {
+                if(!slot.inUse.load(std::memory_order_acquire))
+                    continue;
+                const int fd = slot.fd.load(std::memory_order_relaxed);
+                if(fd >= 0)
+                {
+                    const ssize_t ignored = write(fd, &one, sizeof(one));
+                    (void)ignored;
+                }
             }
 
-            ~ScopedExcept()
+            if((gPrevSigchld.sa_flags & SA_SIGINFO) != 0 && gPrevSigchld.sa_sigaction)
+                gPrevSigchld.sa_sigaction(sig, info, uctx);
+            else if(gPrevSigchld.sa_handler && gPrevSigchld.sa_handler != SIG_DFL && gPrevSigchld.sa_handler != SIG_IGN)
+                gPrevSigchld.sa_handler(sig);
+
+            errno = savedErrno;
+        }
+
+        class ScopedSigchldSlot
+        {
+        public:
+            ScopedSigchldSlot()
             {
-                stack.pop_back();
+                std::lock_guard lock(gSigchldMutex);
+                if(!gSigchldInstalled)
+                {
+                    sigaction(SIGCHLD, nullptr, &gPrevSigchld);
+                    struct sigaction sa {};
+                    sa.sa_sigaction = sigchldHandler;
+                    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+                    sigemptyset(&sa.sa_mask);
+                    sigaction(SIGCHLD, &sa, nullptr);
+                    gSigchldInstalled = true;
+                }
+
+                for(size_t i = 0; i < kMaxSigchldSlots; ++i)
+                {
+                    if(gSigchldSlots[i].inUse.load(std::memory_order_relaxed))
+                        continue;
+
+                    int fd = gSigchldSlots[i].fd.load(std::memory_order_relaxed);
+                    if(fd < 0)
+                    {
+                        fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+                        if(fd < 0)
+                            return;
+                        gSigchldSlots[i].fd.store(fd, std::memory_order_release);
+                    }
+                    drainEventFd(fd);
+                    gSigchldSlots[i].inUse.store(true, std::memory_order_release);
+                    mIndex = i;
+                    mFd = fd;
+                    return;
+                }
             }
 
-            ScopedExcept(const ScopedExcept &) = delete;
-            ScopedExcept & operator=(const ScopedExcept &) = delete;
+            ~ScopedSigchldSlot()
+            {
+                if(mIndex < kMaxSigchldSlots)
+                    gSigchldSlots[mIndex].inUse.store(false, std::memory_order_release);
+            }
+
+            ScopedSigchldSlot(const ScopedSigchldSlot &) = delete;
+            ScopedSigchldSlot & operator=(const ScopedSigchldSlot &) = delete;
+
+            [[nodiscard]] int Fd() const { return mFd; }
+
+        private:
+            size_t mIndex = kMaxSigchldSlots;
+            int mFd = -1;
         };
     }
 
@@ -43,24 +128,16 @@ namespace ElfBug
         mAllStopped = true;
 
         std::lock_guard lock(mPauseMutex);
+        mPauseRequested.store(false, std::memory_order_release);
+        mPendingSuspend.clear();
+        mPendingInterrupts.clear();
+        mPendingResume.clear();
         mPaused.store(true, std::memory_order_release);
     }
 
-    void Debugger::takeDecidedSignal()
+    void Debugger::requestPause(const pid_t tid)
     {
-        std::unique_lock lock(mProcessMutex);
-        if(!mThread || !mProcess || mOwedSignal.Signal() != 0 || !mThread->Owed().Decided())
-            return;
-        mOwedSignal = mThread->TakePendingSignal();
-    }
-
-    void Debugger::parkOwedSignal(const pid_t tid)
-    {
-        OwedSignal owed = std::exchange(mOwedSignal, {});
-        if(owed.Signal() == 0 || !mProcess)
-            return;
-        if(Thread* thread = mProcess->FindThread(tid))
-            thread->SetPendingSignal(std::move(owed));
+        mPendingPauseTid = tid;
     }
 
     Thread* Debugger::findPendingBreakpointThread() const
@@ -91,216 +168,60 @@ namespace ElfBug
         return nullptr;
     }
 
-    void Debugger::resumeAllThreads(const pid_t except)
-    {
-        mAllStopped = false;
-
-        if(!mProcess)
-            return;
-
-        const ScopedExcept scopedExcept(mResumeExcept, except);
-
-        std::vector<pid_t> stopped;
-        {
-            std::shared_lock lock(mProcessMutex);
-            for(const auto & [tid, thread] : mProcess->threads)
-            {
-                if(tid == except || thread->IsRunning() || thread->IsSuspended())
-                    continue;
-                if(std::find(mResumeExcept.begin(), mResumeExcept.end(), tid) != mResumeExcept.end())
-                    continue;
-                stopped.push_back(tid);
-            }
-        }
-
-        // Pass one: every thread steps off its own breakpoint while the rest stay frozen.
-        std::vector<pid_t> parked;
-        for(const pid_t tid : stopped)
-        {
-            if(!mProcess || !mIsRunning.load(std::memory_order_acquire))
-                return;
-
-            Thread* thread = nullptr;
-            {
-                std::shared_lock lock(mProcessMutex);
-                thread = mProcess->FindThread(tid);
-                if(!thread || thread->IsRunning() || thread->IsSuspended())
-                    continue;
-            }
-
-            // A thread frozen just before the byte has not hit it; stepping it off would
-            // skip the hit. Only a rewound thread owes a step.
-            if(!thread->AtBreakpoint() || !thread->registers.Read())
-                continue;
-
-            const ptr rip = thread->registers.Gip();
-            if(!mProcess->HasBreakpoint(rip))
-                continue;
-
-            Thread* previous = nullptr;
-            {
-                std::unique_lock lock(mProcessMutex);
-                previous = mThread;
-                mThread = thread;
-            }
-
-            const StepOff stepped = stepOffHeld(thread, rip);
-            if(stepped == StepOff::Consumed && (!mProcess || !mIsRunning.load(std::memory_order_acquire)))
-                return;
-            if(stepped == StepOff::Parked)
-                parked.push_back(tid);
-
-            {
-                std::unique_lock lock(mProcessMutex);
-                mThread = previous;
-            }
-        }
-
-        // Pass two: only now is anything actually running.
-        for(const pid_t tid : stopped)
-        {
-            if(!mProcess || !mIsRunning.load(std::memory_order_acquire))
-                return;
-
-            if(std::find(parked.begin(), parked.end(), tid) != parked.end())
-                continue;
-
-            int contError = 0;
-            {
-                std::unique_lock lock(mProcessMutex);
-                Thread* thread = mProcess->FindThread(tid);
-                // Pass one can leave a thread running, and it is no longer in ptrace-stop.
-                if(!thread || thread->IsRunning() || thread->IsSuspended())
-                    continue;
-
-                if(continueWith(tid, thread->TakePendingSignal()))
-                    thread->SetRunning(true);
-                else
-                    contError = errno;
-            }
-            if(contError != 0 && contError != ESRCH)
-                cbInternalError("PTRACE_CONT failed: " + std::string(strerror(contError)));
-        }
-
-        // A resume that landed after the park found nothing running to poke, so no drain
-        // would pick it up; give each parked thread its step-off and continue now.
-        for(const pid_t tid : parked)
-        {
-            if(!mIsRunning.load(std::memory_order_acquire) || !resumeStoppedThread(tid))
-                return;
-        }
-    }
-
-    bool Debugger::anyThreadRunningLocked() const
-    {
-        if(!mProcess)
-            return false;
-        for(const auto & entry : mProcess->threads)
-        {
-            if(entry.second->IsRunning())
-                return true;
-        }
-        return false;
-    }
-
-    bool Debugger::anyThreadRunning() const
-    {
-        std::shared_lock lock(mProcessMutex);
-        return anyThreadRunningLocked();
-    }
-
-    Debugger::ContinueResult Debugger::continueOrPark(const pid_t tid, const OwedSignal & signal, const bool forcePark)
-    {
-        bool parked = false;
-        bool alone = false;
-        bool untracked = false;
-        int contError = 0;
-        {
-            std::unique_lock lock(mProcessMutex);
-            if(mThread && (forcePark || mThread->IsSuspended()))
-            {
-                if(signal.Signal() != 0)
-                    mThread->SetPendingSignal(signal);
-                parked = true;
-                alone = !anyThreadRunningLocked();
-            }
-            else
-            {
-                if(!continueWith(tid, signal))
-                    contError = errno;
-                else if(mThread)
-                    mThread->SetRunning(true);
-                else
-                    untracked = true;
-            }
-        }
-        if(contError != 0 && contError != ESRCH)
-            cbInternalError("PTRACE_CONT failed: " + std::string(strerror(contError)));
-
-        if(parked)
-            return alone ? ContinueResult::ParkedAlone : ContinueResult::Parked;
-        return untracked ? ContinueResult::ContinuedUntracked : ContinueResult::Continued;
-    }
-
-    void Debugger::abandonAllStop(const pid_t except)
-    {
-        if(!mAllStopped)
-            return;
-
-        if(anyThreadRunning())
-            return;
-
-        resumeAllThreads(except);
-    }
-
-    bool Debugger::pauseAndResume(const pid_t reported)
+    void Debugger::pauseAndResume(const pid_t reported)
     {
         pid_t reportedTid = reported;
         for(;;)
         {
-            std::unique_lock lock(mPauseMutex);
+            drainCommands();
 
+            std::unique_lock lock(mPauseMutex);
             while(mPaused.load(std::memory_order_acquire) && mIsRunning.load(std::memory_order_acquire) &&
                     !mStopRequested.load(std::memory_order_acquire) &&
-                    !mDetachRequested.load(std::memory_order_acquire))
+                    !mDetachRequested.load(std::memory_order_acquire) &&
+                    !hasPendingCommands())
             {
-                if(mPauseCv.wait_for(lock, kPauseTickInterval) == std::cv_status::timeout)
-                    cbPauseTick();
+                mPauseCv.wait(lock);
             }
 
-            cbPauseTick();
-
+            const bool stillPaused = mPaused.load(std::memory_order_acquire) &&
+                                     mIsRunning.load(std::memory_order_acquire) &&
+                                     !mStopRequested.load(std::memory_order_acquire) &&
+                                     !mDetachRequested.load(std::memory_order_acquire);
             lock.unlock();
 
+            if(stillPaused)
+                continue;
+
+            drainCommands();
+
             if(mStopRequested.load(std::memory_order_acquire))
-                return false;
+                return;
 
             if(mDetachRequested.load(std::memory_order_acquire))
             {
-                detachFromProcess(reportedTid);
-                return false;
+                detachFromProcess();
+                return;
             }
 
             if(!mIsRunning.load(std::memory_order_acquire))
-                return false;
+                return;
 
             pid_t pid = reportedTid;
             {
-                std::unique_lock processLock(mProcessMutex);
+                std::shared_lock processLock(mProcessMutex);
                 if(mThread && mProcess && mThread->tid != reportedTid)
-                {
-                    parkOwedSignal(reportedTid);
                     pid = mThread->tid;
-                }
             }
 
             if(!mStepPending.load(std::memory_order_acquire) &&
                     !mStepOverPending.load(std::memory_order_acquire) &&
                     !mStopRequested.load(std::memory_order_acquire))
             {
+                bool queuedPause = false;
                 while(Thread* queued = findPendingBreakpointThread())
                 {
-                    const ptr address = queued->PendingBreakpoint();
+                    const uint64_t address = queued->PendingBreakpoint();
                     const pid_t queuedTid = queued->tid;
                     queued->ClearPendingBreakpoint();
 
@@ -309,13 +230,16 @@ namespace ElfBug
 
                     {
                         std::unique_lock processLock(mProcessMutex);
-                        parkOwedSignal(pid);
                         mThread = queued;
                     }
                     beginPause();
                     dispatchBreakpoint(address);
-                    return pauseAndResume(queuedTid);
+                    reportedTid = queuedTid;
+                    queuedPause = true;
+                    break;
                 }
+                if(queuedPause)
+                    continue;
 
                 while(Thread* queued = findPendingSignalThread())
                 {
@@ -328,21 +252,21 @@ namespace ElfBug
                         queued->SetPendingSignal(OwedSignal(decision.deliver, ParkedSignal::Filtered, owed.Info(), owed.Address()));
                         continue;
                     }
-                    queued->ClearPendingSignal();
 
                     {
                         std::unique_lock processLock(mProcessMutex);
-                        parkOwedSignal(pid);
+                        queued->SetPendingSignal(OwedSignal(decision.deliver, ParkedSignal::Reported, owed.Info()));
                         mThread = queued;
                     }
-                    mOwedSignal = OwedSignal(decision.deliver, ParkedSignal::Reported, owed.Info());
                     beginPause();
                     cbException(owed.Signal(), owed.Address());
-                    return pauseAndResume(queuedTid);
+                    reportedTid = queuedTid;
+                    queuedPause = true;
+                    break;
                 }
+                if(queuedPause)
+                    continue;
             }
-
-            takeDecidedSignal();
 
             bool stepOverRequested = mStepOverPending.exchange(false, std::memory_order_acq_rel);
 
@@ -359,7 +283,7 @@ namespace ElfBug
                 {
                     mStepPending.store(false, std::memory_order_release);
                     if(mStopRequested.load(std::memory_order_acquire))
-                        return false;
+                        return;
 
                     beginPause();
                     cbPaused();
@@ -374,55 +298,61 @@ namespace ElfBug
                 std::shared_lock processLock(mProcessMutex);
                 onArmedByte = !mThread->IsSuspended() &&
                               (mThread->AtBreakpoint() || stepIntoRequested) &&
-                              mProcess->HasBreakpoint(mThread->registers.Gip());
+                              mProcess->HasBreakpoint(mThread->registers.Rip());
             }
             bool parkedOnByte = false;
+            bool alreadyContinued = false;
             if(onArmedByte)
             {
-                const ptr rip = mThread->registers.Gip();
-                ptr next = 0;
+                const uint64_t rip = mThread->registers.Rip();
+                uint64_t next = 0;
                 const bool repeats = mProcess->ClassifyStepOverAt(rip, next) == StepOverKind::Rep;
 
                 // Stepping off would consume the user's step, and a rep only advances one
                 // iteration, leaving RIP on the byte. Lift it and re-arm at the next stop.
                 if(stepIntoRequested || repeats)
                 {
-                    if(mProcess->DisarmBreakpointByte(rip))
-                        mSourceRearms[pid] = rip;
+                    liftBreakpointForStep(mThread, rip);
                 }
                 else
                 {
-                    switch(stepPastBreakpointByte(pid, rip))
+                    switch(stepPastBreakpointByte(mThread, rip))
                     {
                     case StepOff::Stepped:
+                    case StepOff::Deferred:
+                        break;
+                    case StepOff::Continued:
+                        alreadyContinued = true;
                         break;
                     case StepOff::Parked:
                         parkedOnByte = true;
                         break;
+                    case StepOff::Interrupted:
+                        return;
                     case StepOff::Consumed:
                         abandonAllStop(pid);
-                        return false;
-                    case StepOff::Deferred:
-                        break;
+                        return;
                     }
-                    takeDecidedSignal();
                 }
             }
 
             if(stepOverRequested && mThread)
             {
                 mStepPending.store(false, std::memory_order_release);
-                takeUndecidedSignal();
+                resolveUndecidedSignal(mThread);
 
                 switch(armStepOver(pid))
                 {
+                case StepOverArm::Interrupted:
+                    return;
+
                 case StepOverArm::Consumed:
                     abandonAllStop(pid);
-                    return false;
+                    return;
 
                 case StepOverArm::Parked:
                     if(mStopRequested.load(std::memory_order_acquire))
-                        return false;
+                        return;
 
                     beginPause();
                     cbPaused();
@@ -431,7 +361,6 @@ namespace ElfBug
 
                 case StepOverArm::Armed:
                 {
-                    takeDecidedSignal();
                     bool leftStopped = false;
                     int contError = 0;
                     {
@@ -441,7 +370,7 @@ namespace ElfBug
                         else
                         {
                             mThread->ClearPendingBreakpoint();
-                            if(continueWith(pid, std::exchange(mOwedSignal, {})))
+                            if(continueWith(pid, mThread->TakeDecidedSignal()))
                                 mThread->SetRunning(true);
                             else
                                 contError = errno;
@@ -451,7 +380,7 @@ namespace ElfBug
                     {
                         cancelStepOver(pid);
                         if(mStopRequested.load(std::memory_order_acquire))
-                            return false;
+                            return;
 
                         beginPause();
                         cbPaused();
@@ -460,11 +389,10 @@ namespace ElfBug
                     }
                     if(contError != 0)
                     {
-                        if(contError != ESRCH)
-                            cbInternalError("PTRACE_CONT failed: " + std::string(strerror(contError)));
+                        reportPtraceError("PTRACE_CONT", contError);
                         cancelStepOver(pid);
                     }
-                    return true;
+                    return;
                 }
 
                 case StepOverArm::SingleStep:
@@ -476,33 +404,26 @@ namespace ElfBug
             if(stepping)
             {
                 mStepPending.store(false, std::memory_order_release);
-                takeUndecidedSignal();
-
-                if(!swallowPendingSigstop(pid))
-                {
-                    restoreSourceByte(pid);
-                    abandonAllStop(pid);
-                    return false;
-                }
-                if(HidesHandler(mThread->Owed()))
-                    takeDecidedSignal();
+                resolveUndecidedSignal(mThread);
             }
 
-            if(stepping && HidesHandler(mOwedSignal))
+            if(stepping && HidesHandler(mThread->Owed()))
             {
                 restoreSourceByte(pid);
-                if(armStepResume(pid, mOwedSignal))
+                const OwedSignal owed = mThread->Owed();
+                if(armStepResume(pid, owed))
                 {
-                    mOwedSignal = {};
-                    return true;
+                    std::unique_lock processLock(mProcessMutex);
+                    mThread->ClearPendingSignal();
+                    return;
                 }
             }
 
             if(stepping)
             {
-                ptr next = 0;
+                uint64_t next = 0;
                 const bool stepsPushf = mProcess &&
-                                        mProcess->ClassifyStepOverAt(mThread->registers.Gip(), next) == StepOverKind::Pushf;
+                                        mProcess->ClassifyStepOverAt(mThread->registers.Rip(), next) == StepOverKind::Pushf;
 
                 bool leftStopped = false;
                 int stepErrno = 0;
@@ -514,9 +435,9 @@ namespace ElfBug
                     else
                     {
                         mThread->ClearPendingBreakpoint();
-                        const OwedSignal owed = std::exchange(mOwedSignal, {});
+                        const OwedSignal owed = mThread->TakeDecidedSignal();
                         const int sig = owed.Signal();
-                        takeSilentStepOff(pid, mThread->registers.Gip(), mThread->registers.Gsp());
+                        takeSilentStepOff(pid, mThread->registers.Rip(), mThread->registers.Rsp());
                         restoreSignalInfo(pid, owed);
                         if(mThread->StepInto(sig))
                         {
@@ -528,7 +449,8 @@ namespace ElfBug
                             stepErrno = errno;
                             if(stepErrno != ESRCH)
                             {
-                                restoreSourceByte(pid);
+                                if(const auto lifted = mThread->TakeLiftedBreakpoint(); lifted && mProcess)
+                                    mProcess->RearmBreakpointByte(*lifted);
                                 if(ptrace(PTRACE_CONT, pid, nullptr, PtraceData(sig)) == -1)
                                     contError = errno;
                                 else
@@ -541,7 +463,7 @@ namespace ElfBug
                 {
                     restoreSourceByte(pid);
                     if(mStopRequested.load(std::memory_order_acquire))
-                        return false;
+                        return;
 
                     beginPause();
                     cbPaused();
@@ -555,9 +477,8 @@ namespace ElfBug
                 }
                 else if(stepErrno != 0)
                 {
-                    cbInternalError("PTRACE_SINGLESTEP failed: " + std::string(strerror(stepErrno)));
-                    if(contError != 0 && contError != ESRCH)
-                        cbInternalError("PTRACE_CONT failed: " + std::string(strerror(contError)));
+                    reportPtraceError("PTRACE_SINGLESTEP", stepErrno);
+                    reportPtraceError("PTRACE_CONT", contError);
                 }
             }
             else
@@ -580,7 +501,7 @@ namespace ElfBug
                 if(!runnable)
                 {
                     if(mStopRequested.load(std::memory_order_acquire))
-                        return false;
+                        return;
 
                     beginPause();
                     cbPaused();
@@ -588,38 +509,243 @@ namespace ElfBug
                     continue;
                 }
 
-                const OwedSignal owed = std::exchange(mOwedSignal, {});
+                if(!resumeAllThreads(pid))
+                    return;
 
-                resumeAllThreads(pid);
-                if(!mProcess || !mIsRunning.load(std::memory_order_acquire))
-                    return false;
-
-                if(continueOrPark(pid, owed, parkedOnByte) == ContinueResult::ParkedAlone)
+                if(!alreadyContinued)
                 {
-                    mPauseRequested.store(false, std::memory_order_release);
-                    beginPause();
-                    cbPaused();
-                    reportedTid = pid;
-                    continue;
+                    OwedSignal owed;
+                    {
+                        std::unique_lock processLock(mProcessMutex);
+                        if(mThread)
+                            owed = mThread->TakeDecidedSignal();
+                    }
+                    if(continueOrPark(pid, owed, parkedOnByte) == ContinueResult::ParkedAlone)
+                    {
+                        mPauseRequested.store(false, std::memory_order_release);
+                        beginPause();
+                        cbPaused();
+                        reportedTid = pid;
+                        continue;
+                    }
                 }
             }
-            return true;
+            return;
+        }
+    }
+
+    void Debugger::drainTracerRequests()
+    {
+        drainCommands();
+
+        if(!mProcess || mStopRequested.load(std::memory_order_acquire))
+            return;
+
+        auto pickActiveThread = [&]() -> Thread*
+        {
+            std::unique_lock lock(mProcessMutex);
+            if(!mProcess || mProcess->threads.empty())
+            {
+                mThread = nullptr;
+                return nullptr;
+            }
+            if(mThread && mProcess->FindThread(mThread->tid) == mThread && !mThread->IsSuspended())
+                return mThread;
+            if(Thread* leader = mProcess->FindThread(mMainPid.load(std::memory_order_relaxed)); leader && !leader->IsSuspended())
+            {
+                mThread = leader;
+                return mThread;
+            }
+            for(const auto & [tid, thread] : mProcess->threads)
+            {
+                if(!thread->IsSuspended())
+                {
+                    mThread = thread.get();
+                    return mThread;
+                }
+            }
+            if(!mThread || mProcess->FindThread(mThread->tid) != mThread)
+                mThread = mProcess->threads.begin()->second.get();
+            return mThread;
+        };
+
+        if(mPauseRequested.exchange(false, std::memory_order_acq_rel))
+        {
+            {
+                std::lock_guard pauseLock(mPauseMutex);
+                mPendingSuspend.clear();
+                mPendingInterrupts.clear();
+            }
+            if(!stopAllThreads(0))
+                return;
+
+            Thread* active = pickActiveThread();
+            if(active)
+            {
+                readRegisters(active);
+                abandonSingleStep(active->tid);
+                cancelStepOverIfOwner(active->tid);
+                beginPause();
+                cbPaused();
+                requestPause(active->tid);
+            }
+            return;
+        }
+
+        std::vector<pid_t> interrupts;
+        {
+            std::lock_guard pauseLock(mPauseMutex);
+            interrupts.assign(mPendingInterrupts.begin(), mPendingInterrupts.end());
+            mPendingInterrupts.clear();
+        }
+        for(const pid_t tid : interrupts)
+        {
+            bool shouldInterrupt = false;
+            {
+                std::shared_lock lock(mProcessMutex);
+                Thread* thread = mProcess ? mProcess->FindThread(tid) : nullptr;
+                shouldInterrupt = thread && thread->IsRunning();
+            }
+            if(shouldInterrupt && ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == -1)
+                reportPtraceError("PTRACE_INTERRUPT", errno);
+        }
+
+        bool hasResumes = false;
+        {
+            std::lock_guard pauseLock(mPauseMutex);
+            hasResumes = !mPendingResume.empty();
+        }
+        if(hasResumes)
+        {
+            if(pendingResumeNeedsAllStop())
+            {
+                {
+                    std::lock_guard pauseLock(mPauseMutex);
+                    mPendingResume.clear();
+                }
+                if(!stopAllThreads(0))
+                    return;
+                if(Thread* active = pickActiveThread())
+                    requestPause(active->tid);
+                return;
+            }
+            drainPendingResumes();
+        }
+    }
+
+    pid_t Debugger::waitForNextEvent(const int childEventFd, int & status)
+    {
+        const pid_t pid = WaitPidNoIntr(-1, &status, __WALL | __WNOTHREAD | WNOHANG);
+        if(pid > 0)
+            return pid;
+        if(pid == -1)
+        {
+            if(errno == ECHILD)
+                mIsRunning.store(false, std::memory_order_release);
+            return -1;
+        }
+
+        struct pollfd fds[2] =
+        {
+            { childEventFd, POLLIN, 0 },
+            { mCmdEventFd, POLLIN, 0 },
+        };
+        const nfds_t count = mCmdEventFd >= 0 ? 2 : 1;
+        if(poll(fds, count, -1) > 0)
+        {
+            if((fds[0].revents & POLLIN) != 0)
+                drainEventFd(childEventFd);
+            if(count > 1 && (fds[1].revents & POLLIN) != 0)
+                drainEventFd(mCmdEventFd);
+        }
+        return 0;
+    }
+
+    pid_t Debugger::waitForStepStop(const pid_t tid, int & status)
+    {
+        bool interrupted = false;
+        for(;;)
+        {
+            const pid_t waited = WaitPidNoIntr(tid, &status, __WALL | WNOHANG);
+            if(waited != 0)
+                return waited;
+
+            drainCommands();
+
+            bool needInterrupt = mPauseRequested.load(std::memory_order_acquire) ||
+                                 mDetachRequested.load(std::memory_order_acquire);
+            if(!needInterrupt)
+            {
+                std::lock_guard pauseLock(mPauseMutex);
+                needInterrupt = mPendingInterrupts.erase(tid) != 0 || mPendingSuspend.count(tid) != 0;
+            }
+            if(needInterrupt && !interrupted)
+            {
+                interrupted = true;
+                if(ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == -1)
+                    reportPtraceError("PTRACE_INTERRUPT", errno);
+                continue;
+            }
+
+            if(mChildEventFd < 0)
+                return WaitPidNoIntr(tid, &status, __WALL);
+
+            struct pollfd fds[2] =
+            {
+                { mChildEventFd, POLLIN, 0 },
+                { mCmdEventFd, POLLIN, 0 },
+            };
+            const nfds_t count = mCmdEventFd >= 0 ? 2 : 1;
+            if(poll(fds, count, -1) > 0)
+            {
+                if((fds[0].revents & POLLIN) != 0)
+                    drainEventFd(mChildEventFd);
+                if(count > 1 && (fds[1].revents & POLLIN) != 0)
+                    drainEventFd(mCmdEventFd);
+            }
         }
     }
 
     void Debugger::debugLoop()
     {
-        if(!(mAttachPid != 0 ? attachToProcess() : startLaunchedProcess()))
+        struct ScopedTracer
         {
-            mIsRunning.store(false, std::memory_order_release);
+            Debugger & self;
+            explicit ScopedTracer(Debugger & dbg) : self(dbg)
+            {
+                self.mTracerThread.store(std::this_thread::get_id(), std::memory_order_release);
+            }
+            ~ScopedTracer()
+            {
+                self.mChildEventFd = -1;
+                self.mTracerThread.store({}, std::memory_order_release);
+                self.mIsRunning.store(false, std::memory_order_release);
+                self.cancelPendingCommands();
+            }
+        } scopedTracer(*this);
+
+        sigset_t chldSet;
+        sigemptyset(&chldSet);
+        sigaddset(&chldSet, SIGCHLD);
+        pthread_sigmask(SIG_UNBLOCK, &chldSet, nullptr);
+
+        ScopedSigchldSlot sigchldSlot;
+        const int childEventFd = sigchldSlot.Fd();
+        if(childEventFd < 0)
+        {
+            cbInternalError("failed to initialize SIGCHLD eventfd");
             return;
         }
+        mChildEventFd = childEventFd;
+
+        if(!(mAttachPid != 0 ? attachToProcess() : startLaunchedProcess()))
+            return;
 
         const pid_t mainPid = mMainPid.load(std::memory_order_relaxed);
 
         if(mThread)
         {
-            mThread->registers.Read();
+            readRegisters(mThread);
             beginPause();
             if(mAttachPid != 0)
                 cbAttachBreakpoint();
@@ -627,20 +753,35 @@ namespace ElfBug
                 cbSystemBreakpoint();
         }
 
-        pauseAndResume(mainPid);
+        requestPause(mainPid);
 
-        while(mIsRunning)
+        while(mIsRunning.load(std::memory_order_acquire))
         {
-            int status = 0;
-            const pid_t pid = waitpid(-1, &status, __WALL | __WNOTHREAD);
-            if(pid == -1)
+            if(mPendingPauseTid != 0)
             {
-                if(errno == ECHILD)
-                {
-                    mIsRunning.store(false, std::memory_order_release);
-                    break;
-                }
+                const pid_t pauseTid = std::exchange(mPendingPauseTid, 0);
+                pauseAndResume(pauseTid);
                 continue;
+            }
+
+            pid_t pid = 0;
+            int status = 0;
+            if(!mPendingStops.empty())
+            {
+                const RawStop next = mPendingStops.front();
+                mPendingStops.pop_front();
+                pid = next.tid;
+                status = next.status;
+            }
+            else
+            {
+                drainTracerRequests();
+                if(mPendingPauseTid != 0 || !mIsRunning.load(std::memory_order_acquire))
+                    continue;
+
+                pid = waitForNextEvent(childEventFd, status);
+                if(pid <= 0)
+                    continue;
             }
 
             if(WIFEXITED(status) || WIFSIGNALED(status))
@@ -657,9 +798,7 @@ namespace ElfBug
             }
 
             if(WIFSTOPPED(status))
-            {
                 handleSignal(pid, status);
-            }
         }
     }
 }

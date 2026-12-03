@@ -2,17 +2,24 @@
 #include <ElfBug/process/ProcessArch.h>
 #include <ElfBug/process/ProcessList.h>
 #include <ElfBug/process/ProcFs.h>
+#include <sys/eventfd.h>
 #include <sys/ptrace.h>
 #include <sys/stat.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <cerrno>
 #include <csignal>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 namespace ElfBug
 {
-    Debugger::Debugger() = default;
+    Debugger::Debugger()
+        : mCmdEventFd(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC))
+    {
+    }
 
     Debugger::~Debugger()
     {
@@ -20,9 +27,11 @@ namespace ElfBug
         if(pid > 0 && mAttachPid == 0)
         {
             kill(pid, SIGKILL);
-            waitpid(pid, nullptr, __WALL);
+            WaitPidNoIntr(pid, nullptr, __WALL);
         }
         reapDetachedChildren();
+        if(mCmdEventFd >= 0)
+            close(mCmdEventFd);
     }
 
     void Debugger::reapDetachedChildren()
@@ -30,7 +39,7 @@ namespace ElfBug
         auto it = mDetachedChildren.begin();
         while(it != mDetachedChildren.end())
         {
-            const pid_t reaped = waitpid(*it, nullptr, WNOHANG | __WALL);
+            const pid_t reaped = WaitPidNoIntr(*it, nullptr, WNOHANG | __WALL);
             if(reaped == *it || (reaped == -1 && errno == ECHILD))
                 it = mDetachedChildren.erase(it);
             else
@@ -51,18 +60,27 @@ namespace ElfBug
         mStepOver = {};
         mStepResume = {};
         mSilentStepOffs.clear();
-        mSourceRearms.clear();
+        mPendingStops.clear();
+        mPendingPauseTid = 0;
         mUnregisteredRunning.clear();
         {
             std::lock_guard pauseLock(mPauseMutex);
             mPendingSuspend.clear();
+            mPendingInterrupts.clear();
             mPendingResume.clear();
+        }
+        cancelPendingCommands();
+        if(mCmdEventFd >= 0)
+        {
+            uint64_t drained = 0;
+            while(read(mCmdEventFd, &drained, sizeof(drained)) == -1 && errno == EINTR)
+            {
+            }
         }
         mAllStopped = false;
         mPauseRequested.store(false, std::memory_order_release);
         mStopRequested.store(false, std::memory_order_release);
         mDetachRequested.store(false, std::memory_order_release);
-        mOwedSignal = {};
         mAttachPid = 0;
         mImageId = {};
         reapDetachedChildren();
@@ -171,6 +189,8 @@ namespace ElfBug
     {
         {
             std::lock_guard lock(mPauseMutex);
+            if(!mPaused.load(std::memory_order_acquire))
+                return;
             mStepPending.store(false, std::memory_order_release);
             mStepOverPending.store(false, std::memory_order_release);
             mPaused.store(false, std::memory_order_release);
@@ -247,15 +267,19 @@ namespace ElfBug
         {
             thread->Resume();
             if(!thread->IsSuspended())
+            {
                 thread->SetWaitReason({});
+                mPendingInterrupts.erase(tid);
+            }
             if(thread->IsSuspended() || mPaused.load(std::memory_order_acquire))
                 return true;
 
             mPendingResume.insert(tid);
-            interruptRunningThreadLocked(tgid, tid);
+            wakeTracer();
             return true;
         }
 
+        mPendingResume.erase(tid);
         if(!thread->IsRunning())
         {
             thread->Suspend();
@@ -266,29 +290,26 @@ namespace ElfBug
         thread->Suspend();
         thread->SetWaitReason("Suspended");
         mPendingSuspend.insert(tid);
+        mPendingInterrupts.insert(tid);
+        wakeTracer();
+        return true;
+    }
 
-        if(tgkill(tgid, tid, SIGSTOP) == 0)
-        {
-            thread->SetPendingSigstop(true);
+    void Debugger::reportPtraceError(const char* op, const int err)
+    {
+        if(err != 0 && err != ESRCH)
+            cbInternalError(std::string(op) + " failed: " + std::string(std::strerror(err)));
+    }
+
+    bool Debugger::ptraceCont(const pid_t tid, const int signal)
+    {
+        if(ptrace(PTRACE_CONT, tid, nullptr, PtraceData(signal)) != -1)
             return true;
-        }
-
-        mPendingSuspend.erase(tid);
-        thread->Resume();
-        if(!thread->IsSuspended())
-            thread->SetWaitReason({});
+        reportPtraceError("PTRACE_CONT", errno);
         return false;
     }
 
-    std::string Debugger::readWaitReason(const pid_t tgid, const pid_t tid)
-    {
-        std::string reason = procfs::ReadLine(procfs::TaskPath(tgid, tid, "wchan"));
-        if(reason == "0" || reason == "ptrace_stop" || reason == "do_signal_stop")
-            return {};
-        return reason;
-    }
-
-    void Debugger::dispatchBreakpoint(const ptr address)
+    void Debugger::dispatchBreakpoint(const uint64_t address)
     {
         BreakpointInfo info;
         BreakpointCallback callback;
@@ -304,86 +325,203 @@ namespace ElfBug
             deleteBreakpoint(address);
     }
 
-    bool Debugger::deleteBreakpoint(const ptr address)
+    bool Debugger::deleteBreakpoint(const uint64_t address)
     {
         if(!mProcess || !mProcess->DeleteBreakpoint(address))
             return false;
         std::erase_if(mSilentStepOffs, [address](const SilentStepOff & silent) { return silent.address == address; });
+        {
+            std::unique_lock lock(mProcessMutex);
+            if(mProcess)
+            {
+                for(const auto & [tid, thread] : mProcess->threads)
+                {
+                    (void)tid;
+                    if(const auto lifted = thread->TakeLiftedBreakpoint(); lifted && *lifted != address)
+                        thread->SetLiftedBreakpoint(*lifted);
+                }
+            }
+        }
         return true;
     }
 
-    void Debugger::onExec()
+    bool Debugger::readRegisters(Thread* thread)
     {
-        if(mThread)
-            mThread->ClearSingleStep();
-
-        mSourceRearms.clear();
-        mSilentStepOffs.clear();
-        mUnregisteredRunning.clear();
-
-        mAllStopped = false;
-
-        if(mProcess)
-        {
-            std::unique_lock lock(mProcessMutex);
-            for(const auto & entry : mProcess->threads)
-            {
-                entry.second->ClearPendingBreakpoint();
-                entry.second->ClearPendingSignal();
-            }
-        }
-
-        if(mStepOver.active)
-        {
-            if(mStepOver.planted && mProcess)
-                mProcess->ForgetBreakpoint(mStepOver.target);
-            mStepOver = {};
-        }
-
-        if(mStepResume.active)
-        {
-            if(mStepResume.planted && mProcess)
-                mProcess->ForgetBreakpoint(mStepResume.address);
-            mStepResume = {};
-        }
-
-        // The old /proc/pid/mem descriptor is bound to the replaced address space.
-        if(mProcess)
-            mProcess->ResetMemFd();
+        std::unique_lock lock(mProcessMutex);
+        return thread && thread->registers.Read();
     }
 
-    bool Debugger::interruptRunningThreadLocked(const pid_t tgid, const pid_t except)
+    bool Debugger::setRip(Thread* thread, const uint64_t address)
     {
-        if(!mProcess)
+        std::unique_lock lock(mProcessMutex);
+        if(!thread)
+            return false;
+        const uint64_t previous = thread->registers.Rip();
+        thread->registers.SetRip(address);
+        if(thread->registers.Write())
+            return true;
+        const int err = errno;
+        thread->registers.SetRip(previous);
+        errno = err;
+        return false;
+    }
+
+    void Debugger::wakeTracer() const
+    {
+        if(mCmdEventFd < 0)
+            return;
+        constexpr uint64_t one = 1;
+        const ssize_t ignored = write(mCmdEventFd, &one, sizeof(one));
+        (void)ignored;
+    }
+
+    bool Debugger::runOnTracer(std::function<bool()> fn)
+    {
+        if(!mIsRunning.load(std::memory_order_acquire) ||
+                mMainPid.load(std::memory_order_acquire) <= 0)
             return false;
 
-        bool owed = false;
-        for(const auto & [tid, thread] : mProcess->threads)
-        {
-            if(tid == except || !thread->IsRunning())
-                continue;
+        if(mTracerThread.load(std::memory_order_acquire) == std::this_thread::get_id())
+            return fn();
 
-            if(thread->PendingSigstop())
-            {
-                owed = true;
-                continue;
-            }
-            if(tgkill(tgid, tid, SIGSTOP) == -1)
-                continue;
-            thread->SetPendingSigstop(true);
-            return true;
+        auto cmd = std::make_shared<TracerCommand>();
+        cmd->fn = std::move(fn);
+
+        {
+            std::lock_guard lock(mCommandMutex);
+            if(!mIsRunning.load(std::memory_order_acquire))
+                return false;
+            mCommands.push_back(cmd);
         }
-        return owed;
+
+        {
+            std::lock_guard pauseLock(mPauseMutex);
+            mPauseCv.notify_one();
+        }
+        wakeTracer();
+
+        std::unique_lock lock(mCommandMutex);
+        mCommandCv.wait(lock, [&] { return cmd->done; });
+        return cmd->ok;
     }
 
-    void Debugger::interruptRunningThread(const pid_t tgid)
+    bool Debugger::hasPendingCommands()
     {
+        std::lock_guard lock(mCommandMutex);
+        return !mCommands.empty();
+    }
+
+    void Debugger::drainCommands()
+    {
+        std::deque<std::shared_ptr<TracerCommand>> pending;
         {
-            std::unique_lock lock(mProcessMutex);
-            if(interruptRunningThreadLocked(tgid, 0))
+            std::lock_guard lock(mCommandMutex);
+            if(mCommands.empty())
                 return;
+            pending.swap(mCommands);
         }
-        kill(tgid, SIGSTOP);
+
+        for(const auto & cmd : pending)
+        {
+            const bool ok = cmd->fn();
+            {
+                std::lock_guard lock(mCommandMutex);
+                cmd->ok = ok;
+                cmd->done = true;
+            }
+            mCommandCv.notify_all();
+        }
+    }
+
+    void Debugger::cancelPendingCommands()
+    {
+        std::lock_guard lock(mCommandMutex);
+        if(mCommands.empty())
+            return;
+        for(const auto & cmd : mCommands)
+        {
+            cmd->ok = false;
+            cmd->done = true;
+        }
+        mCommands.clear();
+        mCommandCv.notify_all();
+    }
+
+    bool Debugger::SetBreakpoint(const uint64_t address)
+    {
+        return runOnTracer([this, address]
+        {
+            if(!mProcess)
+                return false;
+            if(!mProcess->SetBreakpoint(address))
+                return false;
+            // Promote any active step-over/step-resume breakpoint at this address to user-owned.
+            if(mStepOver.active && mStepOver.planted && mStepOver.target == address)
+                mStepOver.planted = false;
+            if(mStepResume.active && mStepResume.planted && mStepResume.address == address)
+                mStepResume.planted = false;
+            return true;
+        });
+    }
+
+    bool Debugger::DeleteBreakpoint(const uint64_t address)
+    {
+        return runOnTracer([this, address]
+        {
+            if(!mProcess || !mProcess->HasUserBreakpoint(address))
+                return false;
+            // Keep the trap armed as internal if an active step-over or step-resume still needs it.
+            if((mStepOver.active && !mStepOver.planted && mStepOver.target == address) ||
+                    (mStepResume.active && !mStepResume.planted && mStepResume.address == address))
+            {
+                mProcess->MarkBreakpointInternal(address);
+                if(mStepOver.active && mStepOver.target == address)
+                    mStepOver.planted = true;
+                if(mStepResume.active && mStepResume.address == address)
+                    mStepResume.planted = true;
+                return true;
+            }
+            return deleteBreakpoint(address);
+        });
+    }
+
+    bool Debugger::HasBreakpoint(const uint64_t address) const
+    {
+        std::shared_lock lock(mProcessMutex);
+        return mProcess && mProcess->HasUserBreakpoint(address);
+    }
+
+    bool Debugger::SetRegister(const size_t offset, const uint64_t value)
+    {
+        if(!IsPaused())
+            return false;
+
+        return runOnTracer([this, offset, value]
+        {
+            pid_t changedRipTid = 0;
+            {
+                std::unique_lock lock(mProcessMutex);
+                if(!IsPaused() || !mThread || mThread->IsRunning())
+                    return false;
+
+                const uint64_t previousRip = mThread->registers.Rip();
+                if(ptrace(PTRACE_POKEUSER, mThread->tid, reinterpret_cast<void*>(offset), PtraceData(value)) == -1)
+                    return false;
+
+                if(!mThread->registers.Read())
+                    return false;
+
+                if(offset == offsetof(user_regs_struct, rip) && value != previousRip)
+                {
+                    mThread->SetAtBreakpoint(false);
+                    mThread->ClearPendingBreakpoint();
+                    changedRipTid = mThread->tid;
+                }
+            }
+            if(changedRipTid != 0)
+                cancelStepOverIfOwner(changedRipTid);
+            return true;
+        });
     }
 
     void Debugger::Pause()
@@ -397,7 +535,7 @@ namespace ElfBug
                 return;
             mPauseRequested.store(true, std::memory_order_release);
         }
-        interruptRunningThread(pid);
+        wakeTracer();
     }
 
     bool Debugger::Stop()
@@ -412,6 +550,7 @@ namespace ElfBug
             mPaused.store(false, std::memory_order_release);
         }
         mPauseCv.notify_one();
+        wakeTracer();
 
         return kill(pid, SIGKILL) == 0;
     }
@@ -424,6 +563,7 @@ namespace ElfBug
             if(!mIsRunning.load(std::memory_order_acquire))
                 return false;
             mDetachRequested.store(true, std::memory_order_release);
+            wakeTracer();
             return true;
         }
 
@@ -435,24 +575,23 @@ namespace ElfBug
 
             wasPaused = mPaused.load(std::memory_order_acquire);
             if(!wasPaused)
-            {
                 mPauseRequested.store(true, std::memory_order_release);
-                interruptRunningThread(pid);
-            }
             mDetachRequested.store(true, std::memory_order_release);
         }
 
         if(wasPaused)
             mPauseCv.notify_one();
+        else
+            wakeTracer();
 
         return true;
     }
 
-    void Debugger::cbCreateProcess(const pid_t pid, const ptr entryPoint) { (void)pid; (void)entryPoint; }
+    void Debugger::cbCreateProcess(const pid_t pid, const uint64_t entryPoint) { (void)pid; (void)entryPoint; }
     void Debugger::cbExitProcess(const int exitCode) { (void)exitCode; }
     void Debugger::cbCreateThread(const pid_t tid) { (void)tid; }
     void Debugger::cbExitThread(const pid_t tid) { (void)tid; }
-    void Debugger::cbException(const int signal, const ptr address) { (void)signal; (void)address; }
+    void Debugger::cbException(const int signal, const uint64_t address) { (void)signal; (void)address; }
     void Debugger::cbBreakpoint(const BreakpointInfo & info) { (void)info; }
     void Debugger::cbStep() {}
     void Debugger::cbSystemBreakpoint() {}
@@ -462,6 +601,5 @@ namespace ElfBug
     void Debugger::cbInternalError(const std::string & error) { (void)error; }
     void Debugger::cbDebugString(const std::string & text) { (void)text; }
     void Debugger::cbPaused() {}
-    void Debugger::cbPauseTick() {}
     void Debugger::cbSignalFiltered(const int signal, const pid_t tid, const bool passed) { (void)signal; (void)tid; (void)passed; }
 }

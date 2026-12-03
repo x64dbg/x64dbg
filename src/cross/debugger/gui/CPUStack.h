@@ -1,6 +1,7 @@
 #pragma once
 
 #include <BasicView/HexDump.h>
+#include <QHash>
 #include <memory>
 
 #include "core/DbgAdapter.h"
@@ -31,21 +32,28 @@ public slots:
     void onRegistersUpdated(const REGDUMP & regs);
     void onProcessStarted();
     void onSessionEnded();
-    void gotoCspSlot();
-    void gotoCbpSlot();
-    void followDisasmSlot();
-    void followMemoryMapSlot();
-    void freezeStackSlot();
-    void realignSlot() const;
-    void modifySlot();
-    void copyPtrColumnSlot() const;
-    void copyCommentsColumnSlot() const;
+    void onGotoCsp();
+    void onGotoCbp();
+    void onFollowDisasm();
+    void onFollowMemoryMap();
+    void onFreezeStack();
+    void onRealign() const;
+    void onModify();
+    void onCopyPtrColumn() const;
+    void onCopyCommentsColumn() const;
 
 public:
     void contextMenuEvent(QContextMenuEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
 
 private:
+    struct SlotComment
+    {
+        bool valid = false;
+        bool isReturnTo = false;
+        QString text;
+    };
+
     void setupColumns();
     void setupContextMenu();
     void refreshActionState() const;
@@ -54,6 +62,7 @@ private:
 
     std::unique_ptr<QZydis> mDisasm;
     DbgAdapter* mAdapter = nullptr;
+    mutable QHash<duint, SlotComment> mCommentCache;
     duint mCsp = 0;
     duint mCbp = 0;
     bool mStackFrozen = false;

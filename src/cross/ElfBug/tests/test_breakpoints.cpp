@@ -5,13 +5,13 @@ namespace
 {
     struct ResolvedBreakpoint
     {
-        std::optional<ElfBug::ptr> address;
+        std::optional<uint64_t> address;
         std::uint8_t originalByte = 0;
     };
 
     struct BreakpointPatchRoundTrip
     {
-        std::optional<ElfBug::ptr> address;
+        std::optional<uint64_t> address;
         std::uint8_t originalByte = 0;
         std::optional<std::uint8_t> patchedByte;
         std::optional<std::uint8_t> restoredByte;
@@ -42,7 +42,7 @@ TEST_CASE("Software breakpoint: persistent hits twice", "[breakpoint]")
             const auto originalByte = ReadProcessByte(dbg.process(), *resolved);
             if(originalByte)
                 bp.originalByte = *originalByte;
-            dbg.process()->SetBreakpoint(*resolved, /*singleshot=*/false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*resolved, /*singleshot=*/false);
         }
         bpPromise.set_value(bp);
     });
@@ -93,7 +93,7 @@ TEST_CASE("Software breakpoint patches and restores instruction byte", "[breakpo
             if(originalByte)
                 bp.originalByte = *originalByte;
             bp.listedBeforeSet = dbg.process()->HasBreakpoint(*resolved);
-            bp.setSucceeded = dbg.process()->SetBreakpoint(*resolved, /*singleshot=*/false, ElfBug::SoftwareType::ShortInt3);
+            bp.setSucceeded = dbg.process()->SetBreakpoint(*resolved, /*singleshot=*/false);
             bp.listedAfterSet = dbg.process()->HasBreakpoint(*resolved);
             bp.patchedByte = ReadProcessByte(dbg.process(), *resolved);
             bp.deleteSucceeded = dbg.process()->DeleteBreakpoint(*resolved);
@@ -144,7 +144,7 @@ TEST_CASE("Software breakpoint: singleshot hits once", "[breakpoint]")
             const auto originalByte = ReadProcessByte(dbg.process(), *resolved);
             if(originalByte)
                 bp.originalByte = *originalByte;
-            dbg.process()->SetBreakpoint(*resolved, /*singleshot=*/true, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*resolved, /*singleshot=*/true);
         }
         bpPromise.set_value(bp);
     });
@@ -177,7 +177,7 @@ TEST_CASE("Continuing past a breakpoint preserves its callback", "[breakpoint]")
     REQUIRE(dbg.Init(path.c_str()));
 
     std::atomic<int> callbackHits{0};
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
@@ -185,7 +185,7 @@ TEST_CASE("Continuing past a breakpoint preserves its callback", "[breakpoint]")
         if(site)
         {
             const ElfBug::BreakpointCallback onHit = [&](const ElfBug::BreakpointInfo &) { ++callbackHits; };
-            dbg.process()->SetBreakpoint(*site, onHit, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, onHit, false);
         }
         sitePromise.set_value(site);
     });
@@ -218,7 +218,7 @@ TEST_CASE("MemRead and MemWrite touch only the breakpoints inside their range", 
 
     struct Bytes
     {
-        std::optional<ElfBug::ptr> site;
+        std::optional<uint64_t> site;
         std::uint8_t original[6] = {};
         std::uint8_t guarded[8] = {};
         std::uint8_t raw[6] = {};
@@ -236,11 +236,11 @@ TEST_CASE("MemRead and MemWrite touch only the breakpoints inside their range", 
         if(b.site)
         {
             auto* process = dbg.process();
-            const ElfBug::ptr first = *b.site - 1;
+            const uint64_t first = *b.site - 1;
             (void)process->MemRead(first, b.original, sizeof(b.original));
-            const ElfBug::ptr offsets[] = {0, 1, 4, 5};
-            for(const ElfBug::ptr offset : offsets)
-                process->SetBreakpoint(first + offset, false, ElfBug::SoftwareType::ShortInt3);
+            const uint64_t offsets[] = {0, 1, 4, 5};
+            for(const uint64_t offset : offsets)
+                process->SetBreakpoint(first + offset, false);
 
             std::memset(b.guarded, 0x5A, sizeof(b.guarded));
             (void)process->MemRead(first + 1, b.guarded + 2, 4);
@@ -250,7 +250,7 @@ TEST_CASE("MemRead and MemWrite touch only the breakpoints inside their range", 
             (void)process->MemWrite(first + 1, replacement, sizeof(replacement));
             (void)process->MemReadRaw(first, b.written, sizeof(b.written));
             (void)process->MemRead(first + 1, b.shownAfterWrite, sizeof(b.shownAfterWrite));
-            for(const ElfBug::ptr offset : offsets)
+            for(const uint64_t offset : offsets)
                 process->DeleteBreakpoint(first + offset);
             (void)process->MemReadRaw(first, b.after, sizeof(b.after));
             (void)process->MemWriteRaw(first, b.original, sizeof(b.original));
@@ -299,13 +299,13 @@ TEST_CASE("An execve reseats breakpoint records onto the new image", "[stepover]
     const std::string path = FIXTURE("exec_target");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "eo_exec_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
         sitePromise.set_value(site);
     });
 
@@ -322,10 +322,10 @@ TEST_CASE("An execve reseats breakpoint records onto the new image", "[stepover]
 
     const auto scratchVar = ResolveRuntimeAddress(path, dbg.process()->pid, "eo_scratch");
     REQUIRE(scratchVar.has_value());
-    ElfBug::ptr scratch = 0;
+    uint64_t scratch = 0;
     REQUIRE(dbg.process()->MemRead(*scratchVar, &scratch, sizeof(scratch)));
     REQUIRE(scratch != 0);
-    REQUIRE(dbg.process()->SetBreakpoint(scratch, false, ElfBug::SoftwareType::ShortInt3));
+    REQUIRE(dbg.process()->SetBreakpoint(scratch, false));
 
     std::promise<std::pair<bool, bool>> scratchPromise;
     auto scratchFuture = scratchPromise.get_future();
@@ -373,13 +373,13 @@ TEST_CASE("An execve into a different image does not carry breakpoints over", "[
     const char* argv[] = {path.c_str(), peer.c_str(), nullptr};
     REQUIRE(dbg.Init(path.c_str(), argv, nullptr));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "ep_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
         sitePromise.set_value(site);
     });
 
@@ -391,7 +391,7 @@ TEST_CASE("An execve into a different image does not carry breakpoints over", "[
     dbg.Continue();
     dbg.WaitForBreakpointAt(*site);
 
-    std::promise<std::tuple<std::optional<ElfBug::ptr>, bool, uint8_t, bool>> afterPromise;
+    std::promise<std::tuple<std::optional<uint64_t>, bool, uint8_t, bool>> afterPromise;
     auto afterFuture = afterPromise.get_future();
     dbg.OnExec([&]
     {
@@ -431,7 +431,7 @@ TEST_CASE("Continue from a breakpoint on pushfq does not leak the trap flag", "[
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
@@ -439,8 +439,8 @@ TEST_CASE("Continue from a breakpoint on pushfq does not leak the trap flag", "[
         if(site)
         {
             // pushfq; popq %rax; ret
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
-            dbg.process()->SetBreakpoint(*site + 2, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site + 2, false);
         }
         sitePromise.set_value(site);
     });
@@ -455,7 +455,7 @@ TEST_CASE("Continue from a breakpoint on pushfq does not leak the trap flag", "[
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*site + 2);
-    REQUIRE((dbg.currentThread()->registers.Gax() & (1ull << 8)) == 0);
+    REQUIRE((dbg.currentThread()->registers.Rax() & (1ull << 8)) == 0);
 
     dbg.Continue();
     dbg.WaitForExit();
@@ -469,13 +469,13 @@ TEST_CASE("Continue from a breakpoint on a rep instruction reports one hit", "[b
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_rep_insn");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
         sitePromise.set_value(site);
     });
 
@@ -486,7 +486,7 @@ TEST_CASE("Continue from a breakpoint on a rep instruction reports one hit", "[b
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*site);
-    REQUIRE(dbg.currentThread()->registers.Gcx() == 64);
+    REQUIRE(dbg.currentThread()->registers.Rcx() == 64);
 
     dbg.Continue();
     dbg.WaitForExit();
@@ -501,7 +501,7 @@ TEST_CASE("MemRead never returns a breakpoint byte while breakpoints change", "[
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> sitePromise;
+    std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
@@ -514,31 +514,95 @@ TEST_CASE("MemRead never returns a breakpoint byte while breakpoints change", "[
     REQUIRE(site.has_value());
 
     auto* process = dbg.process();
-    std::atomic<bool> stop{false};
-    std::atomic<int> leaked{0};
+    std::uint8_t original = 0;
+    REQUIRE(process->MemRead(*site, &original, 1));
+    REQUIRE(original != 0xCC);
 
-    std::thread reader([&]
+    std::atomic<int> reads{0};
+    std::atomic<int> wrong{0};
+
+    std::jthread reader([&](std::stop_token stop)
     {
-        while(!stop.load(std::memory_order_relaxed))
+        while(!stop.stop_requested())
         {
             std::uint8_t byte = 0;
-            if(process->MemRead(*site, &byte, 1) && byte == 0xCC)
-                leaked.fetch_add(1, std::memory_order_relaxed);
+            if(!process->MemRead(*site, &byte, 1) || byte != original)
+                wrong.fetch_add(1, std::memory_order_relaxed);
+            reads.fetch_add(1, std::memory_order_relaxed);
         }
     });
 
+    REQUIRE(WaitUntil([&] { return reads.load(std::memory_order_relaxed) > 0; }));
+
     for(int i = 0; i < 3000; ++i)
     {
-        process->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
-        process->DeleteBreakpoint(*site);
+        REQUIRE(process->SetBreakpoint(*site, false));
+        REQUIRE(process->DeleteBreakpoint(*site));
     }
 
-    stop.store(true, std::memory_order_relaxed);
+    reader.request_stop();
     reader.join();
 
-    REQUIRE(leaked.load() == 0);
+    REQUIRE(reads.load(std::memory_order_relaxed) > 0);
+    REQUIRE(wrong.load(std::memory_order_relaxed) == 0);
 
     dbg.Continue();
+    dbg.WaitForExit();
+    dbg.JoinThread();
+}
+
+TEST_CASE("Pause and breakpoint commands wake a step-off blocked in a syscall", "[breakpoint][pause]")
+{
+    using namespace ElfBug::test;
+    RecordingDebugger dbg;
+    const std::string path = FIXTURE("step_over_targets");
+    const char* argv[] = {path.c_str(), "block", nullptr};
+    REQUIRE(dbg.Init(path.c_str(), argv));
+
+    struct Sites
+    {
+        std::optional<uint64_t> block;
+        std::optional<uint64_t> plain;
+    };
+    std::promise<Sites> sitesPromise;
+    auto sitesFuture = sitesPromise.get_future();
+    dbg.OnSystemBreakpoint([&]
+    {
+        const pid_t pid = dbg.process()->pid;
+        const auto block = ResolveRuntimeAddress(path, pid, "so_block_syscall");
+        const auto plain = ResolveRuntimeAddress(path, pid, "so_plain_site");
+        if(block)
+            dbg.process()->SetBreakpoint(*block, false);
+        sitesPromise.set_value({block, plain});
+    });
+
+    dbg.StartOnThread();
+    dbg.WaitForSystemBreakpoint();
+    const auto sites = sitesFuture.get();
+    REQUIRE(sites.block.has_value());
+    REQUIRE(sites.plain.has_value());
+
+    dbg.Continue();
+    dbg.WaitForBreakpointAt(*sites.block);
+    const pid_t pid = dbg.process()->pid;
+
+    // Continuing steps off the breakpoint right into read() on an empty pipe.
+    dbg.Continue();
+    REQUIRE(WaitUntil([&] { return TaskState(pid, pid) == 'S'; }));
+
+    // Synchronous tracer commands must still execute instead of deadlocking while the step-off blocks.
+    REQUIRE(dbg.SetBreakpoint(*sites.plain));
+    REQUIRE(dbg.HasBreakpoint(*sites.plain));
+    REQUIRE(dbg.DeleteBreakpoint(*sites.plain));
+    REQUIRE_FALSE(dbg.HasBreakpoint(*sites.plain));
+
+    // Pause must interrupt the blocking step-off and re-arm the breakpoint byte.
+    dbg.Pause();
+    dbg.WaitForPaused();
+    REQUIRE(dbg.IsPaused());
+    REQUIRE(ReadProcessByte(dbg.process(), *sites.block) == 0xCC);
+
+    REQUIRE(dbg.Stop());
     dbg.WaitForExit();
     dbg.JoinThread();
 }

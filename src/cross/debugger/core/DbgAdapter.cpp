@@ -5,7 +5,10 @@
 #include <StringUtil.h>
 #include <algorithm>
 #include <cassert>
+#include <charconv>
 #include <csignal>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -18,6 +21,78 @@ namespace
     QString dumpWriteError(const QFile & file)
     {
         return DbgAdapter::tr("Failed to write file \"%1\": %2").arg(file.fileName(), file.errorString());
+    }
+
+    std::string_view trimWs(std::string_view text)
+    {
+        while(!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+            text.remove_prefix(1);
+        while(!text.empty() && (text.back() == ' ' || text.back() == '\t'))
+            text.remove_suffix(1);
+        return text;
+    }
+
+    std::optional<int> parseHexInt(std::string_view text)
+    {
+        text = trimWs(text);
+        int value = 0;
+        const char* end = text.data() + text.size();
+        const auto [ptr, ec] = std::from_chars(text.data(), end, value, 16);
+        if(ec != std::errc{} || ptr != end)
+            return std::nullopt;
+        return value;
+    }
+
+    // Parses x64dbg's [Signals] Filters INI format: "0000000A-0000000A:nobreak:log:debuggee,..."
+    void applySignalFilterSetting(ElfBugDebugger* dbg, std::string_view text)
+    {
+        constexpr int kMaxSignal = 64;
+        ElfBugResetSignalFilters(dbg);
+
+        while(!text.empty())
+        {
+            const size_t comma = text.find(',');
+            std::string_view entry = text.substr(0, comma);
+            text = comma == std::string_view::npos ? std::string_view{} :
+                   text.substr(comma + 1);
+            if(entry.empty())
+                continue;
+
+            std::string_view parts[4];
+            size_t count = 0;
+            while(!entry.empty() && count < 4)
+            {
+                const size_t colon = entry.find(':');
+                parts[count++] = trimWs(entry.substr(0, colon));
+                entry = colon == std::string_view::npos ? std::string_view{} :
+                        entry.substr(colon + 1);
+            }
+            if(count != 4 || !entry.empty())
+                continue;
+
+            const size_t dash = parts[0].find('-');
+            if(dash == std::string_view::npos)
+                continue;
+
+            const auto first = parseHexInt(parts[0].substr(0, dash));
+            const auto last = parseHexInt(parts[0].substr(dash + 1));
+            if(!first || !last || *first < 1 || *first > *last || *last > kMaxSignal)
+                continue;
+
+            const bool breakValid = parts[1] == "first" || parts[1] == "second" || parts[1] == "nobreak";
+            const bool logValid = parts[2] == "log" || parts[2] == "nolog";
+            const bool handledValid = parts[3] == "debuggee" || parts[3] == "debugger";
+            if(!breakValid || !logValid || !handledValid)
+                continue;
+
+            ElfBugSignalFilter filter{};
+            filter.stop = parts[1] != "nobreak";
+            filter.log = parts[2] == "log";
+            filter.pass = parts[3] == "debuggee";
+
+            for(int sig = *first; sig <= *last; ++sig)
+                ElfBugSetSignalFilter(dbg, sig, &filter);
+        }
     }
 
     REGDUMP toRegDump(const ElfBugRegisters & regs)
@@ -58,11 +133,8 @@ namespace
         dump.flags.o = (regs.eflags & (1 << 11)) != 0;
         return dump;
     }
-}
 
-// sigabbrev_np needs glibc 2.32 and the AppImage builds on 2.31.
-namespace
-{
+    // sigabbrev_np needs glibc 2.32 and the AppImage builds on 2.31.
     QString signalName(const int signal)
     {
         switch(signal)
@@ -128,6 +200,7 @@ DbgAdapter::DbgAdapter(QObject* parent)
 
 DbgAdapter::~DbgAdapter()
 {
+    mDumpCancelled = true;
     mWorkerThread.quit();
     mWorkerThread.wait();
     DbgSetBreakpointQuery(nullptr);
@@ -175,7 +248,7 @@ void DbgAdapter::reloadSignalFilters()
 {
     char setting[MAX_SETTING_SIZE] = "";
     BridgeSettingGet("Signals", "Filters", setting);
-    ElfBugSetSignalFilters(mDebugger, setting);
+    applySignalFilterSetting(mDebugger, setting);
 }
 
 
@@ -217,6 +290,7 @@ bool DbgAdapter::writeRegister(const char* name, const duint value)
     ElfBugRegisters regs = {};
     if(ElfBugGetRegisters(mDebugger, &regs))
         emit registersUpdated(toRegDump(regs));
+    scheduleThreadRefresh();
     return true;
 }
 
@@ -487,6 +561,7 @@ void DbgAdapter::refreshMemoryMap()
         page.party = row.party;
         page.perms = QString::fromLatin1(row.perms);
         page.section = QString::fromUtf8(row.section);
+        page.sections = QString::fromUtf8(row.sections);
         page.info = QString::fromUtf8(row.info);
         pages.push_back(page);
     }
@@ -585,15 +660,14 @@ void DbgAdapter::dumpChunk(const std::shared_ptr<DumpJob> & job)
     emit dumpFinished();
 }
 
-void DbgAdapter::onCreateProcess(const pid_t pid, const uint64_t entryPoint, void* userdata)
+void DbgAdapter::onCreateProcess(const pid_t pid, const uint64_t /*entryPoint*/, void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
-    self->mEntryPoint = entryPoint;
     {
         std::lock_guard lock(self->mThreadNameMutex);
         self->mThreadNames.clear();
     }
-    emit self->logMessage(QString("[x64dbg] Process created: PID %1").arg(pid));
+    emit self->logMessage(QStringLiteral("[x64dbg] Process created: PID %1").arg(pid));
 }
 
 void DbgAdapter::onExitProcess(const int exitCode, void* userdata)
@@ -635,26 +709,25 @@ void DbgAdapter::onSystemBreakpoint(void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
     const REGDUMP dump = self->readRegisters();
-    self->mEntryPoint = dump.regcontext.cip;
+    const duint entryPoint = dump.regcontext.cip;
 
-    emit self->logMessage(QString("[x64dbg] Entry point: 0x%1").arg(self->mEntryPoint, 0, 16));
-    emit self->processCreated(self->mEntryPoint);
+    emit self->logMessage(QStringLiteral("[x64dbg] Entry point: 0x%1").arg(entryPoint, 0, 16));
+    emit self->processCreated(entryPoint);
     self->emitStoppedState(tr("System breakpoint"), dump);
 }
 
 void DbgAdapter::onAttachBreakpoint(void* userdata)
 {
-    const auto self = static_cast<DbgAdapter*>(userdata);
+    auto* self = static_cast<DbgAdapter*>(userdata);
     emit self->logMessage(QStringLiteral("[x64dbg] %1").arg(tr("Attached to process!")));
     const REGDUMP dump = self->readRegisters();
-    self->mEntryPoint = dump.regcontext.cip;
-    emit self->processCreated(self->mEntryPoint);
+    emit self->processCreated(dump.regcontext.cip);
     self->emitStoppedState(tr("Attached"), dump);
 }
 
 void DbgAdapter::onExec(void* userdata)
 {
-    const auto self = static_cast<DbgAdapter*>(userdata);
+    auto* self = static_cast<DbgAdapter*>(userdata);
     emit self->logMessage(QStringLiteral("[x64dbg] %1").arg(tr("The debuggee replaced its image with execve")));
     self->scheduleThreadRefresh();
     self->scheduleMemoryMapRefresh();
@@ -662,7 +735,7 @@ void DbgAdapter::onExec(void* userdata)
 
 void DbgAdapter::onDetach(void* userdata)
 {
-    const auto self = static_cast<DbgAdapter*>(userdata);
+    auto* self = static_cast<DbgAdapter*>(userdata);
     {
         std::lock_guard lock(self->mThreadNameMutex);
         self->mThreadNames.clear();
@@ -720,12 +793,13 @@ void DbgAdapter::onSignalFiltered(const int signal, const pid_t tid, const bool 
 void DbgAdapter::onError(const char* error, void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
-    emit self->logMessage(QString("[x64dbg] Error: %1").arg(error));
-    emit self->errorMessage(QString::fromUtf8(error));
+    const QString message = QString::fromUtf8(error);
+    emit self->logMessage(QStringLiteral("[x64dbg] Error: %1").arg(message));
+    emit self->errorMessage(message);
 }
 
 void DbgAdapter::onDebugString(const char* text, void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
-    emit self->logMessage(QString("[dbg] %1").arg(text));
+    emit self->logMessage(QStringLiteral("[dbg] %1").arg(QString::fromUtf8(text)));
 }

@@ -16,14 +16,14 @@
 namespace ElfBug::test
 {
     // Link-time address of `symbol` in `path`, via `nm`.
-    inline std::optional<ptr> ResolveLinkAddress(const std::string & path, const std::string & symbol)
+    inline std::optional<uint64_t> ResolveLinkAddress(const std::string & path, const std::string & symbol)
     {
         const std::string cmd = "nm --defined-only '" + path + "' 2>/dev/null";
         FILE* pipe = popen(cmd.c_str(), "r");
         if(!pipe) return std::nullopt;
 
         char line[512];
-        std::optional<ptr> found;
+        std::optional<uint64_t> found;
         while(std::fgets(line, sizeof(line), pipe))
         {
             std::istringstream iss(line);
@@ -32,7 +32,7 @@ namespace ElfBug::test
             std::string name;
             if((iss >> std::hex >> addr >> type >> name) && symbol == name)
             {
-                found = static_cast<ptr>(addr);
+                found = static_cast<uint64_t>(addr);
                 break;
             }
         }
@@ -69,7 +69,7 @@ namespace ElfBug::test
     }
 
     // Runtime minus link-time address for pid's executable `path`, from the aux vector, so extra mappings of the file don't matter.
-    inline std::optional<ptr> GetExecLoadBias(const pid_t pid, const std::string & path)
+    inline std::optional<uint64_t> GetExecLoadBias(const pid_t pid, const std::string & path)
     {
         const auto entry = ReadExecAuxv(pid, path, AT_ENTRY);
         const auto header = ReadElfHeader(path);
@@ -79,7 +79,7 @@ namespace ElfBug::test
     }
 
     // Where pid's executable `path` has its file offset 0 mapped.
-    inline std::optional<ptr> GetExecBase(const pid_t pid, const std::string & path)
+    inline std::optional<uint64_t> GetExecBase(const pid_t pid, const std::string & path)
     {
         const auto phdr = ReadExecAuxv(pid, path, AT_PHDR);
         const auto header = ReadElfHeader(path);
@@ -88,7 +88,7 @@ namespace ElfBug::test
         return *phdr - header->e_phoff;
     }
 
-    inline std::optional<ptr> ResolveRuntimeAddress(const std::string & path, const pid_t pid, const std::string & symbol)
+    inline std::optional<uint64_t> ResolveRuntimeAddress(const std::string & path, const pid_t pid, const std::string & symbol)
     {
         const auto linkAddress = ResolveLinkAddress(path, symbol);
         if(!linkAddress) return std::nullopt;
@@ -100,8 +100,8 @@ namespace ElfBug::test
     struct SectionInfo
     {
         std::string name;
-        ptr address = 0;
-        ptr size = 0;
+        uint64_t address = 0;
+        uint64_t size = 0;
     };
 
     // The sections an ElfImage lists, by address: allocated, not empty, not TLS NOBITS and not lld's .relro_padding, via readelf -SW.

@@ -13,7 +13,7 @@ TEST_CASE("Breakpoint on a hot path does not lose thread-creation events", "[mul
     {
         const auto worker = ResolveRuntimeAddress(path, dbg.process()->pid, "_ZL6workerPv");
         if(worker)
-            dbg.process()->SetBreakpoint(*worker, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*worker, false);
     });
 
     dbg.StartOnThread();
@@ -42,7 +42,8 @@ TEST_CASE("Breakpoint on a hot path does not lose thread-creation events", "[mul
 TEST_CASE("Killing the group leader during a pause always reports the process exit", "[multithread][exit]")
 {
     using namespace ElfBug::test;
-    for(int attempt = 0; attempt < 8; ++attempt)
+    bool beatPause = false;
+    for(int attempt = 0; attempt < 16; ++attempt)
     {
         RecordingDebugger dbg;
         REQUIRE(dbg.Init(FIXTURE("clone_relay").c_str()));
@@ -54,16 +55,17 @@ TEST_CASE("Killing the group leader during a pause always reports the process ex
         const pid_t leader = dbg.process()->pid;
 
         std::vector<pid_t> tids;
-        for(int i = 0; i < 200 && tids.size() < 24; ++i)
+        REQUIRE(WaitUntil([&]
         {
             ElfBug::ReadTaskList(leader, tids);
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
+            return tids.size() >= 24;
+        }, std::chrono::seconds(5)));
         CAPTURE(tids.size());
 
         std::thread killer([leader, attempt]
         {
-            std::this_thread::sleep_for(std::chrono::microseconds(100 + 150 * attempt));
+            if(attempt > 0)
+                std::this_thread::sleep_for(std::chrono::microseconds(50 * attempt));
             kill(leader, SIGKILL);
         });
         dbg.Pause();
@@ -72,7 +74,9 @@ TEST_CASE("Killing the group leader during a pause always reports the process ex
         CAPTURE(attempt);
         const auto first = dbg.WaitForAny({EventType::ExitProcess, EventType::Paused},
                                           std::chrono::seconds(10));
-        if(first.type == EventType::Paused)
+        if(first.type == EventType::ExitProcess)
+            beatPause = true;
+        else
             dbg.Continue();
 
         const auto exit_ev = first.type == EventType::ExitProcess
@@ -80,7 +84,10 @@ TEST_CASE("Killing the group leader during a pause always reports the process ex
                              : dbg.WaitFor(EventType::ExitProcess, std::chrono::seconds(10));
         dbg.JoinThread();
         REQUIRE(exit_ev.exitCode == -SIGKILL);
+        if(beatPause && attempt >= 7)
+            break;
     }
+    REQUIRE(beatPause);
 }
 
 TEST_CASE("Pause freezes every thread and Continue resumes them all", "[multithread]")
@@ -135,9 +142,9 @@ namespace
 
         struct Sites
         {
-            std::optional<ElfBug::ptr> call;
-            std::optional<ElfBug::ptr> tick;
-            std::optional<ElfBug::ptr> counters;
+            std::optional<uint64_t> call;
+            std::optional<uint64_t> tick;
+            std::optional<uint64_t> counters;
         };
 
         std::promise<Sites> promise;
@@ -149,7 +156,7 @@ namespace
             s.tick = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_tick");
             s.counters = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_counters");
             if(s.call)
-                dbg.process()->SetBreakpoint(*s.call, false, ElfBug::SoftwareType::ShortInt3);
+                dbg.process()->SetBreakpoint(*s.call, false);
             promise.set_value(s);
         });
 
@@ -221,8 +228,8 @@ TEST_CASE("A process exit racing the stop sweep is still reported", "[multithrea
 
         struct Sites
         {
-            std::optional<ElfBug::ptr> hot;
-            std::optional<ElfBug::ptr> exitNow;
+            std::optional<uint64_t> hot;
+            std::optional<uint64_t> exitNow;
         };
 
         std::promise<Sites> promise;
@@ -233,7 +240,7 @@ TEST_CASE("A process exit racing the stop sweep is still reported", "[multithrea
             s.hot = ResolveRuntimeAddress(path, dbg.process()->pid, "er_hot");
             s.exitNow = ResolveRuntimeAddress(path, dbg.process()->pid, "er_exit_now");
             if(s.hot)
-                dbg.process()->SetBreakpoint(*s.hot, false, ElfBug::SoftwareType::ShortInt3);
+                dbg.process()->SetBreakpoint(*s.hot, false);
             promise.set_value(s);
         });
 
@@ -279,13 +286,13 @@ TEST_CASE("Stop while a hot-path breakpoint is armed still reports the exit", "[
         const std::string path = FIXTURE("exit_race");
         REQUIRE(dbg.Init(path.c_str()));
 
-        std::promise<std::optional<ElfBug::ptr>> promise;
+        std::promise<std::optional<uint64_t>> promise;
         auto future = promise.get_future();
         dbg.OnSystemBreakpoint([&]
         {
             const auto hot = ResolveRuntimeAddress(path, dbg.process()->pid, "er_hot");
             if(hot)
-                dbg.process()->SetBreakpoint(*hot, false, ElfBug::SoftwareType::ShortInt3);
+                dbg.process()->SetBreakpoint(*hot, false);
             promise.set_value(hot);
         });
 
@@ -312,7 +319,7 @@ TEST_CASE("The sweep records where a frozen thread was blocked", "[multithread][
     const std::string path = FIXTURE("threads_spin");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::promise<std::optional<ElfBug::ptr>> promise;
+    std::promise<std::optional<uint64_t>> promise;
     auto future = promise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
@@ -329,7 +336,7 @@ TEST_CASE("The sweep records where a frozen thread was blocked", "[multithread][
         dbg.WaitFor(EventType::CreateThread);
     dbg.Pause();
     dbg.WaitForPaused();
-    REQUIRE(dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3));
+    REQUIRE(dbg.process()->SetBreakpoint(*site, false));
 
     std::string mainReason;
     for(int attempt = 0; attempt < 10 && mainReason.empty(); ++attempt)
@@ -358,7 +365,7 @@ TEST_CASE("Stepping a thread off a queued breakpoint consumes the hit", "[multit
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "ct_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false, ElfBug::SoftwareType::ShortInt3);
+            dbg.process()->SetBreakpoint(*site, false);
     });
 
     dbg.StartOnThread();

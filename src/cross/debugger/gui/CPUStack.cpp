@@ -67,29 +67,29 @@ void CPUStack::setupContextMenu()
 {
     mContextMenu = new QMenu(this);
 
-    mRealignAction = mContextMenu->addAction(tr("Align Stack Pointer"), this, &CPUStack::realignSlot);
-    mModifyAction = mContextMenu->addAction(tr("Modify"), this, &CPUStack::modifySlot);
+    mRealignAction = mContextMenu->addAction(tr("Align Stack Pointer"), this, &CPUStack::onRealign);
+    mModifyAction = mContextMenu->addAction(tr("Modify"), this, &CPUStack::onModify);
 
     mContextMenu->addSeparator();
 
-    mGotoCspAction = mContextMenu->addAction(tr("Go to RSP"), this, &CPUStack::gotoCspSlot);
-    mGotoCbpAction = mContextMenu->addAction(tr("Go to RBP"), this, &CPUStack::gotoCbpSlot);
+    mGotoCspAction = mContextMenu->addAction(tr("Go to RSP"), this, &CPUStack::onGotoCsp);
+    mGotoCbpAction = mContextMenu->addAction(tr("Go to RBP"), this, &CPUStack::onGotoCbp);
 
     mContextMenu->addSeparator();
 
-    mFollowDisasmAction = mContextMenu->addAction(tr("Follow in Disassembly"), this, &CPUStack::followDisasmSlot);
-    mFollowMemoryMapAction = mContextMenu->addAction(DIcon("memmap_find_address_page"), tr("Follow in Memory Map"), this, &CPUStack::followMemoryMapSlot);
+    mFollowDisasmAction = mContextMenu->addAction(tr("Follow in Disassembly"), this, &CPUStack::onFollowDisasm);
+    mFollowMemoryMapAction = mContextMenu->addAction(DIcon("memmap_find_address_page"), tr("Follow in Memory Map"), this, &CPUStack::onFollowMemoryMap);
 
     QMenu* copyMenu = mContextMenu->addMenu(tr("&Copy"));
     copyMenu->addAction(tr("&Selection"), this, &HexDump::copySelectionSlot);
     copyMenu->addAction(tr("&Address"), this, &HexDump::copyAddressSlot);
     const QString ptrName = sizeof(duint) == 8 ? tr("&QWORD") : tr("&DWORD");
-    copyMenu->addAction(ptrName, this, &CPUStack::copyPtrColumnSlot);
-    copyMenu->addAction(tr("&Comments"), this, &CPUStack::copyCommentsColumnSlot);
+    copyMenu->addAction(ptrName, this, &CPUStack::onCopyPtrColumn);
+    copyMenu->addAction(tr("&Comments"), this, &CPUStack::onCopyCommentsColumn);
 
     mContextMenu->addSeparator();
 
-    mFreezeAction = mContextMenu->addAction(tr("Freeze Stack"), this, &CPUStack::freezeStackSlot);
+    mFreezeAction = mContextMenu->addAction(tr("Freeze Stack"), this, &CPUStack::onFreezeStack);
     mFreezeAction->setCheckable(true);
 }
 
@@ -127,21 +127,19 @@ void CPUStack::refreshActionState() const
 void CPUStack::stackDumpAt(const duint addr, const duint csp)
 {
     mCsp = csp;
+    if(!addr)
+        return;
 
     const duint viewStartVa = mMemPage->va(getTableOffsetRva());
     const duint viewEndVa = mMemPage->va(getTableOffsetRva() + getViewableRowsCount() * getBytePerRowCount());
     const bool isInvisible = (addr < viewStartVa) || (addr >= viewEndVa);
-
-    // Window the page around addr so scrolling a few rows doesn't refetch.
-    constexpr duint kWindowHalf = 0x1000;
-    const duint windowBase = addr > kWindowHalf ? addr - kWindowHalf : 0;
-    mMemPage->setAttributes(windowBase, kWindowHalf * 2);
 
     printDumpAt(addr, true, true, isInvisible || addr == csp);
 }
 
 void CPUStack::onRegistersUpdated(const REGDUMP & regs)
 {
+    mCommentCache.clear();
     mCbp = regs.regcontext.cbp;
 
     if(mStackFrozen && regs.regcontext.csp != 0)
@@ -156,6 +154,7 @@ void CPUStack::onRegistersUpdated(const REGDUMP & regs)
 
 void CPUStack::onProcessStarted()
 {
+    mCommentCache.clear();
     mStackFrozen = false;
     if(mFreezeAction)
         mFreezeAction->setChecked(false);
@@ -165,6 +164,7 @@ void CPUStack::onProcessStarted()
 
 void CPUStack::onSessionEnded()
 {
+    mCommentCache.clear();
     mCsp = 0;
     mCbp = 0;
     mStackFrozen = false;
@@ -173,24 +173,24 @@ void CPUStack::onSessionEnded()
     reloadData();
 }
 
-void CPUStack::gotoCspSlot()
+void CPUStack::onGotoCsp()
 {
     if(mCsp != 0)
         stackDumpAt(mCsp, mCsp);
 }
 
-void CPUStack::gotoCbpSlot()
+void CPUStack::onGotoCbp()
 {
     if(mCbp != 0)
         stackDumpAt(mCbp, mCsp);
 }
 
-void CPUStack::followMemoryMapSlot()
+void CPUStack::onFollowMemoryMap()
 {
     emit followMemoryMapRequested(mMemPage->va(getInitialSelection()));
 }
 
-void CPUStack::followDisasmSlot()
+void CPUStack::onFollowDisasm()
 {
     const duint selection = getInitialSelection();
     const duint alignedRva = selection - (selection % sizeof(duint));
@@ -205,19 +205,19 @@ void CPUStack::followDisasmSlot()
     emit followDisasmRequested(ptr);
 }
 
-void CPUStack::freezeStackSlot()
+void CPUStack::onFreezeStack()
 {
     mStackFrozen = !mStackFrozen;
     mFreezeAction->setChecked(mStackFrozen);
 }
 
-void CPUStack::realignSlot() const
+void CPUStack::onRealign() const
 {
     const duint aligned = mCsp & ~static_cast<duint>(sizeof(duint) - 1);
     mAdapter->writeRegister("csp", aligned);
 }
 
-void CPUStack::modifySlot()
+void CPUStack::onModify()
 {
     const duint selection = getInitialSelection();
     const duint alignedRva = selection - (selection % sizeof(duint));
@@ -233,10 +233,11 @@ void CPUStack::modifySlot()
 
     const duint newValue = editDialog.getVal();
     mMemPage->write(&newValue, alignedRva, sizeof(duint));
+    mCommentCache.clear();
     GuiUpdateAllViews();
 }
 
-void CPUStack::copyPtrColumnSlot() const
+void CPUStack::onCopyPtrColumn() const
 {
     constexpr duint wordSize = sizeof(duint);
     const dsint selStart = getSelectionStart();
@@ -252,13 +253,13 @@ void CPUStack::copyPtrColumnSlot() const
     for(duint i = 0; i < wordCount; i++)
     {
         if(i > 0)
-            clipboard += "\r\n";
+            clipboard += QLatin1Char('\n');
         clipboard += ToPtrString(data[i]);
     }
     Bridge::CopyToClipboard(clipboard);
 }
 
-void CPUStack::copyCommentsColumnSlot() const
+void CPUStack::onCopyCommentsColumn() const
 {
     constexpr duint wordSize = sizeof(duint);
     const dsint selStart = getSelectionStart();
@@ -275,7 +276,7 @@ void CPUStack::copyCommentsColumnSlot() const
             colText += r.text;
 
         if(i > 0)
-            clipboard += "\r\n";
+            clipboard += QLatin1Char('\n');
         clipboard += colText;
     }
     Bridge::CopyToClipboard(clipboard);
@@ -291,24 +292,24 @@ void CPUStack::mouseDoubleClickEvent(QMouseEvent* event)
 {
     HexDump::mouseDoubleClickEvent(event);
 
-    if(event->button() != Qt::LeftButton || !DbgIsDebugging())
+    if(event->button() != Qt::LeftButton || !mAdapter->isActive())
         return;
 
     switch(getColumnIndexFromX(event->pos().x()))
     {
-    case 0: // address column - no action (?? - cross has no RVA display toggle)
+    case 0:
         break;
-    case 1: // void* - edit the slot
-        modifySlot();
+    case 1:
+        onModify();
         break;
-    default: // comment - follow into disassembly only if this is a return-to slot
+    default:
     {
         const duint selection = getInitialSelection();
         const duint alignedRva = selection - (selection % sizeof(duint));
         QString commentText;
         bool isReturnTo = false;
         if(resolveSlotComment(alignedRva, commentText, isReturnTo) && isReturnTo)
-            followDisasmSlot();
+            onFollowDisasm();
         break;
     }
     }
@@ -348,7 +349,7 @@ QString CPUStack::paintContent(QPainter* painter, const duint row, const duint c
             painter->fillRect(QRect(x, y, w, h), QBrush(background));
         painter->setPen(QPen(textColor));
         painter->drawText(QRect(x + 4, y, w - 4, h), Qt::AlignVCenter | Qt::AlignLeft, makeAddrText(va));
-        return {};
+        return QString();
     }
 
     return HexDump::paintContent(painter, row, column, x, y, w, h);
@@ -356,7 +357,6 @@ QString CPUStack::paintContent(QPainter* painter, const duint row, const duint c
 
 void CPUStack::getColumnRichText(const duint col, const duint rva, RichTextPainter::List & richText) const
 {
-    // Mirrors src/gui/Src/Gui/CPUStack.cpp::getColumnRichText.
     const duint va = rvaToVa(rva);
     const bool activeStack = (va >= mCsp);
 
@@ -403,33 +403,54 @@ bool CPUStack::resolveSlotComment(const duint rva, QString & out, bool & isRetur
     if(!mMemPage->read(&ptr, rva, sizeof(duint)))
         return false;
 
-    char modName[MAX_MODULE_SIZE] = {};
-    if(!DbgFunctions()->ModNameFromAddr(ptr, modName, false))
-        return false;
-
-    duint fromAddr;
-    isReturnTo = resolveReturnTo(ptr, fromAddr);
-
-    const QString mod = QString::fromUtf8(modName);
-    const QString addr = QString("%1").arg(ptr, sizeof(duint) * 2, 16, QLatin1Char('0')).toUpper();
-
-    if(!isReturnTo)
+    if(const auto cached = mCommentCache.constFind(ptr); cached != mCommentCache.constEnd())
     {
-        out = QString("%1.%2").arg(mod, addr);
+        if(!cached->valid)
+            return false;
+        out = cached->text;
+        isReturnTo = cached->isReturnTo;
         return true;
     }
 
-    QString fromPart = QStringLiteral("???");
-    if(fromAddr != 0)
+    SlotComment comment;
+    char modName[MAX_MODULE_SIZE] = {};
+    if(mAdapter->modNameFromAddr(ptr, modName, sizeof(modName), false))
     {
-        const QString fromAddrStr = QString("%1").arg(fromAddr, sizeof(duint) * 2, 16, QLatin1Char('0')).toUpper();
-        fromPart = fromAddrStr;
-        char fromModName[MAX_MODULE_SIZE] = {};
-        if(DbgFunctions()->ModNameFromAddr(fromAddr, fromModName, false))
-            fromPart = QString("%1.%2").arg(QString::fromUtf8(fromModName), fromAddrStr);
+        duint fromAddr = 0;
+        comment.valid = true;
+        comment.isReturnTo = resolveReturnTo(ptr, fromAddr);
+
+        const QString mod = QString::fromUtf8(modName);
+        const QString addr = ToPtrString(ptr);
+
+        if(!comment.isReturnTo)
+        {
+            comment.text = QStringLiteral("%1.%2").arg(mod, addr);
+        }
+        else
+        {
+            QString fromPart = QStringLiteral("???");
+            if(fromAddr != 0)
+            {
+                const QString fromAddrStr = ToPtrString(fromAddr);
+                fromPart = fromAddrStr;
+                char fromModName[MAX_MODULE_SIZE] = {};
+                if(mAdapter->modNameFromAddr(fromAddr, fromModName, sizeof(fromModName), false))
+                    fromPart = QStringLiteral("%1.%2").arg(QString::fromUtf8(fromModName), fromAddrStr);
+            }
+            comment.text = QStringLiteral("return to %1.%2 from %3").arg(mod, addr, fromPart);
+        }
     }
 
-    out = QString("return to %1.%2 from %3").arg(mod, addr, fromPart);
+    constexpr int kMaxCommentCache = 4096;
+    if(mCommentCache.size() >= kMaxCommentCache)
+        mCommentCache.clear();
+    mCommentCache.insert(ptr, comment);
+
+    if(!comment.valid)
+        return false;
+    out = comment.text;
+    isReturnTo = comment.isReturnTo;
     return true;
 }
 
@@ -437,12 +458,12 @@ bool CPUStack::resolveReturnTo(const duint returnAddress, duint & fromAddress) c
 {
     fromAddress = 0;
 
-    if(!DbgFunctions()->MemIsCodePage(returnAddress, false))
+    if(!mAdapter->isCodePtr(returnAddress))
         return false;
 
+    duint regionBase = 0;
     duint regionSize = 0;
-    const duint regionBase = DbgMemFindBaseAddr(returnAddress, &regionSize);
-    if(regionBase == 0)
+    if(!mAdapter->getRange(returnAddress, regionBase, regionSize) || regionBase == 0)
         return false;
 
     constexpr size_t kLookback = 64;
@@ -458,16 +479,16 @@ bool CPUStack::resolveReturnTo(const duint returnAddress, duint & fromAddress) c
     if(readStart + readSize > regionEnd)
         readSize = regionEnd - readStart;
 
-    std::vector<uint8_t> buf(readSize);
-    if(!DbgMemRead(readStart, buf.data(), readSize))
+    uint8_t buf[kLookback + kExtra];
+    if(!mAdapter->read(readStart, buf, readSize))
         return false;
 
-    const duint prevOffset = mDisasm->DisassembleBack(buf.data(), readStart, readSize, lookback, 1);
+    const duint prevOffset = mDisasm->DisassembleBack(buf, readStart, readSize, lookback, 1);
     if(prevOffset >= lookback)
         return false;
 
     const duint prevVa = readStart + prevOffset;
-    const Instruction_t instr = mDisasm->DisassembleAt(buf.data() + prevOffset, readSize - prevOffset,
+    const Instruction_t instr = mDisasm->DisassembleAt(buf + prevOffset, readSize - prevOffset,
                                 readStart, prevOffset, false);
     if(instr.length <= 0)
         return false;

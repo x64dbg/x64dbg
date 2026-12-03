@@ -1,8 +1,8 @@
 #pragma once
 
-#include <sys/types.h>
-#include <ElfBug/types/ElfBug.h>
+#include <ElfBug/types/Arch.h>
 #include <ElfBug/types/ImageId.h>
+#include <sys/types.h>
 
 namespace ElfBug
 {

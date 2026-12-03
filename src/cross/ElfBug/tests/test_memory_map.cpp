@@ -91,27 +91,27 @@ namespace
             : mProcess(mPath, std::move(environment))
         {
             REQUIRE(WaitForExeced(Pid(), mPath));
-            const ptr workerTid = Symbol("mm_worker_tid");
+            const uint64_t workerTid = Symbol("mm_worker_tid");
             REQUIRE(WaitUntil([&] { return ReadTraceeValue<int>(Pid(), workerTid).value_or(0) != 0; }));
         }
 
         [[nodiscard]] pid_t Pid() const { return mProcess.pid; }
         [[nodiscard]] const std::string & Path() const { return mPath; }
 
-        [[nodiscard]] ptr Symbol(const std::string & name) const
+        [[nodiscard]] uint64_t Symbol(const std::string & name) const
         {
             const auto address = ResolveRuntimeAddress(mPath, Pid(), name);
             REQUIRE(address.has_value());
             return *address;
         }
 
-        [[nodiscard]] ptr BssEnd() const
+        [[nodiscard]] uint64_t BssEnd() const
         {
             return Symbol("mm_bss") + kMemMapBssSize - 1;
         }
 
         // From the aux vector, so readelf-based checks don't take it from the map under test.
-        [[nodiscard]] ptr Bias() const
+        [[nodiscard]] uint64_t Bias() const
         {
             const auto bias = GetExecLoadBias(Pid(), mPath);
             REQUIRE(bias.has_value());
@@ -145,7 +145,7 @@ namespace
         // Writes request to one of the fixture's flags and returns its answer.
         int Ask(const std::string & flag, const int request) const
         {
-            const ptr address = Symbol(flag);
+            const uint64_t address = Symbol(flag);
             REQUIRE(WriteTraceeValue(Pid(), address, request));
             REQUIRE(WaitUntil([&] { return ReadTraceeValue<int>(Pid(), address) != request; }));
             const auto answer = ReadTraceeValue<int>(Pid(), address);
@@ -185,7 +185,7 @@ TEST_CASE("ReadTraceeMemory reads a process by pid", "[memorymap]")
 {
     const std::array<char, 8> source{'e', 'l', 'f', 'b', 'u', 'g', '!', '\0'};
     std::array<char, 8> copy{};
-    const auto address = reinterpret_cast<ptr>(source.data());
+    const auto address = reinterpret_cast<uint64_t>(source.data());
     REQUIRE(ReadTraceeMemory(getpid(), address, copy.data(), copy.size()) == static_cast<ssize_t>(copy.size()));
     REQUIRE(copy == source);
     REQUIRE(ReadTraceeMemory(getpid(), 0x10, copy.data(), copy.size()) == -1);
@@ -199,7 +199,7 @@ TEST_CASE("ReadTraceeMemory reads a page with no access", "[memorymap]")
     std::memcpy(page, source.data(), source.size());
     REQUIRE(mprotect(page, 4096, PROT_NONE) == 0);
     std::array<char, 8> copy{};
-    const ssize_t read = ReadTraceeMemory(getpid(), reinterpret_cast<ptr>(page), copy.data(), copy.size());
+    const ssize_t read = ReadTraceeMemory(getpid(), reinterpret_cast<uint64_t>(page), copy.data(), copy.size());
     munmap(page, 4096);
     REQUIRE(read == static_cast<ssize_t>(copy.size()));
     REQUIRE(copy == source);
@@ -224,7 +224,7 @@ TEST_CASE("MemoryMap groups the executable with its anonymous .bss tail", "[memo
     MemoryMap map;
     target.Build(map);
 
-    const ptr code = target.Symbol("mm_code");
+    const uint64_t code = target.Symbol("mm_code");
     const MemoryModule & exe = RequireModule(map, code);
     REQUIRE(exe.path == target.Path());
     REQUIRE(exe.base == GetExecBase(target.Pid(), target.Path()));
@@ -270,7 +270,10 @@ TEST_CASE("MemoryMap keeps data files and anonymous memory out of modules", "[me
     REQUIRE(file.type == RegionType::Mapped);
     REQUIRE_FALSE(file.module);
 
-    REQUIRE(map.FindModule(target.Published<uintptr_t>("mm_heap")) == nullptr);
+    const MemoryRegion & heap = RequireRegion(map, target.Published<uintptr_t>("mm_heap"));
+    REQUIRE(heap.type == RegionType::Private);
+    REQUIRE_FALSE(heap.module);
+    REQUIRE(map.FindModule(heap.start) == nullptr);
 }
 
 TEST_CASE("MemoryMap loads section names only through AttachImages", "[memorymap]")
@@ -278,7 +281,7 @@ TEST_CASE("MemoryMap loads section names only through AttachImages", "[memorymap
     MapTarget target;
     MemoryMap map;
     map.Rebuild(target.Pid(), target.Threads());
-    const ptr code = target.Symbol("mm_code");
+    const uint64_t code = target.Symbol("mm_code");
     const MemoryModule & exe = RequireModule(map, code);
     REQUIRE(exe.mainProgram);
     REQUIRE_FALSE(exe.imageResolved);
@@ -306,7 +309,7 @@ TEST_CASE("MemoryMap shows no sections from a file whose headers differ from mem
     MapTarget target;
     MemoryMap map;
     map.Rebuild(target.Pid(), target.Threads());
-    const ptr code = target.Symbol("mm_code");
+    const uint64_t code = target.Symbol("mm_code");
     const ImageId file = RequireModule(map, code).file;
 
     auto parsed = ParseBytes(ReadFileBytes(FIXTURE("hello_elfbug")));
@@ -331,7 +334,7 @@ TEST_CASE("MemoryMap carries modules over between rebuilds", "[memorymap]")
     MapTarget target;
     MemoryMap map;
     target.Build(map);
-    const ptr code = target.Symbol("mm_code");
+    const uint64_t code = target.Symbol("mm_code");
     const ElfImage* image = RequireModule(map, code).image.get();
     REQUIRE(image);
 
@@ -704,31 +707,32 @@ TEST_CASE("Region view names the sections in each module region", "[memorymap][p
     MemoryMap map;
     target.Build(map);
     const auto pages = map.Pages(false);
-    const ptr code = target.Symbol("mm_code");
+    const uint64_t code = target.Symbol("mm_code");
     const uint64_t exeBase = RequireModule(map, code).base;
 
     const auto sections = ReadImageSections(target.Path());
     const uint64_t bias = target.Bias();
-    const auto expectedInfo = [&](const MemoryPage & page)
+    const auto expectedSections = [&](const MemoryPage & page)
     {
-        std::string info = page.base == exeBase ? "mem_map_target" : "";
+        std::string out;
         for(const auto & section : sections)
         {
             const uint64_t start = bias + section.address;
             if(start + section.size <= page.base || start >= page.base + page.size)
                 continue;
-            if(!info.empty())
-                info += ",";
-            info += " \"" + section.name + "\"";
+            if(!out.empty())
+                out += ", ";
+            out += "\"" + section.name + "\"";
         }
-        return info;
+        return out;
     };
 
-    for(const ptr address : {code, exeBase, target.Symbol("mm_data"), target.BssEnd()})
+    for(const uint64_t address : {code, exeBase, target.Symbol("mm_data"), target.BssEnd()})
     {
         const MemoryPage & page = RequirePage(pages, address);
         CAPTURE(page.base);
-        REQUIRE(page.info == expectedInfo(page));
+        REQUIRE(page.info == (page.base == exeBase ? "mem_map_target" : ""));
+        REQUIRE(page.sections == expectedSections(page));
     }
     REQUIRE(RequirePage(pages, code).section == ".text");
 }
@@ -740,6 +744,8 @@ TEST_CASE("Section view lists every byte of region view exactly once", "[memorym
     target.Build(map);
     const auto regions = map.Pages(false);
     const auto pieces = map.Pages(true);
+    REQUIRE_FALSE(regions.empty());
+    REQUIRE(pieces.size() > regions.size());
 
     size_t next = 0;
     for(const auto & region : regions)
@@ -768,12 +774,26 @@ TEST_CASE("Section view names every module row", "[memorymap][pages]")
     MemoryMap map;
     target.Build(map);
 
+    const auto gapMappings = MappingsOf(target.Pid(), "/libmm_gap.so");
+    REQUIRE_FALSE(gapMappings.empty());
+    const auto* gapBase = map.FindModule(gapMappings.front().start);
+    REQUIRE(gapBase != nullptr);
+
+    size_t moduleRows = 0;
+    size_t gapRows = 0;
     for(const auto & piece : map.Pages(true))
     {
         CAPTURE(piece.base, piece.perms);
         if(piece.moduleBase != 0)
-            REQUIRE_FALSE(piece.info.empty());
+        {
+            ++moduleRows;
+            if(piece.moduleBase == gapBase->base)
+                ++gapRows;
+            REQUIRE_FALSE((piece.info.empty() && piece.sections.empty()));
+        }
     }
+    REQUIRE(moduleRows > 0);
+    REQUIRE(gapRows > 0);
 }
 
 TEST_CASE("Section view attributes every byte of every section to it", "[memorymap][pages]")
@@ -807,6 +827,7 @@ TEST_CASE("Section view attributes every byte of every section to it", "[memorym
     const MemoryPage & header = RequirePage(pieces, RequireModule(map, target.Symbol("mm_code")).base);
     REQUIRE(header.info == "mem_map_target");
     REQUIRE(header.section.empty());
+    REQUIRE(header.sections.empty());
 }
 
 TEST_CASE("Pages name every section however long the info gets", "[memorymap][pages]")
@@ -826,12 +847,15 @@ TEST_CASE("Pages name every section however long the info gets", "[memorymap][pa
 
     const auto regions = map.Pages(false);
     const auto pieces = map.Pages(true);
+    REQUIRE_FALSE(regions.empty());
+    REQUIRE(pieces.size() > regions.size());
     for(const auto & section : longSections)
     {
         CAPTURE(section.name);
         const uint64_t address = bias + section.address;
-        REQUIRE(RequirePage(regions, address).info.find("\"" + section.name + "\"") != std::string::npos);
-        REQUIRE(RequirePage(pieces, address).info == " \"" + section.name + "\"");
+        REQUIRE(RequirePage(regions, address).sections.find("\"" + section.name + "\"") != std::string::npos);
+        REQUIRE(RequirePage(pieces, address).sections == "\"" + section.name + "\"");
+        REQUIRE(RequirePage(pieces, address).info.empty());
     }
 }
 
@@ -887,4 +911,37 @@ TEST_CASE("Pages show the vdso as a System image with its own sections", "[memor
     {
         return piece.moduleBase == vdso.front().start && piece.section == ".text";
     }));
+}
+
+TEST_CASE("MemoryRegion permission queries handle empty or short strings", "[memorymap]")
+{
+    MemoryRegion region;
+    REQUIRE_FALSE(region.Readable());
+    REQUIRE_FALSE(region.Executable());
+    REQUIRE_FALSE(region.Shared());
+
+    region.perms = "r-";
+    REQUIRE(region.Readable());
+    REQUIRE_FALSE(region.Executable());
+    REQUIRE_FALSE(region.Shared());
+}
+
+TEST_CASE("MemoryModule ShortName strips .so and file extensions", "[memorymap]")
+{
+    MemoryModule module;
+    module.path = "/usr/lib/x86_64-linux-gnu/libc.so.6";
+    REQUIRE(module.FileName() == "libc.so.6");
+    REQUIRE(module.ShortName() == "libc.6");
+
+    module.path = "/tmp/libfoo.so";
+    REQUIRE(module.ShortName() == "libfoo");
+
+    module.path = "/tmp/app.elf";
+    REQUIRE(module.ShortName() == "app");
+
+    module.path = "/tmp/.hidden";
+    REQUIRE(module.ShortName() == ".hidden");
+
+    module.path = "[vdso]";
+    REQUIRE(module.ShortName() == "[vdso]");
 }

@@ -6,9 +6,7 @@
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QElapsedTimer>
-#include <QFile>
 #include <QFileDialog>
-#include <QFileInfo>
 #include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -38,22 +36,22 @@ MainWindow::MainWindow(QWidget* parent)
     setWindowIcon(DIcon("bug"));
     resize(1200, 800);
 
-    mProvider = new DbgAdapter(this);
+    mAdapter = new DbgAdapter(this);
 
     setupToolBar();
     setupTabs();
 
-    connect(mProvider, &DbgAdapter::processCreated, this, &MainWindow::onProcessCreated, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::processExited, this, &MainWindow::onProcessExited, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::processDetached, this, &MainWindow::onProcessDetached, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::sessionEnded, this, &MainWindow::onSessionEnded, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::registersUpdated, this, [this](const REGDUMP & dump)
+    connect(mAdapter, &DbgAdapter::processCreated, this, &MainWindow::onProcessCreated, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::processExited, this, &MainWindow::onProcessExited, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::processDetached, this, &MainWindow::onProcessDetached, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::sessionEnded, this, &MainWindow::onSessionEnded, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::registersUpdated, this, [this](const REGDUMP & dump)
     {
         mRegisters->setRegisters(&dump);
     }, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::logMessage, this, &MainWindow::onLogMessage, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::errorMessage, this, &MainWindow::onEngineError, Qt::QueuedConnection);
-    connect(mProvider, &DbgAdapter::stopped, this, &MainWindow::onStopped, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::logMessage, this, &MainWindow::onLogMessage, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::errorMessage, this, &MainWindow::onEngineError, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::stopped, this, &MainWindow::onStopped, Qt::QueuedConnection);
 
     const auto menuFile = menuBar()->addMenu(tr("&File"));
     const auto actionOpen = menuFile->addAction(tr("&Open..."), this, &MainWindow::onOpen);
@@ -108,7 +106,7 @@ MainWindow::~MainWindow()
         stopDebugThread();
 
     if(mRetiringThread && !mRetiringThread->wait(kDetachWaitMs))
-        mProvider->setParent(nullptr);
+        mAdapter->setParent(nullptr);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)
@@ -134,7 +132,7 @@ bool MainWindow::endCurrentSession()
     if(!mDebugThread)
         return true;
 
-    if(!mProvider->isActive())
+    if(!mAdapter->isActive())
     {
         stopDebugThread();
         return true;
@@ -181,8 +179,7 @@ void MainWindow::stopDebugThread()
         return;
 
     mSessionCancelled->store(true);
-    mProvider->run();
-    requestUntilAccepted([this] { return mProvider->stop(); });
+    requestUntilAccepted([this] { return mAdapter->stop(); });
     finishDebugThread();
 }
 
@@ -192,7 +189,7 @@ void MainWindow::detachDebugThread()
         return;
 
     mSessionCancelled->store(true);
-    requestUntilAccepted([this] { return mProvider->detach(); });
+    requestUntilAccepted([this] { return mAdapter->detach(); });
     finishDebugThread();
 }
 
@@ -228,7 +225,11 @@ void MainWindow::finishDebugThread()
     mSessionStartPending = false;
     mAttachedSession = false;
 
-    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    // Drain stale queued signals from the finished session before resetting the views.
+    QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(mStack, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(mMemoryMapView, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(mThreadView, QEvent::MetaCall);
 
     DbgSetMemoryProvider(nullptr);
     clearDebuggeeViews();
@@ -303,7 +304,7 @@ void MainWindow::setupTabs()
     };
 
     mTabWidget->addTab(makePlaceholder(tr("Breakpoints view - not yet implemented")), DIcon("breakpoint"), tr("Breakpoints"));
-    mMemoryMapView = new MemoryMapView(mProvider, this);
+    mMemoryMapView = new MemoryMapView(mAdapter, this);
     mMemoryMapView->setAccessibleName(tr("Memory Map"));
     mTabWidget->addTab(mMemoryMapView, DIcon("memory-map"), tr("Memory Map"));
     connect(mMemoryMapView, &MemoryMapView::followDisasmRequested, this, [this](const duint address)
@@ -322,7 +323,7 @@ void MainWindow::setupTabs()
         showInCpu(mHexDump);
     });
     mTabWidget->addTab(makePlaceholder(tr("Call stack view - not yet implemented")), DIcon("callstack"), tr("Call Stack"));
-    mThreadView = new ThreadView(mProvider, this);
+    mThreadView = new ThreadView(mAdapter, this);
     mThreadView->setAccessibleName(tr("Threads"));
     mTabWidget->addTab(mThreadView, DIcon("arrow-threads"), tr("Threads"));
 
@@ -336,7 +337,7 @@ QWidget* MainWindow::createCpuTab()
     mDisassembly->setAccessibleName(tr("Disassembly"));
     mHexDump = new HexDump(&gArch, this, memPage);
     mHexDump->setAccessibleName(tr("Dump"));
-    mStack = new CPUStack(&gArch, mProvider, this);
+    mStack = new CPUStack(&gArch, mAdapter, this);
     mStack->setAccessibleName(tr("Stack"));
     mRegisters = new RegistersView(this);
 
@@ -397,51 +398,44 @@ QWidget* MainWindow::createCpuTab()
     return mainSplitter;
 }
 
-void MainWindow::onOpen()
+void MainWindow::startDebugSession(const bool attached, std::function<bool()> init)
 {
-    const auto path = QFileDialog::getOpenFileName(this, tr("Open ELF Binary"), QString(), tr("All Files (*)"));
-    if(path.isEmpty())
+    if(!mAdapter->loadEngine())
         return;
 
-    if(!endCurrentSession() || !canStartSession())
-        return;
-
-    onLogMessage(QString("[x64dbg] Launching: %1").arg(path));
-
-    const QFileInfo target(path);
-    if(target.isFile() && !target.isExecutable())
-    {
-        if(target.isWritable() && QFile::setPermissions(path, QFile::permissions(path) | QFile::ExeOwner))
-            onLogMessage(QString("[x64dbg] Added the execute bit to %1").arg(path));
-        else
-            onLogMessage(QString("[x64dbg] %1 is not executable, run chmod +x on it").arg(path));
-    }
-
-    if(!mProvider->loadEngine())
-        return;
-
-    DbgSetMemoryProvider(mProvider);
+    DbgSetMemoryProvider(mAdapter);
 
     mSessionStartPending = true;
+    mAttachedSession = attached;
     mSessionCancelled = std::make_shared<std::atomic<bool>>(false);
 
-    //? Init and Start must run on the same thread
-    auto pathBytes = path.toUtf8();
-    mDebugThread = QThread::create([provider = mProvider, cancelled = mSessionCancelled, pathBytes]()
+    // Init/Attach and Start must run on the same thread (ptrace tracer affinity).
+    mDebugThread = QThread::create([adapter = mAdapter, cancelled = mSessionCancelled, init = std::move(init)]()
     {
-        if(!provider->launch(pathBytes.constData()))
-        {
-            DbgSetMemoryProvider(nullptr);
-            emit provider->logMessage("[x64dbg] Failed to launch process");
-            return;
-        }
-        if(!cancelled->load())
-            provider->start();
+        if(init() && !cancelled->load())
+            adapter->start();
         // A loop that never reached a session fires no terminal event, so nothing
-        // else takes the provider back down.
+        // else takes the memory provider back down.
         DbgSetMemoryProvider(nullptr);
     });
     mDebugThread->start();
+}
+
+void MainWindow::onOpen()
+{
+    const auto path = QFileDialog::getOpenFileName(this, tr("Open ELF Binary"), QString(), tr("All Files (*)"));
+    if(path.isEmpty() || !endCurrentSession() || !canStartSession())
+        return;
+
+    onLogMessage(QString("[x64dbg] Launching: %1").arg(path));
+    const QByteArray pathBytes = path.toUtf8();
+    startDebugSession(false, [adapter = mAdapter, pathBytes]()
+    {
+        if(adapter->launch(pathBytes.constData()))
+            return true;
+        emit adapter->logMessage("[x64dbg] Failed to launch process");
+        return false;
+    });
 }
 
 void MainWindow::onAttach()
@@ -451,36 +445,18 @@ void MainWindow::onAttach()
         return;
 
     const pid_t pid = dialog.selectedPid();
-
     if(!endCurrentSession() || !canStartSession())
         return;
 
-    if(!mProvider->loadEngine())
-        return;
-
-    DbgSetMemoryProvider(mProvider);
-
-    mSessionStartPending = true;
-    mAttachedSession = true;
-    mSessionCancelled = std::make_shared<std::atomic<bool>>(false);
-
-    mDebugThread = QThread::create([provider = mProvider, cancelled = mSessionCancelled, pid]()
+    startDebugSession(true, [adapter = mAdapter, pid]()
     {
-        if(!provider->attach(pid))
-        {
-            DbgSetMemoryProvider(nullptr);
-            return;
-        }
-        if(!cancelled->load())
-            provider->start();
-        DbgSetMemoryProvider(nullptr);
+        return adapter->attach(pid);
     });
-    mDebugThread->start();
 }
 
 void MainWindow::onDetach()
 {
-    if(!mDebugThread)
+    if(!mDebugThread || !mAdapter->isActive())
     {
         onLogMessage(QString("[x64dbg] %1").arg(tr("Not debugging anything")));
         return;
@@ -490,10 +466,10 @@ void MainWindow::onDetach()
 
 void MainWindow::onContinue()
 {
-    if(mProvider && mProvider->isActive() && mProvider->isPaused())
+    if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
     {
         onLogMessage("[x64dbg] Resuming...");
-        mProvider->run();
+        mAdapter->run();
         statusBar()->showMessage(tr("Running"));
     }
 }
@@ -509,10 +485,10 @@ void MainWindow::onProcessExited(const int exitCode)
 {
     if(exitCode < 0)
     {
-        statusBar()->showMessage(QString("Process terminated by signal %1").arg(-exitCode));
+        statusBar()->showMessage(tr("Process terminated by signal %1").arg(-exitCode));
         return;
     }
-    statusBar()->showMessage(QString("Process exited with code %1").arg(exitCode));
+    statusBar()->showMessage(tr("Process exited with code %1").arg(exitCode));
 }
 
 void MainWindow::onProcessDetached()
@@ -522,6 +498,8 @@ void MainWindow::onProcessDetached()
 
 void MainWindow::onSessionEnded()
 {
+    mSessionStartPending = false;
+    mAttachedSession = false;
     DbgSetMemoryProvider(nullptr);
     clearDebuggeeViews();
 }
@@ -552,29 +530,29 @@ void MainWindow::onLogMessage(const QString & msg)
 
 void MainWindow::onPause()
 {
-    if(mProvider && mProvider->isActive())
-        mProvider->pause();
+    if(mAdapter && mAdapter->isActive())
+        mAdapter->pause();
 }
 
 void MainWindow::onStepInto()
 {
-    if(mProvider && mProvider->isActive())
-        mProvider->stepInto();
+    if(mAdapter && mAdapter->isActive())
+        mAdapter->stepInto();
 }
 
 void MainWindow::onStepOver()
 {
-    if(mProvider && mProvider->isActive())
-        mProvider->stepOver();
+    if(mAdapter && mAdapter->isActive())
+        mAdapter->stepOver();
 }
 
 void MainWindow::onToggleBreakpoint()
 {
-    if(!mProvider || !mProvider->isActive())
+    if(!mAdapter || !mAdapter->isActive())
         return;
 
     const duint addr = mDisassembly->rvaToVa(mDisassembly->getInitialSelection());
-    if(!mProvider->toggleBreakpoint(addr))
+    if(!mAdapter->toggleBreakpoint(addr))
         onLogMessage(QString("[x64dbg] Failed to toggle breakpoint at 0x%1").arg(addr, 0, 16));
     mDisassembly->reloadData();
 }

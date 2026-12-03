@@ -136,6 +136,88 @@ TEST_CASE("C API arms a breakpoint queued right before Continue", "[api][breakpo
     REQUIRE(s.WaitForExit());
 }
 
+TEST_CASE("C API breakpoint operations return real errors synchronously", "[api][breakpoint]")
+{
+    ApiSession s(FIXTURE("segfault"));
+    REQUIRE(s.Started());
+    REQUIRE(s.WaitForSystemBreakpoint());
+    const auto site = s.Symbol("sf_fault_site");
+
+    REQUIRE_FALSE(ElfBugSetBreakpoint(s.dbg, 0));
+    REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, 0));
+    REQUIRE_FALSE(ElfBugDeleteBreakpoint(s.dbg, site));
+
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, site));
+    REQUIRE(ElfBugIsBreakpointEffective(s.dbg, site));
+    REQUIRE_FALSE(ElfBugSetBreakpoint(s.dbg, site));
+
+    REQUIRE(ElfBugDeleteBreakpoint(s.dbg, site));
+    REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, site));
+    REQUIRE_FALSE(ElfBugDeleteBreakpoint(s.dbg, site));
+}
+
+TEST_CASE("C API sets and deletes breakpoints synchronously while the target runs", "[api][breakpoint]")
+{
+    ApiSession s(FIXTURE("threads_spin"));
+    REQUIRE(s.Started());
+    REQUIRE(s.WaitForSystemBreakpoint());
+    const auto site = s.Symbol("ts_worker_tick");
+    const auto idleSite = s.Symbol("ts_fault_site");
+
+    ElfBugContinue(s.dbg);
+    REQUIRE(s.events.WaitFor([&] { return s.events.createdTids.size() == 4; }, std::chrono::seconds(10)));
+    REQUIRE_FALSE(ElfBugIsPaused(s.dbg));
+
+    REQUIRE_FALSE(ElfBugSetRegister(s.dbg, "r15", 0x1234));
+    REQUIRE_FALSE(ElfBugSetBreakpoint(s.dbg, 0));
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, idleSite));
+    REQUIRE(ElfBugIsBreakpointEffective(s.dbg, idleSite));
+    REQUIRE_FALSE(ElfBugIsPaused(s.dbg));
+    REQUIRE(ElfBugDeleteBreakpoint(s.dbg, idleSite));
+    REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, idleSite));
+    REQUIRE_FALSE(ElfBugIsPaused(s.dbg));
+
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, site));
+    REQUIRE(ElfBugIsBreakpointEffective(s.dbg, site));
+
+    REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress == site; }, std::chrono::seconds(10)));
+    REQUIRE(ElfBugDeleteBreakpoint(s.dbg, site));
+    REQUIRE_FALSE(ElfBugIsBreakpointEffective(s.dbg, site));
+
+    REQUIRE(ElfBugStop(s.dbg));
+    REQUIRE(s.WaitForExit(std::chrono::seconds(10)));
+
+    REQUIRE_FALSE(ElfBugSetBreakpoint(s.dbg, site));
+    REQUIRE_FALSE(ElfBugDeleteBreakpoint(s.dbg, site));
+    REQUIRE_FALSE(ElfBugSetRegister(s.dbg, "r15", 0x5678));
+}
+
+TEST_CASE("C API breakpoint set works from inside a stop callback", "[api][breakpoint]")
+{
+    bool setOk = false;
+    bool effective = false;
+    uint64_t site = 0;
+
+    ApiSession s(FIXTURE("segfault"), [&](ElfBugDebugger* dbg)
+    {
+        const auto resolved = ResolveRuntimeAddress(FIXTURE("segfault"), ElfBugGetPid(dbg), "sf_fault_site");
+        if(resolved)
+        {
+            site = *resolved;
+            setOk = ElfBugSetBreakpoint(dbg, site);
+            effective = ElfBugIsBreakpointEffective(dbg, site);
+        }
+    });
+    REQUIRE(s.Started());
+    REQUIRE(s.WaitForSystemBreakpoint());
+
+    REQUIRE(setOk);
+    REQUIRE(effective);
+
+    ElfBugContinue(s.dbg);
+    REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress == site; }));
+}
+
 TEST_CASE("C API reports no current thread while the debuggee runs", "[api][thread]")
 {
     ApiSession s(FIXTURE("run_endlessly"));
@@ -473,6 +555,7 @@ TEST_CASE("C API shows Suspended as the wait reason for a thread suspended while
             if(t.tid == tid)
                 return t.wait_reason;
         }
+        FAIL("tid missing from the thread list");
         return {};
     };
 
@@ -529,6 +612,16 @@ TEST_CASE("ElfBugSetRegister reaches the tracee", "[api][registers]")
     CHECK(after.r15 == kValue);
 
     CHECK_FALSE(ElfBugSetRegister(s.dbg, "nonesuch", 1));
+
+    // Sequential writes should wake the tracer immediately instead of waiting on a pause tick.
+    const auto start = std::chrono::steady_clock::now();
+    for(uint64_t i = 0; i < 20; ++i)
+        REQUIRE(ElfBugSetRegister(s.dbg, "r15", kValue + i));
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    CHECK(elapsed < std::chrono::milliseconds(100));
+
+    REQUIRE(ElfBugGetRegisters(s.dbg, &after));
+    CHECK(after.r15 == kValue + 19);
 }
 
 TEST_CASE("ElfBugSetRegister works from inside a stop callback", "[api][registers]")
@@ -551,6 +644,103 @@ TEST_CASE("ElfBugSetRegister works from inside a stop callback", "[api][register
     ElfBugRegisters regs{};
     REQUIRE(ElfBugGetRegisters(s.dbg, &regs));
     CHECK(regs.r15 == kValue);
+}
+
+TEST_CASE("Redirecting RIP from one breakpoint onto another still hits the second breakpoint", "[api][registers][breakpoint]")
+{
+    ApiSession s(FIXTURE("step_over_targets"));
+    REQUIRE(s.Started());
+    REQUIRE(s.WaitForSystemBreakpoint());
+
+    const auto first = s.Symbol("so_call_site");
+    const auto second = s.Symbol("so_plain_site");
+    const auto recurseDepth = s.Symbol("so_recurse_depth");
+
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, first));
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, second));
+    ElfBugContinue(s.dbg);
+
+    REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress == first; }));
+    {
+        std::lock_guard lock(s.events.mutex);
+        s.events.breakpointAddress.reset();
+    }
+
+    REQUIRE(ElfBugSetRegister(s.dbg, "rip", second));
+    const auto threads = ElfBugThreadList(s.dbg);
+    REQUIRE(threads.size() == 1);
+    REQUIRE(threads[0].rip == second);
+    ElfBugContinue(s.dbg);
+
+    REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress.has_value(); }));
+    {
+        std::lock_guard lock(s.events.mutex);
+        REQUIRE(s.events.breakpointAddress == second);
+    }
+
+    // Hitting second immediately means so_recurse (which runs between them in so_run_all) did not run yet.
+    int depth = -1;
+    REQUIRE(ElfBugMemRead(s.dbg, recurseDepth, &depth, sizeof(depth)));
+    REQUIRE(depth == 0);
+}
+
+TEST_CASE("ElfBugGetRegisters is safe to poll concurrently while stepping", "[api][registers]")
+{
+    ApiSession s(FIXTURE("step_over_targets"));
+    REQUIRE(s.Started());
+    REQUIRE(s.WaitForSystemBreakpoint());
+
+    const auto site = s.Symbol("so_plain_site");
+    REQUIRE(ElfBugSetBreakpoint(s.dbg, site));
+
+    std::atomic<int> reads{0};
+    std::atomic<int> badReads{0};
+    std::jthread reader([&](std::stop_token stop)
+    {
+        while(!stop.stop_requested())
+        {
+            ElfBugRegisters regs{};
+            if(ElfBugGetRegisters(s.dbg, &regs))
+            {
+                if(regs.rip == 0)
+                    badReads.fetch_add(1, std::memory_order_relaxed);
+                reads.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    });
+
+    REQUIRE(WaitUntil([&] { return reads.load(std::memory_order_relaxed) > 0; }));
+
+    ElfBugContinue(s.dbg);
+    REQUIRE(s.events.WaitFor([&] { return s.events.breakpointAddress == site; }));
+
+    ElfBugRegisters before{};
+    REQUIRE(ElfBugGetRegisters(s.dbg, &before));
+    uint64_t previousRip = before.rip;
+    for(int i = 0; i < 8; ++i)
+    {
+        std::size_t beforeSteps = 0;
+        {
+            std::lock_guard lock(s.events.mutex);
+            beforeSteps = s.events.stepCount;
+        }
+        ElfBugStepInto(s.dbg);
+        REQUIRE(s.WaitForStep(beforeSteps));
+        REQUIRE(ElfBugIsPaused(s.dbg));
+
+        ElfBugRegisters after{};
+        REQUIRE(ElfBugGetRegisters(s.dbg, &after));
+        REQUIRE(after.rip != previousRip);
+        previousRip = after.rip;
+    }
+
+    reader.request_stop();
+    reader.join();
+    REQUIRE(reads.load(std::memory_order_relaxed) > 0);
+    REQUIRE(badReads.load(std::memory_order_relaxed) == 0);
+
+    ElfBugContinue(s.dbg);
+    REQUIRE(s.WaitForExit());
 }
 
 TEST_CASE("C API attach hands the session over with threads and registers", "[api][attach]")
@@ -615,9 +805,17 @@ TEST_CASE("C API sets and reads signal filters before a session starts", "[api][
     REQUIRE(ElfBugGetSignalFilter(readOnly, SIGCHLD, &filter));
     REQUIRE((!filter.stop && !filter.log && filter.pass));
 
-    ElfBugSetSignalFilters(dbg.get(), "0000000A-0000000A:nobreak:log:debuggee");
+    const ElfBugSignalFilter logged{false, true, true};
+    REQUIRE(ElfBugSetSignalFilter(dbg.get(), SIGUSR1, &logged));
     REQUIRE(ElfBugGetSignalFilter(dbg.get(), SIGUSR1, &filter));
     REQUIRE((!filter.stop && filter.log && filter.pass));
+
+    REQUIRE_FALSE(ElfBugSetSignalFilter(dbg.get(), SIGKILL, &logged));
+    REQUIRE_FALSE(ElfBugSetSignalFilter(dbg.get(), SIGSTOP, &logged));
+    REQUIRE_FALSE(ElfBugSetSignalFilter(dbg.get(), 0, &logged));
+    REQUIRE_FALSE(ElfBugSetSignalFilter(dbg.get(), 65, &logged));
+    REQUIRE_FALSE(ElfBugSetSignalFilter(dbg.get(), SIGUSR1, nullptr));
+    REQUIRE_FALSE(ElfBugSetSignalFilter(nullptr, SIGUSR1, &logged));
 
     filter = {};
     REQUIRE(ElfBugGetSignalFilter(dbg.get(), SIGKILL, &filter));
@@ -630,7 +828,7 @@ TEST_CASE("C API sets and reads signal filters before a session starts", "[api][
     REQUIRE_FALSE(ElfBugGetSignalFilter(dbg.get(), SIGUSR1, nullptr));
     REQUIRE_FALSE(ElfBugGetSignalFilter(nullptr, SIGUSR1, &filter));
 
-    ElfBugSetSignalFilters(dbg.get(), nullptr);
+    ElfBugResetSignalFilters(dbg.get());
     REQUIRE(ElfBugGetSignalFilter(dbg.get(), SIGUSR1, &filter));
     REQUIRE((filter.stop && filter.log && filter.pass));
 }
@@ -641,7 +839,8 @@ TEST_CASE("C API reports a filtered signal that is logged", "[api][signalfilter]
     REQUIRE(s.Started());
     REQUIRE(s.WaitForSystemBreakpoint());
 
-    ElfBugSetSignalFilters(s.dbg, "0000000A-0000000A:nobreak:log:debuggee");
+    const ElfBugSignalFilter logged{false, true, true};
+    REQUIRE(ElfBugSetSignalFilter(s.dbg, SIGUSR1, &logged));
     ElfBugContinue(s.dbg);
     REQUIRE(s.WaitForExit());
 

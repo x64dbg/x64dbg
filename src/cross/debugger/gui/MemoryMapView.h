@@ -1,6 +1,7 @@
 #pragma once
 
 #include <BasicView/StdIconTable.h>
+#include <QHash>
 
 #include "core/DbgAdapter.h"
 
@@ -63,6 +64,7 @@ private:
     duint findRow(duint address);
 
     DbgAdapter* mAdapter = nullptr;
+    QHash<duint, DbgMemoryPage> mPagesByBase;
     duint mRip = 0;
     duint mSelectionStart = 0;
     duint mSelectionCount = 0;

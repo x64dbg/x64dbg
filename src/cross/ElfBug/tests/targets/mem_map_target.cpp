@@ -1,5 +1,6 @@
 // One mapping of each kind the memory map labels, published through the mm_* globals.
 #include <dlfcn.h>
+#include <elf.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
@@ -104,19 +105,49 @@ namespace
         return mapping == MAP_FAILED ? 0 : reinterpret_cast<uintptr_t>(mapping);
     }
 
-    // This executable's header page at both ends of anonymous memory: it looks loaded, but no data segment is there.
+    // This executable's header page with anonymous memory placed at each later PT_LOAD's offset,
+    // plus a second header mapping past it so startsModule() accepts it and only the PF_X check rejects it.
     void mapPhantomImage()
     {
         const int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
         if(fd == -1)
             return;
-        void* span = mmap(nullptr, kMemMapPhantomSpan + 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        void* span = mmap(nullptr, kMemMapPhantomSpan + 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if(span != MAP_FAILED)
         {
             auto* base = static_cast<char*>(span);
             if(mmap(base, 4096, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0) != MAP_FAILED &&
                     mmap(base + kMemMapPhantomSpan, 4096, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, 0) != MAP_FAILED)
-                mm_phantom = reinterpret_cast<uintptr_t>(base);
+            {
+                Elf64_Ehdr ehdr = {};
+                std::memcpy(&ehdr, base, sizeof(ehdr));
+                const size_t phBytes = static_cast<size_t>(ehdr.e_phnum) * ehdr.e_phentsize;
+                bool ok = ehdr.e_phentsize == sizeof(Elf64_Phdr) && ehdr.e_phoff + phBytes <= 4096;
+                for(uint16_t i = 0; ok && i < ehdr.e_phnum; ++i)
+                {
+                    Elf64_Phdr phdr = {};
+                    std::memcpy(&phdr, base + ehdr.e_phoff + i * sizeof(Elf64_Phdr), sizeof(phdr));
+                    if(phdr.p_type != PT_LOAD || phdr.p_filesz == 0)
+                        continue;
+                    const uintptr_t segStart = phdr.p_vaddr & ~uintptr_t{0xfff};
+                    if(segStart == 0)
+                        continue;
+                    const uintptr_t segEnd = (phdr.p_vaddr + phdr.p_memsz + 0xfff) & ~uintptr_t{0xfff};
+                    if(segEnd > kMemMapPhantomSpan)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    const int prot = ((phdr.p_flags & PF_R) ? PROT_READ : 0) |
+                                     ((phdr.p_flags & PF_W) ? PROT_WRITE : 0) |
+                                     ((phdr.p_flags & PF_X) ? PROT_EXEC : 0);
+                    if(mmap(base + segStart, segEnd - segStart, prot,
+                            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+                        ok = false;
+                }
+                if(ok)
+                    mm_phantom = reinterpret_cast<uintptr_t>(base);
+            }
         }
         close(fd);
     }

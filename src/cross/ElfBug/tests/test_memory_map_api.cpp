@@ -37,6 +37,7 @@ namespace
         ElfBugRegionType type = ElfBugRegionType_Private;
         std::string perms;
         std::string section;
+        std::string sections;
         std::string info;
 
         bool operator==(const Row &) const = default;
@@ -48,7 +49,7 @@ namespace
         for(const auto & page : pages)
         {
             if(page.module_base == moduleBase)
-                rows.push_back({page.base, page.size, page.type, page.perms, page.section, page.info});
+                rows.push_back({page.base, page.size, page.type, page.perms, page.section, page.sections, page.info});
         }
         return rows;
     }
@@ -70,7 +71,7 @@ namespace
         return *value;
     }
 
-    ptr BssEnd(ApiSession & s)
+    uint64_t BssEnd(ApiSession & s)
     {
         return s.Symbol("mm_bss") + kMemMapBssSize - 1;
     }
@@ -80,7 +81,7 @@ namespace
     {
         REQUIRE(s.Started());
         REQUIRE(s.WaitForSystemBreakpoint());
-        const ptr workerTid = s.Symbol("mm_worker_tid");
+        const uint64_t workerTid = s.Symbol("mm_worker_tid");
         ElfBugContinue(s.dbg);
         REQUIRE(WaitUntil([&] { return TryRead<int>(s, workerTid).value_or(0) != 0; }));
         REQUIRE(s.Pause());
@@ -89,7 +90,7 @@ namespace
     // Writes 1 to one of a paused mem_map_target's flags, leaves it running and waits for it to answer done.
     void Request(ApiSession & s, const std::string & name)
     {
-        const ptr flag = s.Symbol(name);
+        const uint64_t flag = s.Symbol(name);
         const int request = 1;
         REQUIRE(ElfBugMemWrite(s.dbg, flag, &request, sizeof(request)));
         ElfBugContinue(s.dbg);
@@ -162,8 +163,8 @@ TEST_CASE("C API rows carry section names, parties and module bases", "[memoryma
 {
     ApiSession s(FIXTURE("mem_map_target"));
     RunToParked(s);
-    const ptr code = s.Symbol("mm_code");
-    const ptr bssEnd = BssEnd(s);
+    const uint64_t code = s.Symbol("mm_code");
+    const uint64_t bssEnd = BssEnd(s);
 
     uint64_t exeBase = 0;
     REQUIRE(ElfBugModBaseFromAddr(s.dbg, code, &exeBase));
@@ -181,13 +182,20 @@ TEST_CASE("C API rows carry section names, parties and module bases", "[memoryma
     REQUIRE(codeRow.party == ElfBugParty_User);
     REQUIRE(codeRow.module_base == exeBase);
 
+    const ElfBugMemoryPage* libcRow = HeaderRow(regions, "libc.so.6");
+    REQUIRE(libcRow != nullptr);
+    REQUIRE(libcRow->type == ElfBugRegionType_Image);
+    REQUIRE(libcRow->party == ElfBugParty_System);
+
     const ElfBugMemoryPage & tail = RequirePage(regions, bssEnd);
     REQUIRE(tail.type == ElfBugRegionType_Image);
     REQUIRE(tail.module_base == exeBase);
-    REQUIRE(std::string(tail.info).find("\".bss\"") != std::string::npos);
+    REQUIRE(std::string(tail.sections).find("\".bss\"") != std::string::npos);
 
     const auto pieces = ElfBugMemoryMap(s.dbg, true);
-    REQUIRE(std::string(RequirePage(pieces, code).info) == " \".text\"");
+    const ElfBugMemoryPage & codePiece = RequirePage(pieces, code);
+    REQUIRE(std::string(codePiece.sections) == "\".text\"");
+    REQUIRE(std::string(codePiece.info).empty());
     uint64_t base = 0;
     uint64_t size = 0;
     REQUIRE(ElfBugMemFindBaseAddr(s.dbg, code, &base, &size));
@@ -261,7 +269,7 @@ TEST_CASE("C API keeps the mapped files' section names when the files on disk ar
 
     ApiSession s(target.string());
     RunToParked(s);
-    const ptr bssEnd = BssEnd(s);
+    const uint64_t bssEnd = BssEnd(s);
     Request(s, "mm_load_gap");
     REQUIRE(s.Pause());
 
@@ -302,7 +310,7 @@ TEST_CASE("C API returns no memory map once the session is over", "[memorymap][a
         ApiSession s(FIXTURE("segfault"));
         REQUIRE(s.Started());
         REQUIRE(s.WaitForSystemBreakpoint());
-        const ptr site = s.Symbol("sf_fault_site");
+        const uint64_t site = s.Symbol("sf_fault_site");
         REQUIRE_FALSE(ElfBugMemoryMap(s.dbg, false).empty());
 
         ElfBugContinue(s.dbg);
@@ -372,7 +380,7 @@ TEST_CASE("C API lookups stay correct while exports rebuild the map and load ima
 {
     ApiSession s(FIXTURE("mem_map_target"));
     RunToParked(s);
-    const ptr code = s.Symbol("mm_code");
+    const uint64_t code = s.Symbol("mm_code");
 
     std::atomic<int> answered{0};
     std::atomic<int> wrong{0};

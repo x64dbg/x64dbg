@@ -41,6 +41,7 @@ struct DbgMemoryPage
     ElfBugParty party = ElfBugParty_User;
     QString perms;
     QString section;
+    QString sections;
     QString info;
 };
 
@@ -157,7 +158,6 @@ private:
     void dumpChunk(const std::shared_ptr<DumpJob> & job);
 
     ElfBugDebugger* mDebugger = nullptr;
-    duint mEntryPoint = 0;
     RefreshGate mThreadListGate;
     RefreshGate mMemoryMapGate;
     std::atomic<bool> mMemoryMapSectionView{false};

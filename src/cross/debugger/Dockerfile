@@ -20,8 +20,6 @@ RUN apt-get update && apt-get install -y software-properties-common && \
     libqt5svg5-dev \
     libqt5websockets5-dev \
     libxcb1-dev \
-    libqt5svg5-dev \
-    libxcb1-dev \
     libxcb-xinerama0 \
     libgl1-mesa-dev \
     && rm -rf /var/lib/apt/lists/*

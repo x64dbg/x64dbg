@@ -49,6 +49,7 @@ private slots:
 private:
     bool endCurrentSession();
     bool canStartSession();
+    void startDebugSession(bool attached, std::function<bool()> init);
     void stopDebugThread();
     void detachDebugThread();
     void finishDebugThread();
@@ -60,7 +61,7 @@ private:
     void clearDebuggeeViews();
     void showInCpu(QWidget* focus);
 
-    DbgAdapter* mProvider = nullptr;
+    DbgAdapter* mAdapter = nullptr;
     QThread* mDebugThread = nullptr;
     QThread* mRetiringThread = nullptr;
     std::shared_ptr<std::atomic<bool>> mSessionCancelled;
