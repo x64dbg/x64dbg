@@ -17,3 +17,8 @@ The `breakin` variant runs the target in block mode, where every thread
 (including the main thread) blocks forever. The first pause request must not
 interrupt anything; a repeated pause request after a few seconds must fall
 back to spawning a break-in thread and pause the debuggee.
+
+The `breakin-events` variant additionally emits non-pausing debug events
+(thread creation, `OutputDebugString`, and thread exit) between the first and
+second pause requests to verify that background debug events do not cancel
+break-in escalation.
