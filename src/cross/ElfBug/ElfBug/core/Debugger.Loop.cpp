@@ -225,7 +225,7 @@ namespace ElfBug
                     const pid_t queuedTid = queued->tid;
                     queued->ClearPendingBreakpoint();
 
-                    if(!mProcess || !mProcess->HasBreakpoint(address))
+                    if(!mProcess || !mProcess->IsUserBreakpointEnabled(address))
                         continue;
 
                     {

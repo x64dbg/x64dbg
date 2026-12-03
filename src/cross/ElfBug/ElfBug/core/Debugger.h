@@ -119,7 +119,11 @@ namespace ElfBug
 
         bool SetBreakpoint(uint64_t address);
         bool DeleteBreakpoint(uint64_t address);
+        bool SetBreakpointEnabled(uint64_t address, bool enabled);
+        bool ResetBreakpointHitCount(uint64_t address);
         [[nodiscard]] bool HasBreakpoint(uint64_t address) const;
+        [[nodiscard]] bool IsBreakpointEnabled(uint64_t address) const;
+        [[nodiscard]] std::vector<BreakpointInfo> Breakpoints() const;
         bool SetRegister(size_t offset, uint64_t value);
 
         [[nodiscard]] SignalFilters & Signals() { return mSignals; }
@@ -145,6 +149,8 @@ namespace ElfBug
 
         // Also drops any silent step-off or lifted-breakpoint record at the address.
         bool deleteBreakpoint(uint64_t address);
+        bool releaseInternalBreakpoint(uint64_t address);
+        void clearBreakpointTracking(uint64_t address);
         bool readRegisters(Thread* thread);
         bool setRip(Thread* thread, uint64_t address);
 

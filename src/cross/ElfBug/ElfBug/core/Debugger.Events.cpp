@@ -149,14 +149,14 @@ namespace ElfBug
         if(mStepOver.active)
         {
             if(mStepOver.planted && mProcess)
-                mProcess->ForgetBreakpoint(mStepOver.target);
+                mProcess->ForgetInternalBreakpoint(mStepOver.target);
             mStepOver = {};
         }
 
         if(mStepResume.active)
         {
             if(mStepResume.planted && mProcess)
-                mProcess->ForgetBreakpoint(mStepResume.address);
+                mProcess->ForgetInternalBreakpoint(mStepResume.address);
             mStepResume = {};
         }
 

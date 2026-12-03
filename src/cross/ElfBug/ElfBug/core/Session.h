@@ -60,7 +60,11 @@ namespace ElfBug
         bool SetThreadSuspended(pid_t tid, bool suspended);
         bool SetBreakpoint(uint64_t address);
         bool DeleteBreakpoint(uint64_t address);
+        bool SetBreakpointEnabled(uint64_t address, bool enabled);
+        bool ResetBreakpointHitCount(uint64_t address);
         [[nodiscard]] bool HasBreakpoint(uint64_t address) const;
+        [[nodiscard]] bool IsBreakpointEnabled(uint64_t address) const;
+        [[nodiscard]] std::vector<BreakpointInfo> Breakpoints() const;
         bool SetRegister(size_t offset, uint64_t value);
 
     protected:

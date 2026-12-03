@@ -606,3 +606,222 @@ TEST_CASE("Pause and breakpoint commands wake a step-off blocked in a syscall", 
     dbg.WaitForExit();
     dbg.JoinThread();
 }
+
+TEST_CASE("Disabled software breakpoint restores byte and skips later hits", "[breakpoint]")
+{
+    using namespace ElfBug::test;
+    RecordingDebugger dbg;
+    const std::string path = FIXTURE("hello_elfbug");
+    REQUIRE(dbg.Init(path.c_str()));
+
+    std::promise<ResolvedBreakpoint> bpPromise;
+    auto bpFuture = bpPromise.get_future();
+    dbg.OnSystemBreakpoint([&]
+    {
+        ResolvedBreakpoint bp;
+        if(const auto resolved = ResolveRuntimeAddress(path, dbg.process()->pid, "hit_me"))
+        {
+            bp.address = resolved;
+            if(const auto original = ReadProcessByte(dbg.process(), *resolved))
+                bp.originalByte = *original;
+        }
+        bpPromise.set_value(bp);
+    });
+
+    dbg.StartOnThread();
+    dbg.WaitForSystemBreakpoint();
+    const auto bp = bpFuture.get();
+    REQUIRE(bp.address.has_value());
+    REQUIRE(bp.originalByte != 0xCC);
+
+    REQUIRE(dbg.SetBreakpoint(*bp.address));
+    REQUIRE(dbg.HasBreakpoint(*bp.address));
+    REQUIRE(dbg.IsBreakpointEnabled(*bp.address));
+    REQUIRE(ReadProcessByte(dbg.process(), *bp.address) == 0xCC);
+
+    const auto listedInitial = dbg.Breakpoints();
+    REQUIRE(listedInitial.size() == 1);
+    REQUIRE(listedInitial[0].address == *bp.address);
+    REQUIRE(listedInitial[0].type == ElfBug::BreakpointType::Software);
+    REQUIRE(listedInitial[0].enabled);
+    REQUIRE(listedInitial[0].hitCount == 0);
+
+    dbg.Continue();
+    dbg.WaitForBreakpointAt(*bp.address);
+
+    // Disable while paused right on the breakpoint; the second call must run past it.
+    REQUIRE(dbg.SetBreakpointEnabled(*bp.address, false));
+    REQUIRE(dbg.SetBreakpointEnabled(*bp.address, false));
+    REQUIRE_FALSE(dbg.SetBreakpointEnabled(*bp.address + 1, false));
+    REQUIRE(dbg.HasBreakpoint(*bp.address));
+    REQUIRE_FALSE(dbg.IsBreakpointEnabled(*bp.address));
+    REQUIRE(ReadProcessByte(dbg.process(), *bp.address) == bp.originalByte);
+
+    const auto listedDisabled = dbg.Breakpoints();
+    REQUIRE(listedDisabled.size() == 1);
+    REQUIRE_FALSE(listedDisabled[0].enabled);
+    REQUIRE(listedDisabled[0].hitCount == 1);
+
+    dbg.Continue();
+    const auto exited = dbg.WaitForExit();
+    dbg.JoinThread();
+    REQUIRE(exited.exitCode == 0);
+    REQUIRE(dbg.count(EventType::Breakpoint) == 1);
+}
+
+TEST_CASE("Software breakpoint hit count increments, resets, and survives disable/re-enable", "[breakpoint]")
+{
+    using namespace ElfBug::test;
+    RecordingDebugger dbg;
+    const std::string path = FIXTURE("hello_elfbug");
+    REQUIRE(dbg.Init(path.c_str()));
+
+    std::promise<std::optional<uint64_t>> sitePromise;
+    auto siteFuture = sitePromise.get_future();
+    dbg.OnSystemBreakpoint([&]
+    {
+        sitePromise.set_value(ResolveRuntimeAddress(path, dbg.process()->pid, "hit_me"));
+    });
+
+    dbg.StartOnThread();
+    dbg.WaitForSystemBreakpoint();
+    const auto site = siteFuture.get();
+    REQUIRE(site.has_value());
+
+    REQUIRE(dbg.SetBreakpoint(*site));
+    dbg.Continue();
+    dbg.WaitForBreakpointAt(*site);
+
+    auto bps = dbg.Breakpoints();
+    REQUIRE(bps.size() == 1);
+    REQUIRE(bps[0].hitCount == 1);
+
+    REQUIRE(dbg.ResetBreakpointHitCount(*site));
+    REQUIRE_FALSE(dbg.ResetBreakpointHitCount(*site + 1));
+    bps = dbg.Breakpoints();
+    REQUIRE(bps.size() == 1);
+    REQUIRE(bps[0].hitCount == 0);
+
+    // Disable and re-enable before continuing; the second call must trap and bump hitCount to 1.
+    REQUIRE(dbg.SetBreakpointEnabled(*site, false));
+    REQUIRE(dbg.SetBreakpointEnabled(*site, true));
+    REQUIRE(dbg.IsBreakpointEnabled(*site));
+    REQUIRE(ReadProcessByte(dbg.process(), *site) == 0xCC);
+
+    dbg.Continue();
+    dbg.WaitForBreakpointAt(*site);
+    bps = dbg.Breakpoints();
+    REQUIRE(bps.size() == 1);
+    REQUIRE(bps[0].hitCount == 1);
+
+    dbg.Continue();
+    const auto exited = dbg.WaitForExit();
+    dbg.JoinThread();
+    REQUIRE(exited.exitCode == 0);
+}
+
+TEST_CASE("Step over onto a disabled breakpoint preserves it and hides internal traps", "[breakpoint][stepping]")
+{
+    using namespace ElfBug::test;
+    RecordingDebugger dbg;
+    const std::string path = FIXTURE("step_over_targets");
+    REQUIRE(dbg.Init(path.c_str()));
+
+    std::promise<ResolvedBreakpoint> targetPromise;
+    auto targetFuture = targetPromise.get_future();
+    dbg.OnSystemBreakpoint([&]
+    {
+        ResolvedBreakpoint bp;
+        if(const auto callSite = ResolveRuntimeAddress(path, dbg.process()->pid, "so_call_site"))
+        {
+            bp.address = callSite;
+            if(const auto afterByte = ReadProcessByte(dbg.process(), *callSite + 5))
+                bp.originalByte = *afterByte;
+        }
+        targetPromise.set_value(bp);
+    });
+
+    dbg.StartOnThread();
+    dbg.WaitForSystemBreakpoint();
+    const auto callBp = targetFuture.get();
+    REQUIRE(callBp.address.has_value());
+    const uint64_t callSite = *callBp.address;
+    const uint64_t afterCall = callSite + 5;
+
+    REQUIRE(dbg.SetBreakpoint(callSite));
+    REQUIRE(dbg.SetBreakpoint(afterCall));
+    REQUIRE(dbg.SetBreakpointEnabled(afterCall, false));
+    REQUIRE(ReadProcessByte(dbg.process(), afterCall) == callBp.originalByte);
+
+    dbg.Continue();
+    dbg.WaitForBreakpointAt(callSite);
+
+    // Stepping over callSite must plant an internal trap at afterCall, land there, and
+    // restore afterCall to disabled (original byte, hitCount == 0, no second Breakpoint event).
+    dbg.StepOver();
+    const auto stepEv = dbg.WaitForStep();
+    REQUIRE(stepEv.instructionPointer == afterCall);
+    REQUIRE(dbg.count(EventType::Breakpoint) == 1);
+    REQUIRE(ReadProcessByte(dbg.process(), afterCall) == callBp.originalByte);
+
+    const auto bps = dbg.Breakpoints();
+    REQUIRE(bps.size() == 2);
+    REQUIRE(bps[0].address == callSite);
+    REQUIRE(bps[0].enabled);
+    REQUIRE(bps[0].hitCount == 1);
+    REQUIRE(bps[1].address == afterCall);
+    REQUIRE_FALSE(bps[1].enabled);
+    REQUIRE(bps[1].hitCount == 0);
+
+    // Deleting a disabled breakpoint removes it cleanly without touching the restored byte.
+    REQUIRE(dbg.DeleteBreakpoint(afterCall));
+    REQUIRE_FALSE(dbg.HasBreakpoint(afterCall));
+    REQUIRE(dbg.Breakpoints().size() == 1);
+
+    dbg.Continue();
+    const auto exited = dbg.WaitForExit();
+    dbg.JoinThread();
+    REQUIRE(exited.exitCode == 0);
+}
+
+TEST_CASE("Re-enabling a disabled breakpoint after patching memory keeps the patched byte", "[breakpoint]")
+{
+    using namespace ElfBug::test;
+    RecordingDebugger dbg;
+    const std::string path = FIXTURE("step_over_targets");
+    REQUIRE(dbg.Init(path.c_str()));
+
+    std::promise<std::optional<uint64_t>> sitePromise;
+    auto siteFuture = sitePromise.get_future();
+    dbg.OnSystemBreakpoint([&]
+    {
+        sitePromise.set_value(ResolveRuntimeAddress(path, dbg.process()->pid, "so_plain_site"));
+    });
+
+    dbg.StartOnThread();
+    dbg.WaitForSystemBreakpoint();
+    const auto site = siteFuture.get();
+    REQUIRE(site.has_value());
+
+    const auto original = ReadProcessByte(dbg.process(), *site);
+    REQUIRE(original.has_value());
+    const uint8_t replacement = *original == 0x90 ? 0x91 : 0x90;
+
+    REQUIRE(dbg.SetBreakpoint(*site));
+    REQUIRE(dbg.SetBreakpointEnabled(*site, false));
+    REQUIRE(dbg.process()->MemWrite(*site, &replacement, 1));
+    REQUIRE(ReadProcessByte(dbg.process(), *site) == replacement);
+
+    REQUIRE(dbg.SetBreakpointEnabled(*site, true));
+    REQUIRE(ReadProcessByte(dbg.process(), *site) == 0xCC);
+    uint8_t visible = 0;
+    REQUIRE(dbg.process()->MemRead(*site, &visible, 1));
+    REQUIRE(visible == replacement);
+
+    REQUIRE(dbg.DeleteBreakpoint(*site));
+    REQUIRE(ReadProcessByte(dbg.process(), *site) == replacement);
+
+    REQUIRE(dbg.Stop());
+    dbg.WaitForExit();
+    dbg.JoinThread();
+}

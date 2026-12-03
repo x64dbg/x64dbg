@@ -322,26 +322,53 @@ namespace ElfBug
         cbBreakpoint(info);
 
         if(info.singleshot)
-            deleteBreakpoint(address);
+        {
+            if((mStepOver.active && mStepOver.target == address) ||
+                    (mStepResume.active && mStepResume.address == address))
+            {
+                mProcess->MarkBreakpointInternal(address);
+                if(mStepOver.active && mStepOver.target == address)
+                    mStepOver.planted = true;
+                if(mStepResume.active && mStepResume.address == address)
+                    mStepResume.planted = true;
+            }
+            else
+            {
+                deleteBreakpoint(address);
+            }
+        }
+    }
+
+    void Debugger::clearBreakpointTracking(const uint64_t address)
+    {
+        std::erase_if(mSilentStepOffs, [address](const SilentStepOff & silent) { return silent.address == address; });
+        std::unique_lock lock(mProcessMutex);
+        if(!mProcess)
+            return;
+        for(const auto & [tid, thread] : mProcess->threads)
+        {
+            (void)tid;
+            if(const auto lifted = thread->TakeLiftedBreakpoint(); lifted && *lifted != address)
+                thread->SetLiftedBreakpoint(*lifted);
+            if(thread->HasPendingBreakpoint() && thread->PendingBreakpoint() == address)
+                thread->ClearPendingBreakpoint();
+        }
     }
 
     bool Debugger::deleteBreakpoint(const uint64_t address)
     {
         if(!mProcess || !mProcess->DeleteBreakpoint(address))
             return false;
-        std::erase_if(mSilentStepOffs, [address](const SilentStepOff & silent) { return silent.address == address; });
-        {
-            std::unique_lock lock(mProcessMutex);
-            if(mProcess)
-            {
-                for(const auto & [tid, thread] : mProcess->threads)
-                {
-                    (void)tid;
-                    if(const auto lifted = thread->TakeLiftedBreakpoint(); lifted && *lifted != address)
-                        thread->SetLiftedBreakpoint(*lifted);
-                }
-            }
-        }
+        clearBreakpointTracking(address);
+        return true;
+    }
+
+    bool Debugger::releaseInternalBreakpoint(const uint64_t address)
+    {
+        if(!mProcess || !mProcess->ReleaseInternalBreakpoint(address))
+            return false;
+        if(!mProcess->HasBreakpoint(address))
+            clearBreakpointTracking(address);
         return true;
     }
 
@@ -471,8 +498,8 @@ namespace ElfBug
             if(!mProcess || !mProcess->HasUserBreakpoint(address))
                 return false;
             // Keep the trap armed as internal if an active step-over or step-resume still needs it.
-            if((mStepOver.active && !mStepOver.planted && mStepOver.target == address) ||
-                    (mStepResume.active && !mStepResume.planted && mStepResume.address == address))
+            if((mStepOver.active && mStepOver.target == address) ||
+                    (mStepResume.active && mStepResume.address == address))
             {
                 mProcess->MarkBreakpointInternal(address);
                 if(mStepOver.active && mStepOver.target == address)
@@ -485,10 +512,71 @@ namespace ElfBug
         });
     }
 
+    bool Debugger::SetBreakpointEnabled(const uint64_t address, const bool enabled)
+    {
+        return runOnTracer([this, address, enabled]
+        {
+            if(!mProcess || !mProcess->HasUserBreakpoint(address))
+                return false;
+
+            if(enabled)
+            {
+                if(mProcess->IsUserBreakpointEnabled(address))
+                    return true;
+                if(!mProcess->SetBreakpointEnabled(address, true))
+                    return false;
+                if(mStepOver.active && mStepOver.planted && mStepOver.target == address)
+                    mStepOver.planted = false;
+                if(mStepResume.active && mStepResume.planted && mStepResume.address == address)
+                    mStepResume.planted = false;
+                return true;
+            }
+
+            if(!mProcess->IsUserBreakpointEnabled(address))
+                return true;
+
+            const bool keepInternal = (mStepOver.active && mStepOver.target == address) ||
+            (mStepResume.active && mStepResume.address == address);
+            if(!mProcess->SetBreakpointEnabled(address, false, keepInternal))
+                return false;
+
+            if(keepInternal)
+            {
+                if(mStepOver.active && mStepOver.target == address)
+                    mStepOver.planted = true;
+                if(mStepResume.active && mStepResume.address == address)
+                    mStepResume.planted = true;
+            }
+            else
+            {
+                clearBreakpointTracking(address);
+            }
+            return true;
+        });
+    }
+
+    bool Debugger::ResetBreakpointHitCount(const uint64_t address)
+    {
+        std::shared_lock lock(mProcessMutex);
+        return mProcess && mProcess->ResetBreakpointHitCount(address);
+    }
+
     bool Debugger::HasBreakpoint(const uint64_t address) const
     {
         std::shared_lock lock(mProcessMutex);
         return mProcess && mProcess->HasUserBreakpoint(address);
+    }
+
+    bool Debugger::IsBreakpointEnabled(const uint64_t address) const
+    {
+        std::shared_lock lock(mProcessMutex);
+        return mProcess && mProcess->IsUserBreakpointEnabled(address);
+    }
+
+    std::vector<BreakpointInfo> Debugger::Breakpoints() const
+    {
+        std::shared_lock lock(mProcessMutex);
+        return mProcess ? mProcess->UserBreakpoints() : std::vector<BreakpointInfo> {};
     }
 
     bool Debugger::SetRegister(const size_t offset, const uint64_t value)

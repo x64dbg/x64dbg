@@ -506,7 +506,7 @@ namespace ElfBug
                     mStepOver = {};
 
                     if(planted)
-                        deleteBreakpoint(target);
+                        releaseInternalBreakpoint(target);
                     mThread->SetAtBreakpoint(!planted);
 
                     restoreSourceByte(tid);
@@ -535,7 +535,7 @@ namespace ElfBug
             if(takeStepResumeTrap(tid, bpAddr))
                 return;
 
-            if(mProcess->HasBreakpoint(bpAddr))
+            if(mProcess->IsUserBreakpointEnabled(bpAddr))
             {
                 setRip(mThread, bpAddr);
                 mThread->SetAtBreakpoint(true);

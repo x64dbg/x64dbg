@@ -482,7 +482,7 @@ extern "C" {
 
     bool ElfBugIsBreakpointEffective(const ElfBugDebugger* dbg, const uint64_t addr)
     {
-        return dbg && dbg->HasBreakpoint(addr);
+        return dbg && dbg->IsBreakpointEnabled(addr);
     }
 
     bool ElfBugIsSignalFilterable(const int signal)
