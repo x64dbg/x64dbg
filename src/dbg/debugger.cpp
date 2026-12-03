@@ -279,6 +279,7 @@ void cbDebuggerPaused()
     // Clear tracing conditions
     dbgcleartracestate();
     dbgClearRtuBreakpoints();
+    CancelPause();
     bAbortStepping = false;
     stepRepeat = 0;
     // Trace record is not handled by this function currently.

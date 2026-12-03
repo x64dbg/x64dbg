@@ -418,6 +418,7 @@ __declspec(dllexport) bool TitanCloseHandle(HANDLE hEngineHandle);
 __declspec(dllexport) bool ProcessIsWow64(HANDLE hProcess, PBOOL isWow64);
 __declspec(dllexport) bool TitanTerminateProcess(HANDLE hProcess, DWORD exitCode);
 __declspec(dllexport) bool RequestPause(TitanPausePolicy MaximumPolicy, TITANCBPAUSE PauseCallback);
+__declspec(dllexport) void CancelPause();
 __declspec(dllexport) HANDLE TitanCreateRemoteThread(HANDLE hProcess, LPTHREAD_START_ROUTINE start, LPVOID argument, DWORD creationFlags, LPDWORD threadId);
 __declspec(dllexport) DWORD TitanSuspendThread(HANDLE hThread);
 __declspec(dllexport) DWORD TitanResumeThread(HANDLE hThread);
