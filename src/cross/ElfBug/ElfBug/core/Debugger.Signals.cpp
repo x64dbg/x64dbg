@@ -356,7 +356,7 @@ namespace ElfBug
             readRegisters(mThread);
             {
                 std::unique_lock lock(mProcessMutex);
-                mThread->SetPendingSignal(OwedSignal(deliver, ParkedSignal::Reported, info));
+                mThread->SetPendingSignal(OwedSignal(sig, ParkedSignal::Reported, info));
             }
             abandonSingleStep(tid);
             cancelStepOverIfOwner(tid);
@@ -369,8 +369,17 @@ namespace ElfBug
         else
         {
             cbException(sig, stop.faultAddress);
-            ptraceCont(tid, deliver);
+            ptraceCont(tid, mSignals.Get(sig).pass ? sig : 0);
         }
+    }
+
+    OwedSignal Debugger::resolveForDelivery(const OwedSignal & owed) const
+    {
+        if(owed.Signal() == 0)
+            return {};
+        if(owed.State() == ParkedSignal::Reported && !mSignals.Get(owed.Signal()).pass)
+            return {};
+        return owed;
     }
 
     void Debugger::restoreSignalInfo(const pid_t tid, const OwedSignal & owed) const
@@ -384,8 +393,9 @@ namespace ElfBug
 
     bool Debugger::continueWith(const pid_t tid, const OwedSignal & owed) const
     {
-        restoreSignalInfo(tid, owed);
-        return ptrace(PTRACE_CONT, tid, nullptr, PtraceData(owed.Signal())) != -1;
+        const OwedSignal delivered = resolveForDelivery(owed);
+        restoreSignalInfo(tid, delivered);
+        return ptrace(PTRACE_CONT, tid, nullptr, PtraceData(delivered.Signal())) != -1;
     }
 
     void Debugger::resumeFilteredSignal(const pid_t tid, const OwedSignal & owed, const bool fault, const bool wasRunning)

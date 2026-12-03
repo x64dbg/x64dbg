@@ -1,7 +1,10 @@
+#include <Bridge.h>
 #include <CrossAccessible.h>
+#include <QCoreApplication>
 #include <QDarkApplication.h>
 #include <QIcon>
 
+#include "core/SettingsStore.h"
 #include "gui/MainWindow.h"
 
 int main(int argc, char* argv[])
@@ -14,6 +17,7 @@ int main(int argc, char* argv[])
     QAccessible::installFactory(crossAccessibleInterfaceFactory);
 #endif
 
+    QCoreApplication::setApplicationName(QStringLiteral("x64dbg"));
     QDarkApplication app(argc, argv);
     QIcon::setThemeSearchPaths({":/"});
     QIcon::setThemeName("Default");
@@ -24,8 +28,19 @@ int main(int argc, char* argv[])
     for(const auto* fontName : {"AbstractTableView", "Disassembly", "HexDump", "Stack", "Registers", "Log"})
         Config()->Fonts[fontName] = tableFont;
 
-    MainWindow w;
-    w.show();
-    QDarkApplication::applyDarkTitleBar(&w);
-    return app.exec();
+    SettingsStore settings;
+    settings.loadIntoConfiguration();
+
+    int result = 0;
+    {
+        MainWindow w(settings.filePath());
+        BridgeSetSettingsProvider(&settings);
+        Config()->loadWindowGeometry(&w);
+        w.show();
+        QDarkApplication::applyDarkTitleBar(&w);
+        result = app.exec();
+    }
+    BridgeSettingFlush();
+    BridgeSetSettingsProvider(nullptr);
+    return result;
 }

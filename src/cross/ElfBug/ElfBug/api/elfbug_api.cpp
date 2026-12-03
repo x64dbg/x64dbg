@@ -485,6 +485,22 @@ extern "C" {
         return dbg && dbg->HasBreakpoint(addr);
     }
 
+    bool ElfBugIsSignalFilterable(const int signal)
+    {
+        return ElfBug::SignalFilters::Filterable(signal);
+    }
+
+    bool ElfBugGetDefaultSignalFilter(const int signal, ElfBugSignalFilter* filter)
+    {
+        if(!filter || signal < 1 || signal > ElfBug::SignalFilters::kMaxSignal)
+            return false;
+        const ElfBug::SignalFilter def = ElfBug::SignalFilters::Default(signal);
+        filter->stop = def.stop;
+        filter->log = def.log;
+        filter->pass = def.pass;
+        return true;
+    }
+
     void ElfBugResetSignalFilters(ElfBugDebugger* dbg)
     {
         if(dbg)

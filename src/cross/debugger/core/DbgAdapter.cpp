@@ -1,14 +1,11 @@
 #include "core/DbgAdapter.h"
 
+#include "core/SignalInfo.h"
 #include <QFile>
 #include <QTimer>
 #include <StringUtil.h>
 #include <algorithm>
 #include <cassert>
-#include <charconv>
-#include <csignal>
-#include <optional>
-#include <string_view>
 #include <vector>
 
 namespace
@@ -21,78 +18,6 @@ namespace
     QString dumpWriteError(const QFile & file)
     {
         return DbgAdapter::tr("Failed to write file \"%1\": %2").arg(file.fileName(), file.errorString());
-    }
-
-    std::string_view trimWs(std::string_view text)
-    {
-        while(!text.empty() && (text.front() == ' ' || text.front() == '\t'))
-            text.remove_prefix(1);
-        while(!text.empty() && (text.back() == ' ' || text.back() == '\t'))
-            text.remove_suffix(1);
-        return text;
-    }
-
-    std::optional<int> parseHexInt(std::string_view text)
-    {
-        text = trimWs(text);
-        int value = 0;
-        const char* end = text.data() + text.size();
-        const auto [ptr, ec] = std::from_chars(text.data(), end, value, 16);
-        if(ec != std::errc{} || ptr != end)
-            return std::nullopt;
-        return value;
-    }
-
-    // Parses x64dbg's [Signals] Filters INI format: "0000000A-0000000A:nobreak:log:debuggee,..."
-    void applySignalFilterSetting(ElfBugDebugger* dbg, std::string_view text)
-    {
-        constexpr int kMaxSignal = 64;
-        ElfBugResetSignalFilters(dbg);
-
-        while(!text.empty())
-        {
-            const size_t comma = text.find(',');
-            std::string_view entry = text.substr(0, comma);
-            text = comma == std::string_view::npos ? std::string_view{} :
-                   text.substr(comma + 1);
-            if(entry.empty())
-                continue;
-
-            std::string_view parts[4];
-            size_t count = 0;
-            while(!entry.empty() && count < 4)
-            {
-                const size_t colon = entry.find(':');
-                parts[count++] = trimWs(entry.substr(0, colon));
-                entry = colon == std::string_view::npos ? std::string_view{} :
-                        entry.substr(colon + 1);
-            }
-            if(count != 4 || !entry.empty())
-                continue;
-
-            const size_t dash = parts[0].find('-');
-            if(dash == std::string_view::npos)
-                continue;
-
-            const auto first = parseHexInt(parts[0].substr(0, dash));
-            const auto last = parseHexInt(parts[0].substr(dash + 1));
-            if(!first || !last || *first < 1 || *first > *last || *last > kMaxSignal)
-                continue;
-
-            const bool breakValid = parts[1] == "first" || parts[1] == "second" || parts[1] == "nobreak";
-            const bool logValid = parts[2] == "log" || parts[2] == "nolog";
-            const bool handledValid = parts[3] == "debuggee" || parts[3] == "debugger";
-            if(!breakValid || !logValid || !handledValid)
-                continue;
-
-            ElfBugSignalFilter filter{};
-            filter.stop = parts[1] != "nobreak";
-            filter.log = parts[2] == "log";
-            filter.pass = parts[3] == "debuggee";
-
-            for(int sig = *first; sig <= *last; ++sig)
-                ElfBugSetSignalFilter(dbg, sig, &filter);
-        }
     }
 
     REGDUMP toRegDump(const ElfBugRegisters & regs)
@@ -132,49 +57,6 @@ namespace
         dump.flags.d = (regs.eflags & (1 << 10)) != 0;
         dump.flags.o = (regs.eflags & (1 << 11)) != 0;
         return dump;
-    }
-
-    // sigabbrev_np needs glibc 2.32 and the AppImage builds on 2.31.
-    QString signalName(const int signal)
-    {
-        switch(signal)
-        {
-#define SIGNAL_NAME(name) case name: return QStringLiteral(#name);
-            SIGNAL_NAME(SIGHUP)
-            SIGNAL_NAME(SIGINT)
-            SIGNAL_NAME(SIGQUIT)
-            SIGNAL_NAME(SIGILL)
-            SIGNAL_NAME(SIGTRAP)
-            SIGNAL_NAME(SIGABRT)
-            SIGNAL_NAME(SIGBUS)
-            SIGNAL_NAME(SIGFPE)
-            SIGNAL_NAME(SIGKILL)
-            SIGNAL_NAME(SIGUSR1)
-            SIGNAL_NAME(SIGSEGV)
-            SIGNAL_NAME(SIGUSR2)
-            SIGNAL_NAME(SIGPIPE)
-            SIGNAL_NAME(SIGALRM)
-            SIGNAL_NAME(SIGTERM)
-            SIGNAL_NAME(SIGCHLD)
-            SIGNAL_NAME(SIGCONT)
-            SIGNAL_NAME(SIGSTOP)
-            SIGNAL_NAME(SIGTSTP)
-            SIGNAL_NAME(SIGTTIN)
-            SIGNAL_NAME(SIGTTOU)
-            SIGNAL_NAME(SIGURG)
-            SIGNAL_NAME(SIGXCPU)
-            SIGNAL_NAME(SIGXFSZ)
-            SIGNAL_NAME(SIGVTALRM)
-            SIGNAL_NAME(SIGPROF)
-            SIGNAL_NAME(SIGWINCH)
-            SIGNAL_NAME(SIGIO)
-            SIGNAL_NAME(SIGSYS)
-#undef SIGNAL_NAME
-        default:
-            if(signal >= SIGRTMIN && signal <= SIGRTMAX)
-                return QString("SIGRTMIN+%1").arg(signal - SIGRTMIN);
-            return QString("signal %1").arg(signal);
-        }
     }
 }
 
@@ -246,9 +128,16 @@ bool DbgAdapter::loadEngine()
 
 void DbgAdapter::reloadSignalFilters()
 {
+    if(!mDebugger)
+        return;
     char setting[MAX_SETTING_SIZE] = "";
     BridgeSettingGet("Signals", "Filters", setting);
-    applySignalFilterSetting(mDebugger, setting);
+    const SignalFilterTable filters = parseSignalFilterSetting(setting);
+    for(int sig = 1; sig <= kMaxLinuxSignal; ++sig)
+    {
+        if(ElfBugIsSignalFilterable(sig))
+            ElfBugSetSignalFilter(mDebugger, sig, &filters[sig]);
+    }
 }
 
 
@@ -311,11 +200,13 @@ bool DbgAdapter::modNameFromAddr(const duint addr, char* buf, const duint bufSiz
 
 bool DbgAdapter::launch(const char* path)
 {
+    mLastSignal.store(0, std::memory_order_relaxed);
     return ElfBugInit(mDebugger, path);
 }
 
 bool DbgAdapter::attach(const pid_t pid)
 {
+    mLastSignal.store(0, std::memory_order_relaxed);
     return ElfBugAttach(mDebugger, pid);
 }
 
@@ -535,10 +426,12 @@ void DbgAdapter::setMemoryMapVisible(const bool visible)
         mRunningMemoryMapTimer->stop();
 }
 
-void DbgAdapter::setMemoryMapSectionView(const bool sectionView)
+bool DbgAdapter::setMemoryMapSectionView(const bool sectionView)
 {
-    mMemoryMapSectionView = sectionView;
+    if(mMemoryMapSectionView.exchange(sectionView) == sectionView)
+        return false;
     scheduleMemoryMapRefresh();
+    return true;
 }
 
 void DbgAdapter::scheduleMemoryMapRefresh()
@@ -674,7 +567,7 @@ void DbgAdapter::onExitProcess(const int exitCode, void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
     if(exitCode < 0)
-        emit self->logMessage(QString("[x64dbg] Process terminated by signal %1").arg(signalName(-exitCode)));
+        emit self->logMessage(QString("[x64dbg] Process terminated by signal %1").arg(linuxSignalName(-exitCode)));
     else
         emit self->logMessage(QString("[x64dbg] Process exited: %1").arg(exitCode));
     {
@@ -769,8 +662,9 @@ void DbgAdapter::onPaused(void* userdata)
 void DbgAdapter::onException(const int signal, const uint64_t address, void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
+    self->mLastSignal.store(signal, std::memory_order_relaxed);
     const REGDUMP dump = self->readRegisters();
-    const QString name = signalName(signal);
+    const QString name = linuxSignalName(signal);
 
     ElfBugSignalFilter filter = {};
     if(!ElfBugGetSignalFilter(self->mDebugger, signal, &filter) || filter.log)
@@ -787,7 +681,7 @@ void DbgAdapter::onSignalFiltered(const int signal, const pid_t tid, const bool 
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
     const QString outcome = passed ? QStringLiteral("passed to") : QStringLiteral("discarded for");
-    emit self->logMessage(QString("[x64dbg] %1 (%2) %3 thread %4").arg(signalName(signal)).arg(signal).arg(outcome).arg(tid));
+    emit self->logMessage(QString("[x64dbg] %1 (%2) %3 thread %4").arg(linuxSignalName(signal)).arg(signal).arg(outcome).arg(tid));
 }
 
 void DbgAdapter::onError(const char* error, void* userdata)

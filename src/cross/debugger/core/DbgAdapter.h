@@ -83,6 +83,7 @@ public:
     [[nodiscard]] bool isActive() const;
     [[nodiscard]] bool isPaused() const;
     [[nodiscard]] bool isEngineLoaded() const { return mDebugger != nullptr; }
+    [[nodiscard]] int lastSignal() const { return mLastSignal.load(std::memory_order_relaxed); }
 
     bool toggleBreakpoint(duint addr);
     [[nodiscard]] bool hasBreakpoint(duint addr) const;
@@ -95,7 +96,7 @@ public:
     void setAllThreadsSuspended(bool suspended);
     // Call from the GUI thread; while visible, the map also refreshes on a timer when the target runs.
     void setMemoryMapVisible(bool visible);
-    void setMemoryMapSectionView(bool sectionView);
+    bool setMemoryMapSectionView(bool sectionView);
     void scheduleMemoryMapRefresh();
     // Writes [start, start + size) to path on the worker, unreadable pages as zeros like Windows savedata; the outcome goes to the log.
     void dumpMemory(duint start, duint size, const QString & path);
@@ -158,6 +159,7 @@ private:
     void dumpChunk(const std::shared_ptr<DumpJob> & job);
 
     ElfBugDebugger* mDebugger = nullptr;
+    std::atomic<int> mLastSignal{0};
     RefreshGate mThreadListGate;
     RefreshGate mMemoryMapGate;
     std::atomic<bool> mMemoryMapSectionView{false};

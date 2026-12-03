@@ -1,5 +1,8 @@
 
 #include <atomic>
+#include <charconv>
+#include <cstdio>
+#include <cstring>
 #include <QGuiApplication>
 #include <QClipboard>
 #include <QThread>
@@ -41,24 +44,75 @@ void DbgSetMemoryProvider(MemoryProvider* provider)
 
 // BRIDGE
 
+static std::atomic<SettingsProvider*> gSettings{nullptr};
+
+void BridgeSetSettingsProvider(SettingsProvider* provider)
+{
+    gSettings.store(provider, std::memory_order_release);
+}
+
 bool BridgeSettingGet(const char* section, const char* key, char* value)
 {
-    return false;
+    if(!section || section[0] == '\0' || !key || key[0] == '\0' || !value)
+        return false;
+    auto* provider = gSettings.load(std::memory_order_acquire);
+    if(!provider)
+        return false;
+    return provider->get(section, key, value, MAX_SETTING_SIZE);
 }
 
 bool BridgeSettingSet(const char* section, const char* key, const char* value)
 {
-    return false;
+    if(!section || section[0] == '\0')
+        return false;
+    if(key && key[0] == '\0')
+        return false;
+    auto* provider = gSettings.load(std::memory_order_acquire);
+    if(!provider)
+        return false;
+    return provider->set(section, key, value);
 }
 
 bool BridgeSettingGetUint(const char* section, const char* key, duint* value)
 {
-    return false;
+    if(!section || section[0] == '\0' || !key || key[0] == '\0' || !value)
+        return false;
+    char setting[MAX_SETTING_SIZE] = "";
+    if(!BridgeSettingGet(section, key, setting))
+        return false;
+    const char* begin = setting;
+    const char* end = setting + std::strlen(setting);
+    while(begin < end && (*begin == ' ' || *begin == '\t'))
+        ++begin;
+    while(end > begin && (end[-1] == ' ' || end[-1] == '\t'))
+        --end;
+    if(end - begin >= 2 && begin[0] == '0' && (begin[1] == 'x' || begin[1] == 'X'))
+        begin += 2;
+    if(begin == end)
+        return false;
+    duint parsed = 0;
+    const auto [ptr, ec] = std::from_chars(begin, end, parsed, 16);
+    if(ec != std::errc{} || ptr != end)
+        return false;
+    *value = parsed;
+    return true;
 }
 
 bool BridgeSettingSetUint(const char* section, const char* key, duint value)
 {
-    return false;
+    if(!section || section[0] == '\0' || !key || key[0] == '\0')
+        return false;
+    char setting[32] = "";
+    std::snprintf(setting, sizeof(setting), "%llX", static_cast<unsigned long long>(value));
+    return BridgeSettingSet(section, key, setting);
+}
+
+bool BridgeSettingFlush()
+{
+    auto* provider = gSettings.load(std::memory_order_acquire);
+    if(!provider)
+        return false;
+    return provider->flush();
 }
 
 const wchar_t* BridgeUserDirectory()

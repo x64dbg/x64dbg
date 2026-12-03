@@ -16,9 +16,12 @@
 #include <QToolBar>
 
 #include "core/LinuxArchitecture.h"
+#include "core/SettingsStore.h"
+#include "core/SignalInfo.h"
 #include "gui/AttachDialog.h"
 #include "gui/CPUStack.h"
 #include "gui/MemoryMapView.h"
+#include "gui/SettingsDialog.h"
 #include "gui/ThreadView.h"
 
 namespace
@@ -29,8 +32,9 @@ namespace
     LinuxArchitecture gArch;
 }
 
-MainWindow::MainWindow(QWidget* parent)
-    : QMainWindow(parent)
+MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
+    : QMainWindow(parent),
+      mSettingsPath(settingsPath.isEmpty() ? SettingsStore::defaultFilePath() : settingsPath)
 {
     setWindowTitle("x64dbg");
     setWindowIcon(DIcon("bug"));
@@ -95,6 +99,10 @@ MainWindow::MainWindow(QWidget* parent)
     actionBp->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     mCpuTab->addAction(actionBp);
 
+    const auto menuOptions = menuBar()->addMenu(tr("&Options"));
+    const auto actionPreferences = menuOptions->addAction(DIcon("settings"), tr("&Preferences"), this, &MainWindow::onPreferences);
+    actionPreferences->setShortcut(ConfigShortcut("OptionsPreferences"));
+
     statusBar()->showMessage(tr("Ready"));
 }
 
@@ -116,6 +124,7 @@ void MainWindow::closeEvent(QCloseEvent* event)
         event->ignore();
         return;
     }
+    Config()->saveWindowGeometry(this);
     QMainWindow::closeEvent(event);
 }
 
@@ -159,9 +168,14 @@ bool MainWindow::endCurrentSession()
             return false;
 
         detachOnAttach = code == QMessageBox::No;
-        Config()->setBool("Engine", "DetachOnAttach", detachOnAttach);
         if(remember->isChecked())
+        {
+            Config()->setBool("Engine", "DetachOnAttach", detachOnAttach);
             Config()->setBool("Gui", "ShowAttachConfirmation", false);
+            BridgeSettingSetUint("Engine", "DetachOnAttach", detachOnAttach ? 1 : 0);
+            BridgeSettingSetUint("Gui", "ShowAttachConfirmation", 0);
+            BridgeSettingFlush();
+        }
     }
     else
         detachOnAttach = mAttachedSession || ConfigBool("Engine", "DetachOnAttach");
@@ -464,6 +478,12 @@ void MainWindow::onDetach()
     detachDebugThread();
 }
 
+void MainWindow::onPreferences()
+{
+    SettingsDialog dialog(mAdapter, mSettingsPath, this);
+    dialog.exec();
+}
+
 void MainWindow::onContinue()
 {
     if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
@@ -485,7 +505,7 @@ void MainWindow::onProcessExited(const int exitCode)
 {
     if(exitCode < 0)
     {
-        statusBar()->showMessage(tr("Process terminated by signal %1").arg(-exitCode));
+        statusBar()->showMessage(tr("Process terminated by signal %1").arg(linuxSignalName(-exitCode)));
         return;
     }
     statusBar()->showMessage(tr("Process exited with code %1").arg(exitCode));

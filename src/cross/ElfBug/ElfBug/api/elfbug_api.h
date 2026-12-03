@@ -198,6 +198,9 @@ ELFBUG_EXPORT bool ElfBugDeleteBreakpoint(ElfBugDebugger* dbg, uint64_t addr);
 
 ELFBUG_EXPORT bool ElfBugIsBreakpointEffective(const ElfBugDebugger* dbg, uint64_t addr);
 
+ELFBUG_EXPORT bool ElfBugIsSignalFilterable(int signal);
+// False for a signal outside 1 to 64, or when filter is null.
+ELFBUG_EXPORT bool ElfBugGetDefaultSignalFilter(int signal, ElfBugSignalFilter* filter);
 ELFBUG_EXPORT void ElfBugResetSignalFilters(ElfBugDebugger* dbg);
 // False if dbg or filter is null, or the signal is not filterable.
 ELFBUG_EXPORT bool ElfBugSetSignalFilter(ElfBugDebugger* dbg, int signal, const ElfBugSignalFilter* filter);

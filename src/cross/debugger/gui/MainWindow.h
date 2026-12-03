@@ -23,7 +23,7 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 
 public:
-    explicit MainWindow(QWidget* parent = nullptr);
+    explicit MainWindow(const QString & settingsPath = {}, QWidget* parent = nullptr);
     ~MainWindow() override;
 
 protected:
@@ -33,6 +33,7 @@ private slots:
     void onOpen();
     void onAttach();
     void onDetach();
+    void onPreferences();
     void onContinue();
     void onPause();
     void onStepInto();
@@ -62,6 +63,7 @@ private:
     void showInCpu(QWidget* focus);
 
     DbgAdapter* mAdapter = nullptr;
+    QString mSettingsPath;
     QThread* mDebugThread = nullptr;
     QThread* mRetiringThread = nullptr;
     std::shared_ptr<std::atomic<bool>> mSessionCancelled;

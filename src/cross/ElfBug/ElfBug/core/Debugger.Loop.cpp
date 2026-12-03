@@ -255,7 +255,7 @@ namespace ElfBug
 
                     {
                         std::unique_lock processLock(mProcessMutex);
-                        queued->SetPendingSignal(OwedSignal(decision.deliver, ParkedSignal::Reported, owed.Info()));
+                        queued->SetPendingSignal(OwedSignal(owed.Signal(), ParkedSignal::Reported, owed.Info()));
                         mThread = queued;
                     }
                     beginPause();
@@ -435,7 +435,7 @@ namespace ElfBug
                     else
                     {
                         mThread->ClearPendingBreakpoint();
-                        const OwedSignal owed = mThread->TakeDecidedSignal();
+                        const OwedSignal owed = resolveForDelivery(mThread->TakeDecidedSignal());
                         const int sig = owed.Signal();
                         takeSilentStepOff(pid, mThread->registers.Rip(), mThread->registers.Rsp());
                         restoreSignalInfo(pid, owed);

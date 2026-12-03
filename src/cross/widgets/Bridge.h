@@ -9,10 +9,21 @@
 
 #define MAX_SETTING_SIZE 4096
 
+struct SettingsProvider
+{
+    virtual ~SettingsProvider() = default;
+    virtual bool get(const char* section, const char* key, char* value, size_t maxSize) = 0;
+    virtual bool set(const char* section, const char* key, const char* value) = 0;
+    virtual bool flush() { return true; }
+};
+
+void BridgeSetSettingsProvider(SettingsProvider* provider);
+
 bool BridgeSettingGet(const char* section, const char* key, char* value);
 bool BridgeSettingSet(const char* section, const char* key, const char* value);
 bool BridgeSettingGetUint(const char* section, const char* key, duint* value);
 bool BridgeSettingSetUint(const char* section, const char* key, duint value);
+bool BridgeSettingFlush();
 const wchar_t* BridgeUserDirectory();
 void* BridgeAlloc(size_t size);
 void BridgeFree(void* ptr);
