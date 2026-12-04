@@ -1,0 +1,797 @@
+#include "ApiSession.h"
+#include <ElfBug/elf/ElfImage.h>
+#include <ElfBug/elf/ElfImageCache.h>
+#include <ElfBug/elf/ElfSymbols.h>
+#include <ElfBug/process/MemoryMap.h>
+#include <elf.h>
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace
+{
+    using namespace ElfBug;
+    using namespace ElfBug::test;
+
+    template<typename T>
+    T ReadAt(const std::vector<std::byte> & bytes, const size_t offset)
+    {
+        T value{};
+        std::memcpy(&value, bytes.data() + offset, sizeof(value));
+        return value;
+    }
+
+    template<typename T>
+    void WriteAt(std::vector<std::byte> & bytes, const size_t offset, const T & value)
+    {
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+    }
+
+    template<typename T>
+    std::optional<T> TryRead(const ApiSession & s, const uint64_t address)
+    {
+        T value{};
+        if(!ElfBugMemRead(s.dbg, address, &value, sizeof(value)))
+            return std::nullopt;
+        return value;
+    }
+
+    template<typename T>
+    T Read(const ApiSession & s, const uint64_t address)
+    {
+        const auto value = TryRead<T>(s, address);
+        REQUIRE(value.has_value());
+        return *value;
+    }
+
+    void RunSymbolsTargetToReady(ApiSession & s)
+    {
+        REQUIRE(s.Started());
+        REQUIRE(s.WaitForSystemBreakpoint());
+        const uint64_t readyAddr = s.Symbol("sym_ready");
+        REQUIRE(ElfBugContinue(s.dbg));
+        REQUIRE(WaitUntil([&] { return TryRead<int>(s, readyAddr).value_or(0) == 1; }));
+        REQUIRE(s.Pause());
+    }
+
+    // Runs mem_map_target until its worker has published, then pauses it.
+    void RunMemMapToParked(ApiSession & s)
+    {
+        REQUIRE(s.Started());
+        REQUIRE(s.WaitForSystemBreakpoint());
+        const uint64_t workerTid = s.Symbol("mm_worker_tid");
+        REQUIRE(ElfBugContinue(s.dbg));
+        REQUIRE(WaitUntil([&] { return TryRead<int>(s, workerTid).value_or(0) != 0; }));
+        REQUIRE(s.Pause());
+    }
+
+    void RequestMemMap(ApiSession & s, const std::string & name, const int value = 1)
+    {
+        const uint64_t flag = s.Symbol(name);
+        REQUIRE(ElfBugMemWrite(s.dbg, flag, &value, sizeof(value)));
+        REQUIRE(ElfBugContinue(s.dbg));
+        REQUIRE(WaitUntil([&] { return TryRead<int>(s, flag).value_or(value) != value; }));
+        REQUIRE(Read<int>(s, flag) == value + 1);
+    }
+
+    std::vector<std::byte> BuildSyntheticElfWithSpecialSymbols()
+    {
+        // Minimal 64-bit ELF with:
+        // [0] SHT_NULL
+        // [1] .shstrtab
+        // [2] .text (SHF_ALLOC | SHF_EXECINSTR)
+        // [3] .debug_info (non-SHF_ALLOC)
+        // [4] .tdata (SHF_ALLOC | SHF_TLS)
+        // [5] .strtab
+        // [6] .symtab (with SHN_XINDEX, SHN_ABS, SHN_COMMON, STT_TLS, non-SHF_ALLOC)
+        // [7] .symtab_shndx (SHT_SYMTAB_SHNDX)
+        // [8] .dynstr
+        // [9] .dynsym (versioned pair at same vaddr: hidden vs default)
+        // [10] .gnu.version (SHT_GNU_versym)
+        std::vector<std::byte> buf(0x4000, std::byte{0});
+
+        static constexpr char kShstrtab[] =
+            "\0.shstrtab\0.text\0.debug_info\0.tdata\0.strtab\0.symtab\0.symtab_shndx\0.dynstr\0.dynsym\0.gnu.version";
+        const std::string shstrtab(kShstrtab, sizeof(kShstrtab));
+        auto shNameOff = [&](const std::string & name) -> uint32_t
+        {
+            const std::string needle = std::string("\0", 1) + name + std::string("\0", 1);
+            const size_t pos = shstrtab.find(needle);
+            REQUIRE(pos != std::string::npos);
+            return static_cast<uint32_t>(pos + 1);
+        };
+
+        std::string strtab(1, '\0');
+        auto addStr = [](std::string & tab, const std::string & s) -> uint32_t
+        {
+            const auto off = static_cast<uint32_t>(tab.size());
+            tab.append(s);
+            tab.push_back('\0');
+            return off;
+        };
+
+        const uint32_t sXindex = addStr(strtab, "sym_xindex_fn");
+        const uint32_t sAbs = addStr(strtab, "sym_abs_const");
+        const uint32_t sCommon = addStr(strtab, "sym_common_var");
+        const uint32_t sTls = addStr(strtab, "sym_tls_obj");
+        const uint32_t sNonAlloc = addStr(strtab, "sym_non_alloc");
+        const uint32_t sUnique = addStr(strtab, "sym_unique_obj");
+        const uint32_t sWeak = addStr(strtab, "sym_weak_obj");
+
+        std::vector<Elf64_Sym> syms(8);
+        std::vector<uint32_t> shndxExt(8, 0);
+
+        // [1] SHN_XINDEX -> section 2 (.text)
+        syms[1].st_name = sXindex;
+        syms[1].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+        syms[1].st_shndx = SHN_XINDEX;
+        syms[1].st_value = 0x1000;
+        syms[1].st_size = 0x20;
+        shndxExt[1] = 2;
+
+        // [2] SHN_ABS -> must be skipped
+        syms[2].st_name = sAbs;
+        syms[2].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
+        syms[2].st_shndx = SHN_ABS;
+        syms[2].st_value = 0x1000;
+
+        // [3] SHN_COMMON -> must be skipped
+        syms[3].st_name = sCommon;
+        syms[3].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_OBJECT);
+        syms[3].st_shndx = SHN_COMMON;
+        syms[3].st_value = 0x1000;
+
+        // [4] .tdata (SHF_TLS) -> must be skipped
+        syms[4].st_name = sTls;
+        syms[4].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_OBJECT);
+        syms[4].st_shndx = 4;
+        syms[4].st_value = 0x1000;
+
+        // [5] .debug_info (non-SHF_ALLOC) -> must be skipped
+        syms[5].st_name = sNonAlloc;
+        syms[5].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
+        syms[5].st_shndx = 3;
+        syms[5].st_value = 0x1000;
+
+        // [6] STB_GNU_UNIQUE vs [7] STB_WEAK at same vaddr 0x1040 -> unique must win
+        syms[6].st_name = sUnique;
+        syms[6].st_info = ELF64_ST_INFO(STB_GNU_UNIQUE, STT_OBJECT);
+        syms[6].st_shndx = 2;
+        syms[6].st_value = 0x1040;
+        syms[6].st_size = 8;
+
+        syms[7].st_name = sWeak;
+        syms[7].st_info = ELF64_ST_INFO(STB_WEAK, STT_OBJECT);
+        syms[7].st_shndx = 2;
+        syms[7].st_value = 0x1040;
+        syms[7].st_size = 8;
+
+        // .dynsym + .gnu.version: hidden short name vs default longer name at 0x1080
+        std::string dynstr(1, '\0');
+        const uint32_t dHidden = addStr(dynstr, "old");
+        const uint32_t dDefault = addStr(dynstr, "default_versioned_fn");
+
+        std::vector<Elf64_Sym> dynsyms(3);
+        std::vector<uint16_t> versyms = {0, static_cast<uint16_t>(0x8000 | 2), 3};
+
+        dynsyms[1].st_name = dHidden;
+        dynsyms[1].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+        dynsyms[1].st_shndx = 2;
+        dynsyms[1].st_value = 0x1080;
+        dynsyms[1].st_size = 0x10;
+
+        dynsyms[2].st_name = dDefault;
+        dynsyms[2].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+        dynsyms[2].st_shndx = 2;
+        dynsyms[2].st_value = 0x1080;
+        dynsyms[2].st_size = 0x10;
+
+        const size_t phoff = sizeof(Elf64_Ehdr);
+        const size_t shstrOff = 0x400;
+        const size_t strOff = 0x600;
+        const size_t symOff = 0x800;
+        const size_t shndxOff = 0xC00;
+        const size_t dynstrOff = 0xE00;
+        const size_t dynsymOff = 0x1000;
+        const size_t versymOff = 0x1200;
+        const size_t shoff = 0x2000;
+
+        std::memcpy(buf.data() + shstrOff, shstrtab.data(), shstrtab.size());
+        std::memcpy(buf.data() + strOff, strtab.data(), strtab.size());
+        std::memcpy(buf.data() + symOff, syms.data(), syms.size() * sizeof(Elf64_Sym));
+        std::memcpy(buf.data() + shndxOff, shndxExt.data(), shndxExt.size() * sizeof(uint32_t));
+        std::memcpy(buf.data() + dynstrOff, dynstr.data(), dynstr.size());
+        std::memcpy(buf.data() + dynsymOff, dynsyms.data(), dynsyms.size() * sizeof(Elf64_Sym));
+        std::memcpy(buf.data() + versymOff, versyms.data(), versyms.size() * sizeof(uint16_t));
+
+        Elf64_Ehdr ehdr{};
+        std::memcpy(ehdr.e_ident, ELFMAG, SELFMAG);
+        ehdr.e_ident[EI_CLASS] = ELFCLASS64;
+        ehdr.e_ident[EI_DATA] = ELFDATA2LSB;
+        ehdr.e_ident[EI_VERSION] = EV_CURRENT;
+        ehdr.e_type = ET_DYN;
+        ehdr.e_machine = EM_X86_64;
+        ehdr.e_version = EV_CURRENT;
+        ehdr.e_phoff = phoff;
+        ehdr.e_shoff = shoff;
+        ehdr.e_ehsize = sizeof(Elf64_Ehdr);
+        ehdr.e_phentsize = sizeof(Elf64_Phdr);
+        ehdr.e_phnum = 1;
+        ehdr.e_shentsize = sizeof(Elf64_Shdr);
+        ehdr.e_shnum = 11;
+        ehdr.e_shstrndx = 1;
+        WriteAt(buf, 0, ehdr);
+
+        Elf64_Phdr phdr{};
+        phdr.p_type = PT_LOAD;
+        phdr.p_flags = PF_R | PF_X;
+        phdr.p_offset = 0;
+        phdr.p_vaddr = 0;
+        phdr.p_filesz = 0x2000;
+        phdr.p_memsz = 0x2000;
+        phdr.p_align = 0x1000;
+        WriteAt(buf, phoff, phdr);
+
+        std::vector<Elf64_Shdr> shdrs(11);
+        shdrs[1].sh_name = shNameOff(".shstrtab");
+        shdrs[1].sh_type = SHT_STRTAB;
+        shdrs[1].sh_offset = shstrOff;
+        shdrs[1].sh_size = shstrtab.size();
+
+        shdrs[2].sh_name = shNameOff(".text");
+        shdrs[2].sh_type = SHT_PROGBITS;
+        shdrs[2].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+        shdrs[2].sh_addr = 0x1000;
+        shdrs[2].sh_offset = 0x1000;
+        shdrs[2].sh_size = 0x200;
+
+        shdrs[3].sh_name = shNameOff(".debug_info");
+        shdrs[3].sh_type = SHT_PROGBITS;
+        shdrs[3].sh_flags = 0;
+        shdrs[3].sh_addr = 0;
+        shdrs[3].sh_offset = 0x1200;
+        shdrs[3].sh_size = 0x10;
+
+        shdrs[4].sh_name = shNameOff(".tdata");
+        shdrs[4].sh_type = SHT_PROGBITS;
+        shdrs[4].sh_flags = SHF_ALLOC | SHF_WRITE | SHF_TLS;
+        shdrs[4].sh_addr = 0x1000;
+        shdrs[4].sh_offset = 0x1200;
+        shdrs[4].sh_size = 0x10;
+
+        shdrs[5].sh_name = shNameOff(".strtab");
+        shdrs[5].sh_type = SHT_STRTAB;
+        shdrs[5].sh_offset = strOff;
+        shdrs[5].sh_size = strtab.size();
+
+        shdrs[6].sh_name = shNameOff(".symtab");
+        shdrs[6].sh_type = SHT_SYMTAB;
+        shdrs[6].sh_link = 5;
+        shdrs[6].sh_offset = symOff;
+        shdrs[6].sh_size = syms.size() * sizeof(Elf64_Sym);
+        shdrs[6].sh_entsize = sizeof(Elf64_Sym);
+
+        shdrs[7].sh_name = shNameOff(".symtab_shndx");
+        shdrs[7].sh_type = SHT_SYMTAB_SHNDX;
+        shdrs[7].sh_link = 6;
+        shdrs[7].sh_offset = shndxOff;
+        shdrs[7].sh_size = shndxExt.size() * sizeof(uint32_t);
+        shdrs[7].sh_entsize = sizeof(uint32_t);
+
+        shdrs[8].sh_name = shNameOff(".dynstr");
+        shdrs[8].sh_type = SHT_STRTAB;
+        shdrs[8].sh_offset = dynstrOff;
+        shdrs[8].sh_size = dynstr.size();
+
+        shdrs[9].sh_name = shNameOff(".dynsym");
+        shdrs[9].sh_type = SHT_DYNSYM;
+        shdrs[9].sh_link = 8;
+        shdrs[9].sh_offset = dynsymOff;
+        shdrs[9].sh_size = dynsyms.size() * sizeof(Elf64_Sym);
+        shdrs[9].sh_entsize = sizeof(Elf64_Sym);
+
+        shdrs[10].sh_name = shNameOff(".gnu.version");
+        shdrs[10].sh_type = SHT_GNU_versym;
+        shdrs[10].sh_link = 9;
+        shdrs[10].sh_offset = versymOff;
+        shdrs[10].sh_size = versyms.size() * sizeof(uint16_t);
+        shdrs[10].sh_entsize = sizeof(uint16_t);
+
+        std::memcpy(buf.data() + shoff, shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
+        return buf;
+    }
+}
+
+TEST_CASE("DemangleSymbol and FormatSymbolName handle C++, clone suffixes, PLT/GOT, and bad input", "[symbols]")
+{
+    REQUIRE(DemangleSymbol("printf") == "printf");
+    REQUIRE(DemangleSymbol("_start") == "_start");
+    REQUIRE(DemangleSymbol("_Znwm") == "operator new(unsigned long)");
+    REQUIRE(DemangleSymbol("_ZNK6sym_ns6Widget7ComputeEi") == "sym_ns::Widget::Compute(int) const");
+    REQUIRE(DemangleSymbol("_ZNK6sym_ns6Widget7ComputeEi.cold") == "sym_ns::Widget::Compute(int) const.cold");
+    REQUIRE(DemangleSymbol("_ZNK6sym_ns6Widget7ComputeEi.part.0") == "sym_ns::Widget::Compute(int) const.part.0");
+    REQUIRE(DemangleSymbol("_ZNK6sym_ns6Widget7ComputeEi.constprop.0") == "sym_ns::Widget::Compute(int) const.constprop.0");
+    REQUIRE(DemangleSymbol("_ZNK6sym_ns6Widget7ComputeEi.isra.0") == "sym_ns::Widget::Compute(int) const.isra.0");
+    REQUIRE(DemangleSymbol("_ZNK6sym_ns6Widget7ComputeEi.lto_priv.0") == "sym_ns::Widget::Compute(int) const.lto_priv.0");
+
+    // Corrupt and oversized inputs safely return the original string.
+    REQUIRE(DemangleSymbol("_Z999not_valid") == "_Z999not_valid");
+    const std::string huge = "_Z" + std::string(5000, 'a');
+    REQUIRE(DemangleSymbol(huge) == huge);
+
+    // Demangling runs before prepending JMP.& / &.
+    REQUIRE(FormatSymbolName("_Znwm", ElfSymbolKind::PltStub, true) == "JMP.&operator new(unsigned long)");
+    REQUIRE(FormatSymbolName("_Znwm", ElfSymbolKind::PltStub, false) == "JMP.&_Znwm");
+    REQUIRE(FormatSymbolName("_Znwm", ElfSymbolKind::Import, true) == "&operator new(unsigned long)");
+    REQUIRE(FormatSymbolName("_Znwm", ElfSymbolKind::Import, false) == "&_Znwm");
+    REQUIRE(FormatSymbolName("puts", ElfSymbolKind::PltStub, true) == "JMP.&puts");
+    REQUIRE(FormatSymbolName("puts", ElfSymbolKind::Function, true) == "puts");
+}
+
+TEST_CASE("ElfSymbolTable filters special sections, resolves SHN_XINDEX, and prioritizes default versions and bindings", "[symbols]")
+{
+    const auto bytes = BuildSyntheticElfWithSpecialSymbols();
+    const auto image = ParseBytes(bytes, ElfImage::Parts::HeadersSectionsAndSymbols);
+    REQUIRE(image.has_value());
+    const ElfSymbolTable & syms = image->Symbols();
+
+    // SHN_XINDEX resolved into .text.
+    const auto xindex = syms.FindByAddress(0x1000, true, image->Sections(), image->Segments());
+    REQUIRE(xindex.has_value());
+    REQUIRE(syms.NameOf(*xindex->symbol) == "sym_xindex_fn");
+    REQUIRE(xindex->offset == 0);
+
+    // SHN_ABS, SHN_COMMON, SHF_TLS, and non-SHF_ALLOC are all excluded.
+    REQUIRE(syms.FindByName("sym_abs_const") == nullptr);
+    REQUIRE(syms.FindByName("sym_common_var") == nullptr);
+    REQUIRE(syms.FindByName("sym_tls_obj") == nullptr);
+    REQUIRE(syms.FindByName("sym_non_alloc") == nullptr);
+
+    // STB_GNU_UNIQUE beats STB_WEAK at the same vaddr.
+    const auto uniq = syms.FindByAddress(0x1040, true, image->Sections(), image->Segments());
+    REQUIRE(uniq.has_value());
+    REQUIRE(syms.NameOf(*uniq->symbol) == "sym_unique_obj");
+    REQUIRE(syms.FindByName("sym_weak_obj") != nullptr);
+
+    // Default symbol version beats VERSYM_HIDDEN even when the hidden name is shorter.
+    const auto ver = syms.FindByAddress(0x1080, true, image->Sections(), image->Segments());
+    REQUIRE(ver.has_value());
+    REQUIRE(syms.NameOf(*ver->symbol) == "default_versioned_fn");
+    REQUIRE(syms.FindByName("old") != nullptr);
+}
+
+TEST_CASE("ElfImage parses .symtab, excludes STT_TLS, breaks alias ties, and handles PLT/GOT variants", "[symbols]")
+{
+    SECTION("unstripped PIE has .symtab locals, C++, aliases, no TLS, and IFUNC")
+    {
+        const auto image = ParseBytes(ReadFileBytes(FIXTURE("symbols_target")), ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(image.has_value());
+        const ElfSymbolTable & syms = image->Symbols();
+        REQUIRE_FALSE(syms.Empty());
+
+        REQUIRE(syms.FindByName("main") != nullptr);
+        REQUIRE(syms.FindByName("sym_c_func") != nullptr);
+        REQUIRE(syms.FindByName("sym_global_int") != nullptr);
+        REQUIRE(syms.FindByName("sym_global_buf") != nullptr);
+        REQUIRE(syms.FindByName("_start") != nullptr);
+        REQUIRE(syms.FindByName("sym_ns::Widget::Compute(int) const") != nullptr);
+        REQUIRE(syms.FindByName("sym_ns::Widget::Compute") != nullptr);
+        REQUIRE(syms.FindByName("sym_ns::TemplateAdd<int, long>(int, long)") != nullptr);
+
+        // Local static function from .symtab (anonymous namespace, demangled match).
+        REQUIRE(syms.FindByName("(anonymous namespace)::sym_static_local(int)") != nullptr);
+
+        // STT_TLS symbol is excluded.
+        REQUIRE(syms.FindByName("sym_tls_var") == nullptr);
+
+        // Canonical alias tie-breaking: global beats weak and __GI_ internal alias.
+        const ElfSymbol* alias = syms.FindByName("sym_alias_target");
+        REQUIRE(alias != nullptr);
+        REQUIRE(syms.FindByName("sym_alias_weak") != nullptr);
+        REQUIRE(syms.FindByName("__GI_sym_alias_target") != nullptr);
+        const auto canonical = syms.FindByAddress(alias->vaddr, true, image->Sections(), image->Segments());
+        REQUIRE(canonical.has_value());
+        REQUIRE(syms.NameOf(*canonical->symbol) == "sym_alias_target");
+
+        // R_X86_64_IRELATIVE IFUNC GOT slot & .iplt stub resolve to the canonical IFUNC name.
+        const ElfSymbol* ifuncGot = syms.FindByName("sym_ifunc_call", ElfSymbolKind::Import);
+        REQUIRE(ifuncGot != nullptr);
+        const ElfSymbol* ifuncPlt = syms.FindByName("sym_ifunc_call", ElfSymbolKind::PltStub);
+        REQUIRE(ifuncPlt != nullptr);
+    }
+
+    SECTION("PLT and GOT synthesis covers default CET, classic .plt, -Wl,-z,now .plt.got, and non-PIE")
+    {
+        for(const std::string name : {"symbols_target", "symbols_no_cet", "symbols_bind_now", "symbols_nopie"})
+        {
+            CAPTURE(name);
+            const auto image = ParseBytes(ReadFileBytes(FIXTURE(name)), ElfImage::Parts::HeadersSectionsAndSymbols);
+            REQUIRE(image.has_value());
+            const ElfSymbolTable & syms = image->Symbols();
+
+            const ElfSymbol* putsPlt = syms.FindByName("puts", ElfSymbolKind::PltStub);
+            const ElfSymbol* putsGot = syms.FindByName("puts", ElfSymbolKind::Import);
+            REQUIRE(putsPlt != nullptr);
+            REQUIRE(putsGot != nullptr);
+            REQUIRE(putsPlt->size > 0);
+            REQUIRE(putsGot->size == sizeof(uint64_t));
+
+            const auto pltMatch = syms.FindByAddress(putsPlt->vaddr, true, image->Sections(), image->Segments());
+            REQUIRE(pltMatch.has_value());
+            REQUIRE(FormatSymbolName(syms.NameOf(*pltMatch->symbol), pltMatch->symbol->kind, true) == "JMP.&puts");
+
+            // C++ operator new PLT stub demangles cleanly.
+            const ElfSymbol* newPlt = syms.FindByName("_Znwm", ElfSymbolKind::PltStub);
+            REQUIRE(newPlt != nullptr);
+            REQUIRE(FormatSymbolName(syms.NameOf(*newPlt), newPlt->kind, true) == "JMP.&operator new(unsigned long)");
+
+            if(name == "symbols_bind_now")
+            {
+                // CET + bind-now emits .plt.sec with ENDBR64 prefix; stub starts at ENDBR64 (4 + 6/7 bytes).
+                REQUIRE(HasSection(*image, ".plt.sec"));
+                REQUIRE(putsPlt->size >= 10);
+                const auto pltSec = std::find_if(image->Sections().begin(), image->Sections().end(),
+                [](const ElfSection & s) { return s.name == ".plt.sec"; });
+                REQUIRE(pltSec != image->Sections().end());
+                REQUIRE(putsPlt->vaddr >= pltSec->addr);
+                REQUIRE(putsPlt->vaddr < pltSec->addr + pltSec->size);
+            }
+            else if(name == "symbols_no_cet")
+            {
+                // Classic .plt without CET starts directly on the 6-byte RIP-relative indirect jmp.
+                REQUIRE_FALSE(HasSection(*image, ".plt.sec"));
+                REQUIRE(putsPlt->size == 6);
+            }
+        }
+    }
+
+    SECTION("-fno-plt emits R_X86_64_GLOB_DAT GOT imports")
+    {
+        const auto image = ParseBytes(ReadFileBytes(FIXTURE("symbols_no_plt")), ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(image.has_value());
+        const ElfSymbolTable & syms = image->Symbols();
+        REQUIRE(syms.FindByName("puts", ElfSymbolKind::Import) != nullptr);
+        REQUIRE(syms.FindByName("_Znwm", ElfSymbolKind::Import) != nullptr);
+    }
+}
+
+TEST_CASE("ElfImage falls back cleanly from stripped or corrupt .symtab to .dynsym and PT_DYNAMIC", "[symbols]")
+{
+    auto bytes = ReadFileBytes(FIXTURE("symbols_target"));
+    const auto ehdr = ReadAt<Elf64_Ehdr>(bytes, 0);
+
+    SECTION("stripped .symtab falls back to .dynsym + PLT/GOT")
+    {
+        for(uint16_t i = 0; i < ehdr.e_shnum; ++i)
+        {
+            const size_t off = ehdr.e_shoff + i * sizeof(Elf64_Shdr);
+            auto shdr = ReadAt<Elf64_Shdr>(bytes, off);
+            if(shdr.sh_type == SHT_SYMTAB)
+            {
+                shdr.sh_type = SHT_NULL;
+                WriteAt(bytes, off, shdr);
+            }
+        }
+        const auto image = ParseBytes(bytes, ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(image.has_value());
+        REQUIRE(image->Symbols().FindByName("puts", ElfSymbolKind::PltStub) != nullptr);
+        REQUIRE(image->Symbols().FindByName("puts", ElfSymbolKind::Import) != nullptr);
+        REQUIRE(image->Symbols().FindByName("(anonymous namespace)::sym_static_local(int)") == nullptr);
+    }
+
+    SECTION("oversized corrupt .symtab still parses .dynsym")
+    {
+        for(uint16_t i = 0; i < ehdr.e_shnum; ++i)
+        {
+            const size_t off = ehdr.e_shoff + i * sizeof(Elf64_Shdr);
+            auto shdr = ReadAt<Elf64_Shdr>(bytes, off);
+            if(shdr.sh_type == SHT_SYMTAB)
+            {
+                shdr.sh_size = 128ull * 1024 * 1024;
+                WriteAt(bytes, off, shdr);
+            }
+        }
+        const auto image = ParseBytes(bytes, ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(image.has_value());
+        REQUIRE(image->Symbols().FindByName("puts", ElfSymbolKind::Import) != nullptr);
+    }
+
+    SECTION("section-header-stripped binary (e_shoff == 0) parses via PT_DYNAMIC")
+    {
+        auto stripped = bytes;
+        auto header = ReadAt<Elf64_Ehdr>(stripped, 0);
+        header.e_shoff = 0;
+        header.e_shnum = 0;
+        header.e_shstrndx = 0;
+        WriteAt(stripped, 0, header);
+
+        const auto image = ParseBytes(stripped, ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(image.has_value());
+        REQUIRE(image->HasDynamic());
+        REQUIRE(image->Sections().empty());
+        // Even with zero exported symbols (all-zero DT_GNU_HASH buckets), GOT imports resolve!
+        REQUIRE(image->Symbols().FindByName("puts", ElfSymbolKind::Import) != nullptr);
+        REQUIRE(image->Symbols().FindByName("_Znwm", ElfSymbolKind::Import) != nullptr);
+    }
+}
+
+TEST_CASE("C API resolves symbols in two waves, formats C++/PLT/enclosing labels, and truncates safely", "[symbols][api]")
+{
+    ApiSession s(FIXTURE("symbols_target"));
+    RunSymbolsTargetToReady(s);
+
+    // Wave 1: user modules only.
+    REQUIRE(ElfBugHasPendingImages(s.dbg, true));
+    REQUIRE(ElfBugResolveImages(s.dbg, true));
+    REQUIRE_FALSE(ElfBugHasPendingImages(s.dbg, true));
+    REQUIRE(ElfBugHasPendingImages(s.dbg, false));
+
+    // User symbols are available right after wave 1.
+    const uint64_t cFuncAddr = s.Symbol("sym_c_func");
+    uint64_t resolved = 0;
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "sym_c_func", &resolved));
+    REQUIRE(resolved == cFuncAddr);
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "symbols_target:sym_c_func", &resolved));
+    REQUIRE(resolved == cFuncAddr);
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "symbols_target.sym_c_func", &resolved));
+    REQUIRE(resolved == cFuncAddr);
+
+    // Wave 2: remaining system libraries (libc, libstdc++, ld-linux).
+    REQUIRE(ElfBugResolveImages(s.dbg, false));
+    REQUIRE_FALSE(ElfBugHasPendingImages(s.dbg, false));
+    REQUIRE_FALSE(ElfBugResolveImages(s.dbg, false));
+
+    // Exact and enclosing address resolution.
+    ElfBugSymbolInfo info = {};
+    REQUIRE(ElfBugResolveAddress(s.dbg, cFuncAddr, true, true, &info));
+    REQUIRE(info.address == cFuncAddr);
+    REQUIRE(info.offset == 0);
+    REQUIRE(info.kind == ElfBugSymbol_Function);
+    REQUIRE(std::string(info.name) == "sym_c_func");
+    REQUIRE(std::string(info.decorated_name) == "sym_c_func");
+    REQUIRE(std::string(info.module_name) == "symbols_target");
+
+    REQUIRE_FALSE(ElfBugResolveAddress(s.dbg, cFuncAddr + 4, true, true, &info));
+    REQUIRE(ElfBugResolveAddress(s.dbg, cFuncAddr + 4, false, true, &info));
+    REQUIRE(info.address == cFuncAddr);
+    REQUIRE(info.offset == 4);
+    REQUIRE(std::string(info.name) == "sym_c_func");
+
+    // Nested inner label and enclosing parent walk.
+    const uint64_t outerAddr = s.Symbol("sym_outer_func");
+    const uint64_t innerAddr = Read<uintptr_t>(s, s.Symbol("sym_outer_inner_addr"));
+    const uint64_t afterInnerAddr = Read<uintptr_t>(s, s.Symbol("sym_outer_after_inner_addr"));
+    REQUIRE(ElfBugResolveAddress(s.dbg, innerAddr, true, true, &info));
+    REQUIRE(std::string(info.name) == "sym_inner_label");
+    REQUIRE(ElfBugResolveAddress(s.dbg, afterInnerAddr, false, true, &info));
+    REQUIRE(std::string(info.name) == "sym_outer_func");
+    REQUIRE(info.address == outerAddr);
+    REQUIRE(info.offset == afterInnerAddr - outerAddr);
+
+    // C++ demangling toggle and forward lookup (full signature & parameterless stem).
+    const uint64_t widgetAddr = Read<uintptr_t>(s, s.Symbol("sym_widget_fn_addr"));
+    REQUIRE(ElfBugResolveAddress(s.dbg, widgetAddr, true, true, &info));
+    REQUIRE(std::string(info.name) == "sym_ns::Widget::Compute(int) const");
+    REQUIRE(std::string(info.decorated_name) == "_ZNK6sym_ns6Widget7ComputeEi");
+
+    REQUIRE(ElfBugResolveAddress(s.dbg, widgetAddr, true, false, &info));
+    REQUIRE(std::string(info.name) == "_ZNK6sym_ns6Widget7ComputeEi");
+
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "sym_ns::Widget::Compute(int) const", &resolved));
+    REQUIRE(resolved == widgetAddr);
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "sym_ns::Widget::Compute", &resolved));
+    REQUIRE(resolved == widgetAddr);
+
+    // Very long C++ template name (> 256 bytes) still returns true and truncates cleanly.
+    const uint64_t longFnAddr = Read<uintptr_t>(s, s.Symbol("sym_long_fn_addr"));
+    REQUIRE(ElfBugResolveAddress(s.dbg, longFnAddr, true, true, &info));
+    REQUIRE(std::strlen(info.name) == ELFBUG_SYMBOL_NAME_SIZE - 1);
+    REQUIRE(std::string(info.name).starts_with("sym_ns::LongTemplateSymbol("));
+
+    // Module base and party lookups across stem, short, and full names.
+    uint64_t exeBase = 0;
+    uint64_t libcBase = 0;
+    uint64_t libcBaseShort = 0;
+    uint64_t libcBaseFull = 0;
+    uint64_t vdsoBase = 0;
+    REQUIRE(ElfBugModBaseFromName(s.dbg, "symbols_target", &exeBase));
+    REQUIRE(ElfBugModBaseFromName(s.dbg, "libc", &libcBase));
+    REQUIRE(ElfBugModBaseFromName(s.dbg, "libc.6", &libcBaseShort));
+    REQUIRE(ElfBugModBaseFromName(s.dbg, "libc.so.6", &libcBaseFull));
+    REQUIRE(libcBase == libcBaseShort);
+    REQUIRE(libcBase == libcBaseFull);
+    REQUIRE(ElfBugModBaseFromName(s.dbg, "[vdso]", &vdsoBase));
+
+    ElfBugParty party = ElfBugParty_System;
+    REQUIRE(ElfBugModPartyFromAddr(s.dbg, cFuncAddr, &party));
+    REQUIRE(party == ElfBugParty_User);
+    REQUIRE(ElfBugModPartyFromAddr(s.dbg, libcBase, &party));
+    REQUIRE(party == ElfBugParty_System);
+    REQUIRE(ElfBugModPartyFromAddr(s.dbg, vdsoBase, &party));
+    REQUIRE(party == ElfBugParty_System);
+
+    // Cross-module reverse lookup: bare "puts" resolves to defined libc function, JMP.&puts to exe PLT stub.
+    uint64_t libcPuts = 0;
+    uint64_t libcPutsShort = 0;
+    uint64_t libcPutsFull = 0;
+    uint64_t libcPutsDot = 0;
+    uint64_t barePuts = 0;
+    uint64_t pltPuts = 0;
+    uint64_t gotPuts = 0;
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "libc:puts", &libcPuts));
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "libc.6:puts", &libcPutsShort));
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "libc.so.6:puts", &libcPutsFull));
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "libc.puts", &libcPutsDot));
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "puts", &barePuts));
+    REQUIRE(libcPuts == libcPutsShort);
+    REQUIRE(libcPuts == libcPutsFull);
+    REQUIRE(libcPuts == libcPutsDot);
+    REQUIRE(barePuts == libcPuts);
+
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "JMP.&puts", &pltPuts));
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "&puts", &gotPuts));
+    uint64_t pltModBase = 0;
+    REQUIRE(ElfBugModBaseFromAddr(s.dbg, pltPuts, &pltModBase));
+    REQUIRE(pltModBase == exeBase);
+    REQUIRE(pltPuts != libcPuts);
+    REQUIRE(gotPuts != pltPuts);
+
+    // [vdso] symbols are resolved straight from tracee memory without disk I/O.
+    const auto vdsoSyms = ElfBugModuleSymbolList(s.dbg, vdsoBase, true);
+    REQUIRE_FALSE(vdsoSyms.empty());
+    REQUIRE(ElfBugResolveAddress(s.dbg, vdsoSyms.front().address, true, true, &info));
+    REQUIRE(std::string(info.module_name) == "[vdso]");
+    uint64_t vdsoLookup = 0;
+    REQUIRE(ElfBugResolveSymbol(s.dbg, ("[vdso]:" + std::string(vdsoSyms.front().decorated_name)).c_str(), &vdsoLookup));
+    REQUIRE(vdsoLookup == vdsoSyms.front().address);
+
+    // Module list and symbol enumeration count-only + partial buffer checks.
+    const auto modules = ElfBugModuleList(s.dbg);
+    REQUIRE(modules.size() >= 3);
+    REQUIRE(ElfBugGetModuleList(s.dbg, nullptr, 0) == modules.size());
+    ElfBugModuleInfo oneMod[2] = {};
+    oneMod[1].base = 0xbeef;
+    REQUIRE(ElfBugGetModuleList(s.dbg, oneMod, 1) == modules.size());
+    REQUIRE(oneMod[0].base == modules[0].base);
+    REQUIRE(oneMod[1].base == 0xbeef);
+
+    const uint32_t exeSymCount = ElfBugGetModuleSymbols(s.dbg, exeBase, true, nullptr, 0);
+    REQUIRE(exeSymCount > 10);
+    const auto exeSyms = ElfBugModuleSymbolList(s.dbg, exeBase, true);
+    REQUIRE(exeSyms.size() == exeSymCount);
+    ElfBugModuleSymbol oneSym[2] = {};
+    oneSym[1].address = 0xdead;
+    REQUIRE(ElfBugGetModuleSymbols(s.dbg, exeBase, true, oneSym, 1) == exeSymCount);
+    REQUIRE(oneSym[0].address == exeSyms[0].address);
+    REQUIRE(oneSym[1].address == 0xdead);
+
+    // Unknown symbol returns false.
+    REQUIRE_FALSE(ElfBugResolveSymbol(s.dbg, "definitely_does_not_exist_xyz", &resolved));
+}
+
+TEST_CASE("C API resolves symbols from tracee memory for section-header-stripped and deleted binaries", "[symbols][api]")
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(ELFBUG_TESTS_TARGETS_DIR) / ("elfbug_shless_" + std::to_string(getpid()));
+    const RemoveOnExit cleanup{dir};
+    fs::create_directories(dir);
+    const fs::path target = dir / "shless_target";
+
+    auto bytes = ReadFileBytes(FIXTURE("symbols_target"));
+    auto header = ReadAt<Elf64_Ehdr>(bytes, 0);
+    header.e_shoff = 0;
+    header.e_shnum = 0;
+    header.e_shstrndx = 0;
+    WriteAt(bytes, 0, header);
+    {
+        std::ofstream out(target, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    fs::permissions(target, fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec);
+
+    ApiSession s(target.string());
+    REQUIRE(s.Started());
+    REQUIRE(s.WaitForSystemBreakpoint());
+
+    // Pre-relocation stop: section-header-stripped executable resolves via PT_DYNAMIC.
+    REQUIRE(ElfBugResolveImages(s.dbg, true));
+    uint64_t gotPuts = 0;
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "&puts", &gotPuts));
+    REQUIRE(gotPuts != 0);
+
+    // Delete from disk and run past ld.so relocation; verify tracee-memory PT_DYNAMIC fallback post-relocation.
+    fs::remove(target);
+    const auto readyOff = ResolveRuntimeAddress(FIXTURE("symbols_target"), ElfBugGetPid(s.dbg), "sym_ready");
+    // Use symbols_target's link-time offset + current base (same layout since only shdr header fields were zeroed).
+    uint64_t exeBase = 0;
+    REQUIRE(ElfBugModBaseFromName(s.dbg, "shless_target", &exeBase));
+    const auto origImg = ParseBytes(ReadFileBytes(FIXTURE("symbols_target")), ElfImage::Parts::HeadersSectionsAndSymbols);
+    REQUIRE(origImg.has_value());
+    const ElfSymbol* readySym = origImg->Symbols().FindByName("sym_ready");
+    REQUIRE(readySym != nullptr);
+    const uint64_t readyAddr = exeBase + readySym->vaddr;
+    (void)readyOff;
+
+    REQUIRE(ElfBugContinue(s.dbg));
+    REQUIRE(WaitUntil([&] { return TryRead<int>(s, readyAddr).value_or(0) == 1; }));
+    REQUIRE(s.Pause());
+
+    // Read headers from tracee memory and exercise ParseFromTraceeMemory post-relocation (glibc relocated d_ptr).
+    const pid_t pid = ElfBugGetPid(s.dbg);
+    const ElfReader memRead = [pid, exeBase](const uint64_t off, void* out, const size_t size)
+    {
+        return ReadTraceeMemory(pid, exeBase + off, out, size) == static_cast<ssize_t>(size);
+    };
+    const auto headers = ElfImage::Parse(memRead, ElfImage::Parts::Headers);
+    REQUIRE(headers.has_value());
+    REQUIRE(headers->HasDynamic());
+    const auto memImg = ElfImage::ParseFromTraceeMemory(pid, exeBase, *headers);
+    REQUIRE(memImg.has_value());
+    REQUIRE(memImg->Symbols().FindByName("puts", ElfSymbolKind::Import) != nullptr);
+    REQUIRE(memImg->Symbols().FindByName("_Znwm", ElfSymbolKind::Import) != nullptr);
+}
+
+TEST_CASE("C API tracks symbols across dlopen and dlclose", "[symbols][api]")
+{
+    ApiSession s(FIXTURE("mem_map_target"));
+    RunMemMapToParked(s);
+    ElfBugResolveImages(s.dbg, false);
+
+    uint64_t addr = 0;
+    REQUIRE_FALSE(ElfBugResolveSymbol(s.dbg, "mm_gap_code", &addr));
+
+    // dlopen libmm_gap.so
+    RequestMemMap(s, "mm_load_gap", 1);
+    REQUIRE(s.Pause());
+    REQUIRE(ElfBugHasPendingImages(s.dbg, true));
+    REQUIRE(ElfBugResolveImages(s.dbg, true));
+
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "mm_gap_code", &addr));
+    REQUIRE(addr != 0);
+    uint64_t qualified = 0;
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "libmm_gap:mm_gap_code", &qualified));
+    REQUIRE(qualified == addr);
+
+    ElfBugSymbolInfo info = {};
+    REQUIRE(ElfBugResolveAddress(s.dbg, addr, true, true, &info));
+    REQUIRE(std::string(info.name) == "mm_gap_code");
+    REQUIRE(std::string(info.module_name) == "libmm_gap");
+
+    // dlclose libmm_gap.so
+    RequestMemMap(s, "mm_load_gap", 4);
+    REQUIRE(s.Pause());
+    REQUIRE_FALSE(ElfBugResolveSymbol(s.dbg, "mm_gap_code", &addr));
+}
+
+TEST_CASE("C API symbol functions handle null and inactive debuggers safely", "[symbols][api]")
+{
+    uint64_t addr = 0;
+    ElfBugParty party = ElfBugParty_User;
+    ElfBugSymbolInfo info = {};
+
+    REQUIRE_FALSE(ElfBugHasPendingImages(nullptr, false));
+    REQUIRE_FALSE(ElfBugResolveImages(nullptr, false));
+    REQUIRE_FALSE(ElfBugModBaseFromName(nullptr, "libc", &addr));
+    REQUIRE_FALSE(ElfBugModPartyFromAddr(nullptr, 0x1000, &party));
+    REQUIRE_FALSE(ElfBugResolveAddress(nullptr, 0x1000, true, true, &info));
+    REQUIRE_FALSE(ElfBugResolveSymbol(nullptr, "main", &addr));
+    REQUIRE(ElfBugGetModuleList(nullptr, nullptr, 0) == 0);
+    REQUIRE(ElfBugGetModuleSymbols(nullptr, 0x1000, true, nullptr, 0) == 0);
+
+    ElfBugDebugger* idle = ElfBugCreate(nullptr);
+    REQUIRE(idle != nullptr);
+    REQUIRE_FALSE(ElfBugHasPendingImages(idle, false));
+    REQUIRE_FALSE(ElfBugResolveImages(idle, false));
+    REQUIRE_FALSE(ElfBugModBaseFromName(idle, nullptr, &addr));
+    REQUIRE_FALSE(ElfBugModBaseFromName(idle, "libc", nullptr));
+    REQUIRE_FALSE(ElfBugModPartyFromAddr(idle, 0x1000, nullptr));
+    REQUIRE_FALSE(ElfBugResolveAddress(idle, 0x1000, true, true, nullptr));
+    REQUIRE_FALSE(ElfBugResolveSymbol(idle, nullptr, &addr));
+    REQUIRE_FALSE(ElfBugResolveSymbol(idle, "main", nullptr));
+    REQUIRE(ElfBugGetModuleList(idle, nullptr, 0) == 0);
+    REQUIRE(ElfBugGetModuleSymbols(idle, 0x1000, true, nullptr, 0) == 0);
+    ElfBugDestroy(idle);
+}

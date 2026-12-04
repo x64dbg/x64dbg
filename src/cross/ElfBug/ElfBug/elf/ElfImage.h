@@ -1,9 +1,10 @@
 #pragma once
 
+#include <ElfBug/elf/ElfSymbols.h>
+#include <sys/types.h>
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -39,10 +40,8 @@ namespace ElfBug
         std::string name;
         uint64_t addr = 0;
         uint64_t size = 0;
+        uint64_t flags = 0;
     };
-
-    // Reads at a file offset. A reader over tracee memory adds the image base, which only holds where the file is mapped linearly.
-    using ElfReader = std::function<bool(uint64_t offset, void* buffer, size_t size)>;
 
     class ElfImage
     {
@@ -51,12 +50,16 @@ namespace ElfBug
         {
             Headers,
             HeadersAndSections,
+            HeadersSectionsAndSymbols,
         };
 
         static std::optional<ElfImage> Parse(const ElfReader & read, Parts parts);
+        static std::optional<ElfImage> ParseFromTraceeMemory(pid_t pid, uint64_t bias, const ElfImage & headers);
 
         [[nodiscard]] const std::vector<ElfSegment> & Segments() const { return mSegments; }
         [[nodiscard]] const std::vector<ElfSection> & Sections() const { return mSections; }
+        [[nodiscard]] const ElfSymbolTable & Symbols() const { return mSymbols; }
+        [[nodiscard]] bool HasDynamic() const { return mHasDynamic; }
         [[nodiscard]] std::span<const std::byte> HeaderBytes() const { return mHeaderBytes; }
         [[nodiscard]] bool SameHeaders(const ElfImage & other) const { return mHeaderBytes == other.mHeaderBytes; }
         [[nodiscard]] std::optional<uint64_t> LoadBias(uint64_t mappingStart, uint64_t mappingOffset) const;
@@ -64,8 +67,12 @@ namespace ElfBug
 
     private:
         uint16_t mType = 0;
+        uint64_t mDynamicVaddr = 0;
+        uint64_t mDynamicSize = 0;
+        bool mHasDynamic = false;
         std::vector<ElfSegment> mSegments;
         std::vector<ElfSection> mSections;
         std::vector<std::byte> mHeaderBytes;
+        ElfSymbolTable mSymbols;
     };
 }

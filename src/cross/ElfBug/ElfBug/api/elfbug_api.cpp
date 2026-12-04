@@ -75,6 +75,65 @@ namespace
         }
     }
 
+    ElfBugParty toApiParty(const ElfBug::Party party)
+    {
+        return party == ElfBug::Party::System ? ElfBugParty_System : ElfBugParty_User;
+    }
+
+    ElfBugSymbolKind toApiSymbolKind(const ElfBug::ElfSymbolKind kind)
+    {
+        switch(kind)
+        {
+        case ElfBug::ElfSymbolKind::Function:
+            return ElfBugSymbol_Function;
+        case ElfBug::ElfSymbolKind::Object:
+            return ElfBugSymbol_Object;
+        case ElfBug::ElfSymbolKind::PltStub:
+            return ElfBugSymbol_PltStub;
+        case ElfBug::ElfSymbolKind::Import:
+            return ElfBugSymbol_Import;
+        case ElfBug::ElfSymbolKind::Other:
+        default:
+            return ElfBugSymbol_Other;
+        }
+    }
+
+    ElfBugSymbolInfo toApiSymbolInfo(const ElfBug::ResolvedSymbol & sym)
+    {
+        ElfBugSymbolInfo info = {};
+        info.address = sym.address;
+        info.size = sym.size;
+        info.offset = sym.offset;
+        info.kind = toApiSymbolKind(sym.kind);
+        copyString(info.name, sizeof(info.name), sym.name);
+        copyString(info.decorated_name, sizeof(info.decorated_name), sym.decoratedName);
+        copyString(info.module_name, sizeof(info.module_name), sym.moduleName);
+        return info;
+    }
+
+    ElfBugModuleInfo toApiModuleInfo(const ElfBug::ModuleInfo & mod)
+    {
+        ElfBugModuleInfo info = {};
+        info.base = mod.base;
+        info.size = mod.size;
+        info.party = toApiParty(mod.party);
+        info.symbol_count = mod.symbolCount;
+        copyString(info.name, sizeof(info.name), mod.name);
+        copyString(info.path, sizeof(info.path), mod.path);
+        return info;
+    }
+
+    ElfBugModuleSymbol toApiModuleSymbol(const ElfBug::ModuleSymbol & sym)
+    {
+        ElfBugModuleSymbol info = {};
+        info.address = sym.address;
+        info.size = sym.size;
+        info.kind = toApiSymbolKind(sym.kind);
+        copyString(info.name, sizeof(info.name), sym.name);
+        copyString(info.decorated_name, sizeof(info.decorated_name), sym.decoratedName);
+        return info;
+    }
+
     ElfBugMemoryPage toApiPage(const ElfBug::MemoryPage & row)
     {
         ElfBugMemoryPage page = {};
@@ -82,7 +141,7 @@ namespace
         page.size = row.size;
         page.module_base = row.moduleBase;
         page.type = toApiRegionType(row.type);
-        page.party = row.party == ElfBug::Party::System ? ElfBugParty_System : ElfBugParty_User;
+        page.party = toApiParty(row.party);
         copyString(page.perms, sizeof(page.perms), row.perms);
         copyString(page.section, sizeof(page.section), row.section);
         copyString(page.sections, sizeof(page.sections), row.sections);
@@ -492,6 +551,86 @@ extern "C" {
 
         copyString(buf, bufSize, name);
         return true;
+    }
+
+    bool ElfBugModBaseFromName(const ElfBugDebugger* dbg, const char* name, uint64_t* base)
+    {
+        if(!dbg || !name || !base)
+            return false;
+        return dbg->ModBaseFromName(name, *base);
+    }
+
+    bool ElfBugModPartyFromAddr(const ElfBugDebugger* dbg, const uint64_t addr, ElfBugParty* party)
+    {
+        if(!dbg || !party)
+            return false;
+        const auto found = dbg->ModParty(addr);
+        if(!found)
+            return false;
+        *party = toApiParty(*found);
+        return true;
+    }
+
+    bool ElfBugHasPendingImages(const ElfBugDebugger* dbg, const bool userOnly)
+    {
+        return dbg && dbg->HasPendingImages(userOnly);
+    }
+
+    bool ElfBugResolveImages(const ElfBugDebugger* dbg, const bool userOnly)
+    {
+        return dbg && dbg->ResolveImages(userOnly);
+    }
+
+    bool ElfBugResolveAddress(const ElfBugDebugger* dbg, const uint64_t addr,
+                              const bool exactOnly, const bool undecorate, ElfBugSymbolInfo* out)
+    {
+        if(!dbg || !out)
+            return false;
+        const auto resolved = dbg->ResolveAddress(addr, exactOnly, undecorate);
+        if(!resolved)
+            return false;
+        *out = toApiSymbolInfo(*resolved);
+        return true;
+    }
+
+    bool ElfBugResolveSymbol(const ElfBugDebugger* dbg, const char* expr, uint64_t* outAddr)
+    {
+        if(!dbg || !expr || !outAddr)
+            return false;
+        const auto resolved = dbg->ResolveSymbol(expr);
+        if(!resolved)
+            return false;
+        *outAddr = *resolved;
+        return true;
+    }
+
+    uint32_t ElfBugGetModuleList(const ElfBugDebugger* dbg, ElfBugModuleInfo* list, const uint32_t capacity)
+    {
+        if(!dbg)
+            return 0;
+        if(!list || capacity == 0)
+            return static_cast<uint32_t>(dbg->ModuleCount());
+        const auto modules = dbg->Modules();
+        const auto count = static_cast<uint32_t>(modules.size());
+        const uint32_t n = std::min(count, capacity);
+        for(uint32_t i = 0; i < n; ++i)
+            list[i] = toApiModuleInfo(modules[i]);
+        return count;
+    }
+
+    uint32_t ElfBugGetModuleSymbols(const ElfBugDebugger* dbg, const uint64_t modBase,
+                                    const bool undecorate, ElfBugModuleSymbol* list, const uint32_t capacity)
+    {
+        if(!dbg)
+            return 0;
+        if(!list || capacity == 0)
+            return static_cast<uint32_t>(dbg->ModuleSymbolCount(modBase));
+        const auto symbols = dbg->ModuleSymbols(modBase, undecorate);
+        const auto count = static_cast<uint32_t>(symbols.size());
+        const uint32_t n = std::min(count, capacity);
+        for(uint32_t i = 0; i < n; ++i)
+            list[i] = toApiModuleSymbol(symbols[i]);
+        return count;
     }
 
     bool ElfBugSetBreakpoint(ElfBugDebugger* dbg, const uint64_t addr)

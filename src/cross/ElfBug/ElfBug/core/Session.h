@@ -9,7 +9,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
+#include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -51,6 +54,17 @@ namespace ElfBug
         [[nodiscard]] bool IsValidPtr(uint64_t addr) const;
         bool ModBase(uint64_t addr, uint64_t & base) const;
         bool ModName(uint64_t addr, std::string & name, bool extension) const;
+        bool ModBaseFromName(std::string_view name, uint64_t & base) const;
+        [[nodiscard]] std::optional<Party> ModParty(uint64_t addr) const;
+
+        [[nodiscard]] bool HasPendingImages(bool userOnly = false) const;
+        bool ResolveImages(bool userOnly = false) const;
+        [[nodiscard]] std::optional<ResolvedSymbol> ResolveAddress(uint64_t addr, bool exactOnly, bool undecorate) const;
+        [[nodiscard]] std::optional<uint64_t> ResolveSymbol(std::string_view expr) const;
+        [[nodiscard]] size_t ModuleCount() const;
+        [[nodiscard]] std::vector<ModuleInfo> Modules() const;
+        [[nodiscard]] size_t ModuleSymbolCount(uint64_t modBase) const;
+        [[nodiscard]] std::vector<ModuleSymbol> ModuleSymbols(uint64_t modBase, bool undecorate) const;
 
         [[nodiscard]] size_t ThreadCount() const;
         [[nodiscard]] std::vector<ThreadSnapshot> Threads() const;
@@ -103,13 +117,12 @@ namespace ElfBug
 
         void refreshThreadList(bool withRegisters);
         void snapshotStop(bool withRegisters);
-        void resolveImages() const;
         void clearSessionSnapshot();
 
         std::atomic<bool> mActive{false};
         std::atomic<pid_t> mActivePid{0};
 
-        mutable std::mutex mMapMutex;
+        mutable std::shared_mutex mMapMutex;
         mutable MemoryMap mMemoryMap;
         // The last stop's stack and TLS anchors, which label rebuilds while the target runs.
         std::vector<ThreadPointers> mThreadPointers;

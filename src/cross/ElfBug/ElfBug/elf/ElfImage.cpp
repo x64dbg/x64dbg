@@ -1,7 +1,9 @@
 #include <ElfBug/elf/ElfImage.h>
+#include <ElfBug/process/TraceeMemory.h>
 #include <elf.h>
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace ElfBug
 {
@@ -12,7 +14,14 @@ namespace ElfBug
         constexpr uint64_t kMaxNameTable = 1024 * 1024;
         constexpr size_t kMaxNameBytes = 1024 * 1024;
 
-        std::vector<ElfSection> readSections(const ElfReader & read, const Elf64_Ehdr & header)
+        struct ParsedSections
+        {
+            std::vector<ElfSection> sections;
+            std::vector<Elf64_Shdr> rawHeaders;
+            std::string shstrtab;
+        };
+
+        ParsedSections readSections(const ElfReader & read, const Elf64_Ehdr & header)
         {
             if(header.e_shoff == 0 || header.e_shentsize != sizeof(Elf64_Shdr))
                 return {};
@@ -65,13 +74,13 @@ namespace ElfBug
                 if(!nameEnd)
                     return {};
                 nameBytes += static_cast<size_t>(nameEnd - name);
-                sections.push_back({std::string(name, nameEnd), section.sh_addr, section.sh_size});
+                sections.push_back({std::string(name, nameEnd), section.sh_addr, section.sh_size, section.sh_flags});
             }
             std::sort(sections.begin(), sections.end(), [](const ElfSection & a, const ElfSection & b)
             {
                 return a.addr < b.addr;
             });
-            return sections;
+            return {std::move(sections), std::move(headers), std::move(table)};
         }
     }
 
@@ -99,6 +108,13 @@ namespace ElfBug
         image.mHeaderBytes.insert(image.mHeaderBytes.end(), programBytes, programBytes + programs.size() * sizeof(Elf64_Phdr));
         for(const auto & program : programs)
         {
+            if(program.p_type == PT_DYNAMIC)
+            {
+                image.mDynamicVaddr = program.p_vaddr;
+                image.mDynamicSize = program.p_memsz != 0 ? program.p_memsz : program.p_filesz;
+                image.mHasDynamic = true;
+                continue;
+            }
             if(program.p_type != PT_LOAD)
                 continue;
             const ElfSegment segment{program.p_vaddr, program.p_memsz, program.p_offset, program.p_filesz, program.p_flags};
@@ -106,8 +122,45 @@ namespace ElfBug
                 return std::nullopt;
             image.mSegments.push_back(segment);
         }
-        if(parts == Parts::HeadersAndSections)
-            image.mSections = readSections(read, header);
+        if(parts == Parts::HeadersAndSections || parts == Parts::HeadersSectionsAndSymbols)
+        {
+            auto parsed = readSections(read, header);
+            image.mSections = std::move(parsed.sections);
+            if(parts == Parts::HeadersSectionsAndSymbols)
+            {
+                if(!parsed.rawHeaders.empty())
+                    image.mSymbols = ElfSymbolTable::ParseFromSections(read, parsed.rawHeaders, parsed.shstrtab);
+                else if(image.mHasDynamic)
+                    image.mSymbols = ElfSymbolTable::ParseFromDynamic(read, image.mDynamicVaddr, image.mDynamicSize,
+                                     0, image.mSegments, false);
+            }
+        }
+        return image;
+    }
+
+    std::optional<ElfImage> ElfImage::ParseFromTraceeMemory(const pid_t pid, const uint64_t bias, const ElfImage & headers)
+    {
+        if(pid <= 0 || !headers.mHasDynamic)
+            return std::nullopt;
+
+        const ElfReader read = [pid](const uint64_t addr, void* buffer, const size_t size)
+        {
+            return ReadTraceeMemory(pid, addr, buffer, size) == static_cast<ssize_t>(size);
+        };
+        ElfSymbolTable symbols = ElfSymbolTable::ParseFromDynamic(
+                                     read, headers.mDynamicVaddr, headers.mDynamicSize,
+                                     bias, headers.mSegments, true);
+        if(symbols.Empty())
+            return std::nullopt;
+
+        ElfImage image;
+        image.mType = headers.mType;
+        image.mSegments = headers.mSegments;
+        image.mHeaderBytes = headers.mHeaderBytes;
+        image.mDynamicVaddr = headers.mDynamicVaddr;
+        image.mDynamicSize = headers.mDynamicSize;
+        image.mHasDynamic = headers.mHasDynamic;
+        image.mSymbols = std::move(symbols);
         return image;
     }
 

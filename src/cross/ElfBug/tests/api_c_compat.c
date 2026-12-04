@@ -10,5 +10,12 @@ int elfbug_api_compiles_as_c(void)
     ElfBugBreakpointInfo bp = {0};
     bp.type = bpType;
     ElfBugSignalFilter filter = {0};
-    return (int)sizeof(info) + (int)sizeof(callbacks) + (int)sizeof(page) + (int)sizeof(bp) + (int)sizeof(filter) + (int)bp.type;
+    ElfBugSymbolKind symKind = ElfBugSymbol_PltStub;
+    ElfBugSymbolInfo sym = {0};
+    sym.kind = symKind;
+    ElfBugModuleInfo mod = {0};
+    ElfBugModuleSymbol modSym = {0};
+    return (int)sizeof(info) + (int)sizeof(callbacks) + (int)sizeof(page) + (int)sizeof(bp) +
+           (int)sizeof(filter) + (int)sizeof(sym) + (int)sizeof(mod) + (int)sizeof(modSym) +
+           (int)bp.type + (int)sym.kind;
 }

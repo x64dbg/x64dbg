@@ -21,6 +21,7 @@ namespace ElfBug
         // The main program, so /proc/<pid>/exe can open it without root.
         bool mainProgram = false;
         std::shared_ptr<const ElfImage> headers;
+        uint64_t bias = 0;
     };
 
     struct ResolvedImage

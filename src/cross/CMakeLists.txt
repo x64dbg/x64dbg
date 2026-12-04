@@ -276,6 +276,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
 		"ElfBug/ElfBug/elf/ElfImage.h"
 		"ElfBug/ElfBug/elf/ElfImageCache.cpp"
 		"ElfBug/ElfBug/elf/ElfImageCache.h"
+		"ElfBug/ElfBug/elf/ElfSymbols.cpp"
+		"ElfBug/ElfBug/elf/ElfSymbols.h"
 		"ElfBug/ElfBug/process/MemoryMap.cpp"
 		"ElfBug/ElfBug/process/MemoryMap.h"
 		"ElfBug/ElfBug/process/ProcFs.cpp"

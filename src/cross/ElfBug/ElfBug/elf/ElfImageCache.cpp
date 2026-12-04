@@ -43,7 +43,7 @@ namespace ElfBug
             {
                 return readFully(fd, buffer, size, offset);
             };
-            auto image = ElfImage::Parse(read, ElfImage::Parts::HeadersAndSections);
+            auto image = ElfImage::Parse(read, ElfImage::Parts::HeadersSectionsAndSymbols);
             return image ? std::make_shared<const ElfImage>(std::move(*image)) : nullptr;
         }
 
@@ -51,6 +51,11 @@ namespace ElfBug
         {
             struct stat info = {};
             return fstat(fd, &info) == 0 && info.st_ino == file.ino;
+        }
+
+        bool matches(const ElfImage & image, const ImageRequest & request)
+        {
+            return request.headers && image.SameHeaders(*request.headers);
         }
 
         ResolvedImage openImage(const pid_t pid, const ImageRequest & request, bool & mapFilesDenied)
@@ -87,12 +92,17 @@ namespace ElfBug
                 result.image = parseFile(fd);
                 close(fd);
             }
+            // Fall back to reading PT_DYNAMIC symbols from tracee memory for unopenable/deleted/replaced modules.
+            const bool usableDiskImage = result.image && (!request.headers || result.exact || matches(*result.image, request));
+            if(!usableDiskImage && request.headers && request.headers->HasDynamic() && request.start != 0)
+            {
+                if(auto memImage = ElfImage::ParseFromTraceeMemory(pid, request.bias, *request.headers))
+                {
+                    result.image = std::make_shared<const ElfImage>(std::move(*memImage));
+                    result.exact = true;
+                }
+            }
             return result;
-        }
-
-        bool matches(const ElfImage & image, const ImageRequest & request)
-        {
-            return request.headers && image.SameHeaders(*request.headers);
         }
     }
 
