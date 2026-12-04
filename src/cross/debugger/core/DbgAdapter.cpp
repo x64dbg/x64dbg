@@ -853,7 +853,9 @@ void DbgAdapter::refreshMemoryMap()
                                     !std::equal(curModules.begin(), curModules.end(), prevModules.begin(),
                                                 [](const ElfBugModuleInfo & a, const ElfBugModuleInfo & b)
         {
-            return a.base == b.base && a.symbol_count == b.symbol_count && std::strcmp(a.path, b.path) == 0;
+            return a.base == b.base && a.size == b.size && a.party == b.party &&
+                   a.symbol_count == b.symbol_count &&
+                   std::strcmp(a.name, b.name) == 0 && std::strcmp(a.path, b.path) == 0;
         });
         if(modulesChanged)
             emit symbolsUpdated();

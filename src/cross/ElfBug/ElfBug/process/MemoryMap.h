@@ -141,13 +141,10 @@ namespace ElfBug
         [[nodiscard]] const std::vector<MemoryModule> & Modules() const { return mModules; }
         [[nodiscard]] std::vector<MemoryPage> Pages(bool sectionView) const;
 
-        [[nodiscard]] std::optional<ResolvedSymbol> ResolveAddress(uint64_t addr, bool exactOnly, bool undecorate) const;
-        [[nodiscard]] std::optional<uint64_t> ResolveSymbol(std::string_view expr) const;
         [[nodiscard]] bool ModBaseFromName(std::string_view name, uint64_t & base) const;
         [[nodiscard]] std::optional<Party> ModParty(uint64_t addr) const;
         [[nodiscard]] std::vector<ModuleInfo> ModuleList() const;
         [[nodiscard]] size_t ModuleSymbolCount(uint64_t modBase) const;
-        [[nodiscard]] std::vector<ModuleSymbol> ModuleSymbols(uint64_t modBase, bool undecorate) const;
 
         // Lock-free formatting/lookup helpers operating on snapshotted immutable images or module lists.
         [[nodiscard]] static std::optional<ResolvedSymbol> ResolveAddressInModule(const ElfImage & image,

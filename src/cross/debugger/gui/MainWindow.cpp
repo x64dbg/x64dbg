@@ -380,6 +380,7 @@ void MainWindow::setupMenus()
     const auto actionSymbols = menuView->addAction(DIcon("pdb"), tr("&Symbols"), this, [this]
     {
         mTabWidget->setCurrentWidget(mSymbolView);
+        mSymbolView->focusModuleList();
     });
     actionSymbols->setShortcut(ConfigShortcut("ViewModules"));
     const auto actionThreads = menuView->addAction(DIcon("arrow-threads"), tr("&Threads"), this, [this]

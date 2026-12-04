@@ -478,11 +478,6 @@ namespace ElfBug
             return {symExpr, std::nullopt};
         }
 
-        bool isSyntheticKind(const ElfSymbolKind kind)
-        {
-            return kind == ElfSymbolKind::PltStub || kind == ElfSymbolKind::Import;
-        }
-
         std::optional<uint64_t> lookupSymbolInModule(const MemoryModule & module, const ParsedSymbolQuery & query)
         {
             if(!module.image || query.name.empty())
@@ -698,16 +693,6 @@ namespace ElfBug
         return out;
     }
 
-    std::optional<ResolvedSymbol> MemoryMap::ResolveAddress(const uint64_t addr,
-            const bool exactOnly,
-            const bool undecorate) const
-    {
-        const MemoryModule* module = FindModule(addr);
-        if(!module || !module->image)
-            return std::nullopt;
-        return ResolveAddressInModule(*module->image, module->bias, module->ShortName(), addr, exactOnly, undecorate);
-    }
-
     std::optional<uint64_t> MemoryMap::ResolveSymbolInModules(const std::vector<MemoryModule> & modules,
             const std::string_view expr)
     {
@@ -716,6 +701,7 @@ namespace ElfBug
             return std::nullopt;
 
         // 1. Explicit module:symbol (single ':' at depth 0, not part of C++ '::' or '[abi:cxx11]').
+        // Check all matching modules in priority order (exact before case-insensitive, then search rank).
         const size_t colon = findSingleColon(trimmed);
         if(colon != std::string_view::npos)
         {
@@ -723,18 +709,35 @@ namespace ElfBug
             const std::string_view symPart = trimWhitespace(trimmed.substr(colon + 1));
             if(!modPart.empty() && !symPart.empty())
             {
-                if(const MemoryModule* mod = findModuleByNameIn(modules, modPart))
-                    return lookupSymbolInModule(*mod, parseSymbolQuery(symPart));
+                const ParsedSymbolQuery query = parseSymbolQuery(symPart);
+                for(const bool caseInsensitive : {false, true})
+                {
+                    for(const int rank : {0, 1, 2})
+                    {
+                        for(const auto & mod : modules)
+                        {
+                            if(moduleSearchRank(mod) != rank || !moduleMatchesName(mod, modPart, caseInsensitive))
+                                continue;
+                            if(const auto resolved = lookupSymbolInModule(mod, query))
+                                return resolved;
+                        }
+                    }
+                }
                 return std::nullopt;
             }
         }
 
-        // 2. module.symbol (longest loaded module name prefix followed by '.').
+        // 2. module.symbol (matching loaded module name prefixes followed by '.', longest/exact/rank first).
         if(!trimmed.starts_with("JMP.&") && !trimmed.starts_with('&'))
         {
-            const MemoryModule* matchedMod = nullptr;
-            size_t matchedLen = 0;
-            bool matchedExact = false;
+            struct PrefixMatch
+            {
+                const MemoryModule* mod;
+                size_t len;
+                bool exact;
+                int rank;
+            };
+            std::vector<PrefixMatch> candidates;
 
             auto considerPrefix = [&](const MemoryModule & mod, const std::string_view candidate, const bool exact)
             {
@@ -742,18 +745,8 @@ namespace ElfBug
                     return;
                 const std::string_view head = trimmed.substr(0, candidate.size());
                 const bool ok = exact ? (head == candidate) : asciiEqualIgnoreCase(head, candidate);
-                if(!ok)
-                    return;
-                if(!matchedMod ||
-                        candidate.size() > matchedLen ||
-                        (candidate.size() == matchedLen && exact && !matchedExact) ||
-                        (candidate.size() == matchedLen && exact == matchedExact &&
-                         moduleSearchRank(mod) < moduleSearchRank(*matchedMod)))
-                {
-                    matchedMod = &mod;
-                    matchedLen = candidate.size();
-                    matchedExact = exact;
-                }
+                if(ok)
+                    candidates.push_back({&mod, candidate.size(), exact, moduleSearchRank(mod)});
             };
 
             for(const auto & mod : modules)
@@ -769,10 +762,19 @@ namespace ElfBug
                 }
             }
 
-            if(matchedMod)
+            std::stable_sort(candidates.begin(), candidates.end(), [](const PrefixMatch & a, const PrefixMatch & b)
             {
-                const std::string_view symPart = trimWhitespace(trimmed.substr(matchedLen + 1));
-                if(const auto resolved = lookupSymbolInModule(*matchedMod, parseSymbolQuery(symPart)))
+                if(a.len != b.len)
+                    return a.len > b.len;
+                if(a.exact != b.exact)
+                    return a.exact;
+                return a.rank < b.rank;
+            });
+
+            for(const auto & match : candidates)
+            {
+                const std::string_view symPart = trimWhitespace(trimmed.substr(match.len + 1));
+                if(const auto resolved = lookupSymbolInModule(*match.mod, parseSymbolQuery(symPart)))
                     return resolved;
             }
         }
@@ -794,18 +796,13 @@ namespace ElfBug
                 if(!sym)
                     continue;
                 const uint64_t runtimeAddr = mod.bias + sym->vaddr;
-                if(query.requiredKind.has_value() || !isSyntheticKind(sym->kind))
+                if(query.requiredKind.has_value() || !IsSyntheticSymbolKind(sym->kind))
                     return runtimeAddr;
                 if(!syntheticFallback)
                     syntheticFallback = runtimeAddr;
             }
         }
         return syntheticFallback;
-    }
-
-    std::optional<uint64_t> MemoryMap::ResolveSymbol(const std::string_view expr) const
-    {
-        return ResolveSymbolInModules(mModules, expr);
     }
 
     bool MemoryMap::ModBaseFromName(const std::string_view name, uint64_t & base) const
@@ -876,16 +873,5 @@ namespace ElfBug
             out.push_back(std::move(entry));
         }
         return out;
-    }
-
-    std::vector<ModuleSymbol> MemoryMap::ModuleSymbols(const uint64_t modBase, const bool undecorate) const
-    {
-        for(const auto & mod : mModules)
-        {
-            if(mod.base != modBase)
-                continue;
-            return mod.image ? FormatModuleSymbols(*mod.image, mod.bias, undecorate) : std::vector<ModuleSymbol> {};
-        }
-        return {};
     }
 }

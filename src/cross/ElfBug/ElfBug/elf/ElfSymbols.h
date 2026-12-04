@@ -25,6 +25,11 @@ namespace ElfBug
         Other,
     };
 
+    inline bool IsSyntheticSymbolKind(const ElfSymbolKind kind)
+    {
+        return kind == ElfSymbolKind::PltStub || kind == ElfSymbolKind::Import;
+    }
+
     struct ElfSymbol
     {
         uint64_t vaddr = 0;         // link-time VA; runtime VA = module.bias + vaddr

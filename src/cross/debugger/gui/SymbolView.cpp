@@ -6,11 +6,14 @@
 #include <Gui/DisassemblyPopup.h>
 #include <MiscUtil.h>
 #include <QAction>
+#include <QCheckBox>
 #include <QCoreApplication>
 #include <QEvent>
 #include <QLineEdit>
 #include <QMenu>
 #include <QSplitter>
+#include <QThread>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <StringUtil.h>
 #include <algorithm>
@@ -38,8 +41,16 @@ namespace
 
     void clampTableOffset(AbstractStdTable* table)
     {
-        if(table->getRowCount() == 0 || table->getTableOffset() >= table->getRowCount())
+        const duint rowCount = table->getRowCount();
+        if(rowCount == 0)
+        {
             table->setTableOffset(0);
+            return;
+        }
+        const duint viewable = table->getViewableRowsCount();
+        const duint maxOffset = (viewable > 0 && rowCount > viewable) ? (rowCount - viewable + 1) : 0;
+        if(table->getTableOffset() > maxOffset)
+            table->setTableOffset(maxOffset);
     }
 
     void resetTable(StdTable* table)
@@ -48,6 +59,65 @@ namespace
         table->setSingleSelection(0);
         table->setTableOffset(0);
         table->reloadData();
+    }
+
+    void stopSearchTimers(SearchListView* view)
+    {
+        for(auto* timer : view->findChildren<QTimer*>())
+            timer->stop();
+    }
+
+    void unlockSearchBox(SearchListView* view)
+    {
+        if(!view->isSearchBoxLocked())
+            return;
+        for(auto* check : view->findChildren<QCheckBox*>())
+        {
+            if(!check->isTristate() && check->isChecked())
+                check->setChecked(false);
+        }
+    }
+
+    template<typename Selection>
+    void remapSelectionAfterSort(Selection & selection, const std::vector<size_t> & index)
+    {
+        const size_t n = index.size();
+        if(selection.firstSelectedIndex >= n)
+            return;
+
+        std::vector<duint> inv(n);
+        for(size_t i = 0; i < n; ++i)
+            inv[index[i]] = static_cast<duint>(i);
+
+        const duint newFirst = inv[selection.firstSelectedIndex];
+        const duint lo = std::min(selection.fromIndex, selection.toIndex);
+        const duint hi = std::max(selection.fromIndex, selection.toIndex);
+        if(lo == hi || hi >= n)
+        {
+            selection.firstSelectedIndex = newFirst;
+            selection.fromIndex = newFirst;
+            selection.toIndex = newFirst;
+            return;
+        }
+
+        duint newMin = inv[lo];
+        duint newMax = inv[lo];
+        for(duint r = lo + 1; r <= hi; ++r)
+        {
+            newMin = std::min(newMin, inv[r]);
+            newMax = std::max(newMax, inv[r]);
+        }
+        selection.firstSelectedIndex = newFirst;
+        if(newMax - newMin == hi - lo)
+        {
+            selection.fromIndex = newMin;
+            selection.toIndex = newMax;
+        }
+        else
+        {
+            selection.fromIndex = newFirst;
+            selection.toIndex = newFirst;
+        }
     }
 
     class ModuleTable final : public StdIconTable
@@ -93,17 +163,32 @@ namespace
         {
             if(column >= mColumnSortFunctions.size() || mData.size() < 2)
                 return;
+
             const auto & sortFn = mColumnSortFunctions[column];
+            auto rowLess = [column, ascending, &sortFn](const std::vector<CellData> & a,
+                           const std::vector<CellData> & b) -> bool
+            {
+                if(column == ColModBase || column == ColModSymbols)
+                {
+                    return ascending
+                    ? a[column].userdata < b[column].userdata
+                    : b[column].userdata < a[column].userdata;
+                }
+                return ascending
+                ? sortFn(a[column].text, b[column].text)
+                : sortFn(b[column].text, a[column].text);
+            };
+            if(std::is_sorted(mData.begin(), mData.end(), rowLess))
+                return;
+
             std::vector<size_t> index(mData.size());
             for(size_t i = 0; i < index.size(); ++i)
                 index[i] = i;
-            std::stable_sort(index.begin(), index.end(),
-                             [column, ascending, this, &sortFn](const size_t a, const size_t b)
+            std::stable_sort(index.begin(), index.end(), [this, &rowLess](const size_t a, const size_t b)
             {
-                const QString & aText = mData[a][column].text;
-                const QString & bText = mData[b][column].text;
-                return ascending ? sortFn(aText, bText) : sortFn(bText, aText);
+                return rowLess(mData[a], mData[b]);
             });
+
             auto prevData = std::move(mData);
             auto prevIcons = std::move(mIcon);
             mData.resize(index.size());
@@ -113,6 +198,7 @@ namespace
                 mData[i] = std::move(prevData[index[i]]);
                 mIcon[i] = std::move(prevIcons[index[i]]);
             }
+            remapSelectionAfterSort(mSelection, index);
         }
 
     private:
@@ -137,15 +223,48 @@ namespace
         {
             if(column >= mColumnSortFunctions.size() || mData.size() < 2)
                 return;
+
             const auto & sortFn = mColumnSortFunctions[column];
-            std::stable_sort(mData.begin(), mData.end(),
-                             [column, ascending, &sortFn](const std::vector<CellData> & a,
-                                     const std::vector<CellData> & b)
+            auto rowLess = [column, ascending, &sortFn](const std::vector<CellData> & a,
+                           const std::vector<CellData> & b) -> bool
             {
+                if(column == ColSymAddress)
+                {
+                    return ascending
+                    ? a[column].userdata < b[column].userdata
+                    : b[column].userdata < a[column].userdata;
+                }
                 return ascending
-                       ? sortFn(a[column].text, b[column].text)
-                       : sortFn(b[column].text, a[column].text);
+                ? sortFn(a[column].text, b[column].text)
+                : sortFn(b[column].text, a[column].text);
+            };
+            if(std::is_sorted(mData.begin(), mData.end(), rowLess))
+                return;
+
+            std::vector<size_t> index(mData.size());
+            for(size_t i = 0; i < index.size(); ++i)
+                index[i] = i;
+            std::stable_sort(index.begin(), index.end(), [this, &rowLess](const size_t a, const size_t b)
+            {
+                return rowLess(mData[a], mData[b]);
             });
+
+            auto prevData = std::move(mData);
+            mData.resize(index.size());
+            for(size_t i = 0; i < index.size(); ++i)
+                mData[i] = std::move(prevData[index[i]]);
+            remapSelectionAfterSort(mSelection, index);
+        }
+
+    protected:
+        duint getAddressForPosition(const int x, const int y) override
+        {
+            if(getColumnIndexFromX(x) != ColSymAddress)
+                return 0;
+            const duint row = getTableOffset() + getIndexOffsetFromY(transY(y));
+            if(row >= getRowCount())
+                return 0;
+            return getCellUserdata(row, ColSymAddress);
         }
     };
 
@@ -200,27 +319,51 @@ namespace
     }
 
     // Prefer the module's first executable segment when following a module in Disassembly,
-    // since ELF load bases typically begin with the read-only ELF header.
-    duint moduleCodeAddress(DbgAdapter* adapter, const duint modBase)
+    // since ELF load bases typically begin with the read-only ELF header (and may have
+    // alignment holes or PROT_NONE guard pages between PT_LOAD[0] and .text).
+    duint moduleCodeAddress(DbgAdapter* adapter, const duint modBase, const duint modSize)
     {
         if(!adapter || modBase == 0)
             return modBase;
 
+        const duint modEnd = (modSize != 0 && modBase <= ~static_cast<duint>(0) - modSize)
+                             ? (modBase + modSize)
+                             : 0;
+        constexpr duint kPageSize = 0x1000;
         duint addr = modBase;
-        for(int step = 0; step < 32; ++step)
+        for(int step = 0; step < 64; ++step)
         {
             if(adapter->isCodePtr(addr))
                 return addr;
+
             duint segBase = 0;
             duint segSize = 0;
-            if(!adapter->getRange(addr, segBase, segSize) || segSize == 0)
+            duint next = 0;
+            if(adapter->getRange(addr, segBase, segSize) && segSize != 0)
+            {
+                next = segBase + segSize;
+            }
+            else if(modEnd != 0)
+            {
+                next = addr + kPageSize;
+            }
+            else
+            {
                 break;
-            const duint next = segBase + segSize;
+            }
             if(next <= addr)
                 break;
-            duint nextModBase = 0;
-            if(!adapter->modBaseFromAddr(next, nextModBase) || nextModBase != modBase)
-                break;
+            if(modEnd != 0)
+            {
+                if(next >= modEnd)
+                    break;
+            }
+            else
+            {
+                duint nextModBase = 0;
+                if(!adapter->modBaseFromAddr(next, nextModBase) || nextModBase != modBase)
+                    break;
+            }
             addr = next;
         }
         return modBase;
@@ -271,6 +414,15 @@ SymbolView::SymbolView(Architecture* architecture, DbgAdapter* adapter, QWidget*
     if(auto* searchBox = mSymbolList->findChild<QLineEdit*>())
         connect(searchBox, &QLineEdit::textEdited, this, [this] { dismissPopups(); });
 
+    mSelectionTimer = new QTimer(this);
+    mSelectionTimer->setSingleShot(true);
+    mSelectionTimer->setInterval(0);
+    connect(mSelectionTimer, &QTimer::timeout, this, [this]
+    {
+        if(!mUpdatingModules && selectedModuleBases() != mLoadedBases)
+            loadSymbolsForSelection(true);
+    });
+
     const auto splitter = new QSplitter(Qt::Horizontal, this);
     splitter->addWidget(mModuleList);
     splitter->addWidget(mSymbolList);
@@ -293,8 +445,22 @@ SymbolView::SymbolView(Architecture* architecture, DbgAdapter* adapter, QWidget*
 
     connect(mSymbolList, &SearchListView::listContextMenuSignal, this, &SymbolView::onSymbolContextMenu);
     connect(mSymbolList, &SearchListView::enterPressedSignal, this, &SymbolView::onSymbolActivated);
+    connect(mSymbolList->stdList(), &AbstractStdTable::sortChangedSignal, this, [this] { dismissPopups(); });
+    connect(mSymbolList->stdSearchList(), &AbstractStdTable::sortChangedSignal, this, [this] { dismissPopups(); });
 
     connect(mAdapter, &DbgAdapter::breakpointsChanged, this, &SymbolView::onBreakpointsChanged, Qt::QueuedConnection);
+}
+
+SymbolView::~SymbolView()
+{
+    // Wait for any SearchListView FlickerThread before child destruction.
+    for(auto* thread : findChildren<QThread*>())
+        thread->wait();
+}
+
+void SymbolView::focusModuleList()
+{
+    mModuleList->setFocus();
 }
 
 void SymbolView::setupActions()
@@ -351,17 +517,21 @@ void SymbolView::onSymbolsUpdated()
 
 void SymbolView::onSessionEnded()
 {
+    mSelectionTimer->stop();
     mDirty = true;
     mModules.clear();
     mLoadedBases.clear();
     dismissPopups();
 
     mUpdatingModules = true;
+    stopSearchTimers(mModuleList);
     mModuleList->clearFilter();
     resetTable(mModuleList->stdList());
     resetTable(mModuleList->stdSearchList());
     mUpdatingModules = false;
 
+    stopSearchTimers(mSymbolList);
+    unlockSearchBox(mSymbolList);
     mSymbolList->clearFilter();
     clearSymbols();
 }
@@ -383,7 +553,7 @@ void SymbolView::dismissPopups()
     QCoreApplication::sendEvent(mSymbolList->stdSearchList(), &leave);
 }
 
-void SymbolView::restoreModuleSelection(const std::vector<duint> & wantedBases)
+void SymbolView::restoreModuleSelection(const std::vector<duint> & wantedBases, const bool scrollIntoView)
 {
     AbstractStdTable* curModList = mModuleList->mCurList;
     const duint rowCount = curModList->getRowCount();
@@ -401,22 +571,21 @@ void SymbolView::restoreModuleSelection(const std::vector<duint> & wantedBases)
         }
     }
 
-    if(!matched.empty())
-    {
-        curModList->setSingleSelection(matched.front());
-        if(matched.size() > 1 && matched.back() - matched.front() + 1 == matched.size())
-            curModList->expandSelectionUpTo(matched.back());
-    }
+    const duint primaryRow = !matched.empty() ? matched.front() : 0;
+    if(scrollIntoView)
+        curModList->scrollSelect(primaryRow);
     else
-    {
-        curModList->setSingleSelection(0);
-    }
+        curModList->setSingleSelection(primaryRow);
+
+    if(matched.size() > 1 && matched.back() - matched.front() + 1 == matched.size())
+        curModList->expandSelectionUpTo(matched.back());
 }
 
 void SymbolView::refreshModules()
 {
     if(!mAdapter || !mAdapter->isActive())
         return;
+    mSelectionTimer->stop();
     mDirty = false;
 
     const bool undecorate = ConfigBool("Engine", "UndecorateSymbolNames");
@@ -468,7 +637,7 @@ void SymbolView::refreshModules()
         clampTableOffset(mModuleList->stdSearchList());
     }
 
-    restoreModuleSelection(prevSelected);
+    restoreModuleSelection(prevSelected, false);
     mUpdatingModules = false;
 
     const std::vector<duint> curSelected = selectedModuleBases();
@@ -494,15 +663,16 @@ void SymbolView::onModuleSelectionChanged(const duint /*row*/)
 {
     if(mUpdatingModules || selectedModuleBases() == mLoadedBases)
         return;
-    loadSymbolsForSelection(true);
+    mSelectionTimer->start();
 }
 
 void SymbolView::onModuleSortChanged()
 {
     if(mUpdatingModules)
         return;
+    mSelectionTimer->stop();
     mUpdatingModules = true;
-    restoreModuleSelection(mLoadedBases);
+    restoreModuleSelection(mLoadedBases, true);
     mUpdatingModules = false;
     if(selectedModuleBases() != mLoadedBases)
         loadSymbolsForSelection(false);
@@ -510,6 +680,7 @@ void SymbolView::onModuleSortChanged()
 
 void SymbolView::onModuleEmptySearch()
 {
+    mSelectionTimer->stop();
     if(mLoadedBases.empty() && mSymbolList->stdList()->getRowCount() == 0)
         return;
     mLoadedBases.clear();
@@ -526,6 +697,7 @@ void SymbolView::clearSymbols()
 void SymbolView::loadSymbolsForSelection(const bool clearUnlockedFilter)
 {
     dismissPopups();
+    stopSearchTimers(mSymbolList);
 
     const std::vector<duint> bases = selectedModuleBases();
     mLoadedBases = bases;
@@ -615,6 +787,36 @@ bool SymbolView::selectedSymbol(duint & addr, ElfBugSymbolKind & kind) const
     return addr != 0;
 }
 
+bool SymbolView::resolveBreakpointTarget(const duint row, duint & va) const
+{
+    AbstractStdTable* list = mSymbolList->mCurList;
+    if(!mAdapter || !mAdapter->isActive() || row >= list->getRowCount())
+        return false;
+    va = list->getCellUserdata(row, ColSymAddress);
+    if(va == 0)
+        return false;
+    if(static_cast<ElfBugSymbolKind>(list->getCellUserdata(row, ColSymType)) == ElfBugSymbol_Import)
+    {
+        duint target = 0;
+        if(!mAdapter->read(va, &target, sizeof(target)) || target == 0)
+            return false;
+        va = target;
+    }
+    return mAdapter->isCodePtr(va) || mAdapter->hasBreakpoint(va);
+}
+
+bool SymbolView::canToggleBreakpointOnSelection() const
+{
+    AbstractStdTable* list = mSymbolList->mCurList;
+    for(const duint row : list->getSelection())
+    {
+        duint va = 0;
+        if(resolveBreakpointTarget(row, va))
+            return true;
+    }
+    return false;
+}
+
 void SymbolView::onModuleContextMenu(QMenu* menu)
 {
     if(!mAdapter || !mAdapter->isActive() || mModuleList->mCurList->getRowCount() == 0)
@@ -642,8 +844,11 @@ void SymbolView::onSymbolContextMenu(QMenu* menu)
     menu->addAction(mFollowSymbolDumpAction);
     if(kind == ElfBugSymbol_Import)
         menu->addAction(mFollowSymbolImportAction);
-    menu->addSeparator();
-    menu->addAction(mToggleBreakpointAction);
+    if(canToggleBreakpointOnSelection())
+    {
+        menu->addSeparator();
+        menu->addAction(mToggleBreakpointAction);
+    }
 }
 
 void SymbolView::onFollowModule()
@@ -652,7 +857,8 @@ void SymbolView::onFollowModule()
         return;
     if(const duint base = selectedModuleBase(); base != 0)
     {
-        const duint target = moduleCodeAddress(mAdapter, base);
+        const ElfBugModuleInfo* mod = findModuleByBase(mModules, base);
+        const duint target = moduleCodeAddress(mAdapter, base, mod ? mod->size : 0);
         if(mAdapter->isValidPtr(target))
             emit followDisasmRequested(target);
     }
@@ -751,28 +957,14 @@ void SymbolView::onToggleBreakpoint()
         return;
 
     AbstractStdTable* list = mSymbolList->mCurList;
-    const duint rowCount = list->getRowCount();
-    if(rowCount == 0)
+    if(list->getRowCount() == 0)
         return;
 
     std::unordered_set<duint> seen;
     for(const duint row : list->getSelection())
     {
-        if(row >= rowCount)
-            continue;
-        duint va = list->getCellUserdata(row, ColSymAddress);
-        if(va == 0)
-            continue;
-        if(static_cast<ElfBugSymbolKind>(list->getCellUserdata(row, ColSymType)) == ElfBugSymbol_Import)
-        {
-            duint target = 0;
-            if(!mAdapter->read(va, &target, sizeof(target)) || target == 0)
-                continue;
-            va = target;
-        }
-        if(!seen.insert(va).second)
-            continue;
-        if(!mAdapter->isCodePtr(va) && DbgGetBpxTypeAt(va) == bp_none)
+        duint va = 0;
+        if(!resolveBreakpointTarget(row, va) || !seen.insert(va).second)
             continue;
         mAdapter->toggleBreakpoint(va);
     }

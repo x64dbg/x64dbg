@@ -5,10 +5,12 @@
 #include <ElfBug/process/MemoryMap.h>
 #include <elf.h>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -1070,4 +1072,383 @@ TEST_CASE("C API symbol functions handle null and inactive debuggers safely", "[
     REQUIRE(ElfBugGetModuleList(idle, nullptr, 0) == 0);
     REQUIRE(ElfBugGetModuleSymbols(idle, 0x1000, true, nullptr, 0) == 0);
     ElfBugDestroy(idle);
+}
+
+TEST_CASE("Canonical aliases prefer public weak names over __libc_* globals and preserve non-zero sizes", "[symbols]")
+{
+    std::string shstrtab(1, '\0');
+    auto addShStr = [&](const char* s) -> uint32_t
+    {
+        const auto off = static_cast<uint32_t>(shstrtab.size());
+        shstrtab.append(s);
+        shstrtab.push_back('\0');
+        return off;
+    };
+    const uint32_t shText = addShStr(".text");
+    const uint32_t shStr = addShStr(".strtab");
+    const uint32_t shSym = addShStr(".symtab");
+    const uint32_t shShstr = addShStr(".shstrtab");
+
+    std::string strtab(1, '\0');
+    auto addStr = [&](const char* s) -> uint32_t
+    {
+        const auto off = static_cast<uint32_t>(strtab.size());
+        strtab.append(s);
+        strtab.push_back('\0');
+        return off;
+    };
+
+    std::vector<Elf64_Sym> syms(1);
+    auto addSym = [&](const char* name, const uint64_t val, const uint64_t sz, const unsigned char bind)
+    {
+        Elf64_Sym sym{};
+        sym.st_name = addStr(name);
+        sym.st_info = ELF64_ST_INFO(bind, STT_FUNC);
+        sym.st_shndx = 2;
+        sym.st_value = val;
+        sym.st_size = sz;
+        syms.push_back(sym);
+    };
+
+    // 1. glibc weak_alias(__libc_calloc, calloc) pattern: public weak beats global __libc_*.
+    addSym("__libc_calloc", 0x1000, 0x40, STB_GLOBAL);
+    addSym("calloc", 0x1000, 0x40, STB_WEAK);
+    // 2. Non-zero canonical size must NOT be overwritten by a larger non-canonical alias.
+    addSym("sized_primary", 0x1100, 0x20, STB_GLOBAL);
+    addSym("sized_bigger_local", 0x1100, 0x80, STB_LOCAL);
+    // 3. C++ stem & special prefix edge cases:
+    //    - "(anonymous namespace)::S bar<int>(int)" -> _Z3barIiEN12_GLOBAL__N_11SET_
+    //    - "Foo::operator()(int)" -> _ZN3FooclEi
+    //    - "Signal<void (int)>::Emit(int)" -> _ZN6SignalIFviEE4EmitEi
+    //    - "transaction clone for foo()" -> _ZGTt3foov
+    addSym("_Z3barIiEN12_GLOBAL__N_11SET_", 0x1200, 0x10, STB_GLOBAL);
+    addSym("_ZN3FooclEi", 0x1220, 0x10, STB_GLOBAL);
+    addSym("_ZN6SignalIFviEE4EmitEi", 0x1240, 0x10, STB_GLOBAL);
+    addSym("_ZGTt3foov", 0x1260, 0x10, STB_GLOBAL);
+
+    std::vector<std::byte> bytes(sizeof(Elf64_Ehdr) + sizeof(Elf64_Phdr));
+    Elf64_Phdr load{};
+    load.p_type = PT_LOAD;
+    load.p_flags = PF_R | PF_X;
+    load.p_offset = 0;
+    load.p_vaddr = 0x1000;
+    load.p_filesz = 0x1000;
+    load.p_memsz = 0x1000;
+    load.p_align = 0x1000;
+    WriteAt(bytes, sizeof(Elf64_Ehdr), load);
+
+    auto append = [&](const void* data, const size_t n) -> uint64_t
+    {
+        while(bytes.size() % 8 != 0)
+            bytes.push_back(std::byte{0});
+        const uint64_t off = bytes.size();
+        bytes.resize(off + n);
+        std::memcpy(bytes.data() + off, data, n);
+        return off;
+    };
+    const uint64_t shstrOff = append(shstrtab.data(), shstrtab.size());
+    const uint64_t strOff = append(strtab.data(), strtab.size());
+    const uint64_t symOff = append(syms.data(), syms.size() * sizeof(Elf64_Sym));
+
+    std::vector<Elf64_Shdr> shdrs(5);
+    shdrs[1].sh_name = shShstr;
+    shdrs[1].sh_type = SHT_STRTAB;
+    shdrs[1].sh_offset = shstrOff;
+    shdrs[1].sh_size = shstrtab.size();
+
+    shdrs[2].sh_name = shText;
+    shdrs[2].sh_type = SHT_PROGBITS;
+    shdrs[2].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+    shdrs[2].sh_addr = 0x1000;
+    shdrs[2].sh_offset = 0;
+    shdrs[2].sh_size = 0x1000;
+
+    shdrs[3].sh_name = shStr;
+    shdrs[3].sh_type = SHT_STRTAB;
+    shdrs[3].sh_offset = strOff;
+    shdrs[3].sh_size = strtab.size();
+
+    shdrs[4].sh_name = shSym;
+    shdrs[4].sh_type = SHT_SYMTAB;
+    shdrs[4].sh_offset = symOff;
+    shdrs[4].sh_size = syms.size() * sizeof(Elf64_Sym);
+    shdrs[4].sh_link = 3;
+    shdrs[4].sh_entsize = sizeof(Elf64_Sym);
+
+    const uint64_t shOff = append(shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
+    Elf64_Ehdr ehdr{};
+    std::memcpy(ehdr.e_ident, ELFMAG, SELFMAG);
+    ehdr.e_ident[EI_CLASS] = ELFCLASS64;
+    ehdr.e_ident[EI_DATA] = ELFDATA2LSB;
+    ehdr.e_ident[EI_VERSION] = EV_CURRENT;
+    ehdr.e_type = ET_DYN;
+    ehdr.e_machine = EM_X86_64;
+    ehdr.e_version = EV_CURRENT;
+    ehdr.e_ehsize = sizeof(Elf64_Ehdr);
+    ehdr.e_phoff = sizeof(Elf64_Ehdr);
+    ehdr.e_phentsize = sizeof(Elf64_Phdr);
+    ehdr.e_phnum = 1;
+    ehdr.e_shoff = shOff;
+    ehdr.e_shentsize = sizeof(Elf64_Shdr);
+    ehdr.e_shnum = static_cast<uint16_t>(shdrs.size());
+    ehdr.e_shstrndx = 1;
+    WriteAt(bytes, 0, ehdr);
+
+    const auto img = ParseBytes(bytes, ElfImage::Parts::HeadersSectionsAndSymbols);
+    REQUIRE(img.has_value());
+    const ElfSymbolTable & table = img->Symbols();
+
+    const auto callocMatch = table.FindByAddress(0x1000, true, img->Sections(), img->Segments());
+    REQUIRE(callocMatch.has_value());
+    REQUIRE(table.NameOf(*callocMatch->symbol) == "calloc");
+
+    const auto sizedMatch = table.FindByAddress(0x1100, true, img->Sections(), img->Segments());
+    REQUIRE(sizedMatch.has_value());
+    REQUIRE(table.NameOf(*sizedMatch->symbol) == "sized_primary");
+    REQUIRE(sizedMatch->symbol->size == 0x20);
+
+    // (anonymous namespace) return type stripped properly.
+    const ElfSymbol* barSym = table.FindByName("bar<int>(int)");
+    REQUIRE(barSym != nullptr);
+    REQUIRE(barSym->vaddr == 0x1200);
+    REQUIRE(table.FindByName("bar<int>") == barSym);
+
+    // Parameterless stem matching with '(' inside operator() and template arguments.
+    const ElfSymbol* opCallSym = table.FindByName("Foo::operator()");
+    REQUIRE(opCallSym != nullptr);
+    REQUIRE(opCallSym->vaddr == 0x1220);
+
+    const ElfSymbol* sigEmitSym = table.FindByName("Signal<void (int)>::Emit");
+    REQUIRE(sigEmitSym != nullptr);
+    REQUIRE(sigEmitSym->vaddr == 0x1240);
+
+    // Special libiberty prefix ("transaction clone for ") must not falsely match "foo()".
+    REQUIRE(table.FindByName("foo()") == nullptr);
+    REQUIRE(table.FindByName("transaction clone for foo()") != nullptr);
+
+    // Also verify real targets: "(anonymous namespace)::sym_static_local" and "sym_ns::AbiTaggedFunc" stem lookups.
+    const auto targetImg = ParseBytes(ReadFileBytes(FIXTURE("symbols_target")), ElfImage::Parts::HeadersSectionsAndSymbols);
+    REQUIRE(targetImg.has_value());
+    REQUIRE(targetImg->Symbols().FindByName("(anonymous namespace)::sym_static_local") != nullptr);
+    REQUIRE(targetImg->Symbols().FindByName("sym_ns::AbiTaggedFunc") != nullptr);
+}
+
+TEST_CASE("ParseFromDynamic handles SysV DT_HASH, unrelocated in-memory d_ptr, wrapping bias, and bad optional tag", "[symbols]")
+{
+    // Synthetic in-memory PT_LOAD at link-time vaddr 0x400000 mapped at runtime 0x100000
+    // (wrapping bias = 0x100000 - 0x400000).
+    constexpr uint64_t kLinkBase = 0x400000;
+    constexpr uint64_t kRuntimeBase = 0x100000;
+    const uint64_t bias = kRuntimeBase - kLinkBase;
+
+    std::vector<std::byte> imageMem(0x2000, std::byte{0});
+    constexpr uint64_t kStrOff = 0x200;
+    constexpr uint64_t kSymOff = 0x300;
+    constexpr uint64_t kHashOff = 0x400;
+    constexpr uint64_t kDynOff = 0x500;
+
+    std::string strtab(1, '\0');
+    const auto fnNameOff = static_cast<uint32_t>(strtab.size());
+    strtab.append("sysv_hash_func");
+    strtab.push_back('\0');
+    std::memcpy(imageMem.data() + kStrOff, strtab.data(), strtab.size());
+
+    Elf64_Sym syms[2] {};
+    syms[1].st_name = fnNameOff;
+    syms[1].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+    syms[1].st_shndx = 1;
+    syms[1].st_value = kLinkBase + 0x1000;
+    syms[1].st_size = 0x30;
+    std::memcpy(imageMem.data() + kSymOff, syms, sizeof(syms));
+
+    // SysV DT_HASH header: {nbucket = 1, nchain = 2}
+    const uint32_t sysvHash[5] = {1, 2, 1, 0, 0};
+    std::memcpy(imageMem.data() + kHashOff, sysvHash, sizeof(sysvHash));
+
+    // Unrelocated link-time d_ptr values + an out-of-range optional DT_VERSYM tag.
+    std::vector<Elf64_Dyn> dyn;
+    auto pushDyn = [&](const int64_t tag, const uint64_t val)
+    {
+        Elf64_Dyn d{};
+        d.d_tag = tag;
+        d.d_un.d_val = val;
+        dyn.push_back(d);
+    };
+    pushDyn(DT_SYMTAB, kLinkBase + kSymOff);
+    pushDyn(DT_STRTAB, kLinkBase + kStrOff);
+    pushDyn(DT_STRSZ, strtab.size());
+    pushDyn(DT_SYMENT, sizeof(Elf64_Sym));
+    pushDyn(DT_HASH, kLinkBase + kHashOff);
+    pushDyn(DT_VERSYM, 0xdeadbeefULL);
+    pushDyn(DT_NULL, 0);
+    std::memcpy(imageMem.data() + kDynOff, dyn.data(), dyn.size() * sizeof(Elf64_Dyn));
+
+    const std::vector<ElfSegment> segs = {{kLinkBase, imageMem.size(), 0, imageMem.size(), PF_R | PF_X}};
+    const ElfReader memRead = [&](const uint64_t runtimeAddr, void* out, const size_t size)
+    {
+        if(runtimeAddr < kRuntimeBase || runtimeAddr - kRuntimeBase + size > imageMem.size())
+            return false;
+        std::memcpy(out, imageMem.data() + (runtimeAddr - kRuntimeBase), size);
+        return true;
+    };
+
+    const ElfSymbolTable parsed = ElfSymbolTable::ParseFromDynamic(
+                                      memRead, kLinkBase + kDynOff, dyn.size() * sizeof(Elf64_Dyn),
+                                      bias, segs, /*inMemory=*/true);
+    const ElfSymbol* fn = parsed.FindByName("sysv_hash_func");
+    REQUIRE(fn != nullptr);
+    REQUIRE(fn->vaddr == kLinkBase + 0x1000);
+    // Verify wrapping bias restores the runtime address cleanly.
+    REQUIRE(bias + fn->vaddr == kRuntimeBase + 0x1000);
+}
+
+TEST_CASE("ResolveSymbolInModules checks all modules sharing a name stem", "[symbols]")
+{
+    auto makeSingleSymImage = [](const char* symName, const uint64_t vaddr) -> std::shared_ptr<const ElfImage>
+    {
+        std::string shstrtab(1, '\0');
+        const uint32_t shText = 1;
+        shstrtab.append(".text\0", 6);
+        const uint32_t shStr = static_cast<uint32_t>(shstrtab.size());
+        shstrtab.append(".strtab\0", 8);
+        const uint32_t shSym = static_cast<uint32_t>(shstrtab.size());
+        shstrtab.append(".symtab\0", 8);
+        const uint32_t shShstr = static_cast<uint32_t>(shstrtab.size());
+        shstrtab.append(".shstrtab\0", 10);
+
+        std::string strtab(1, '\0');
+        const uint32_t nameOff = 1;
+        strtab.append(symName);
+        strtab.push_back('\0');
+
+        Elf64_Sym syms[2]{};
+        syms[1].st_name = nameOff;
+        syms[1].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+        syms[1].st_shndx = 2;
+        syms[1].st_value = vaddr;
+        syms[1].st_size = 0x10;
+
+        std::vector<std::byte> bytes(sizeof(Elf64_Ehdr) + sizeof(Elf64_Phdr));
+        Elf64_Phdr load{};
+        load.p_type = PT_LOAD;
+        load.p_flags = PF_R | PF_X;
+        load.p_offset = 0;
+        load.p_vaddr = vaddr;
+        load.p_filesz = 0x1000;
+        load.p_memsz = 0x1000;
+        load.p_align = 0x1000;
+        WriteAt(bytes, sizeof(Elf64_Ehdr), load);
+
+        auto append = [&](const void* data, const size_t n) -> uint64_t
+        {
+            while(bytes.size() % 8 != 0)
+                bytes.push_back(std::byte{0});
+            const uint64_t off = bytes.size();
+            bytes.resize(off + n);
+            std::memcpy(bytes.data() + off, data, n);
+            return off;
+        };
+        const uint64_t shstrOff = append(shstrtab.data(), shstrtab.size());
+        const uint64_t strOff = append(strtab.data(), strtab.size());
+        const uint64_t symOff = append(syms, sizeof(syms));
+
+        std::vector<Elf64_Shdr> shdrs(5);
+        shdrs[1] = {shShstr, SHT_STRTAB, 0, 0, shstrOff, shstrtab.size(), 0, 0, 1, 0};
+        shdrs[2] = {shText, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, vaddr, 0, 0x1000, 0, 0, 16, 0};
+        shdrs[3] = {shStr, SHT_STRTAB, 0, 0, strOff, strtab.size(), 0, 0, 1, 0};
+        shdrs[4] = {shSym, SHT_SYMTAB, 0, 0, symOff, sizeof(syms), 3, 1, 8, sizeof(Elf64_Sym)};
+
+        const uint64_t shOff = append(shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
+        Elf64_Ehdr ehdr{};
+        std::memcpy(ehdr.e_ident, ELFMAG, SELFMAG);
+        ehdr.e_ident[EI_CLASS] = ELFCLASS64;
+        ehdr.e_ident[EI_DATA] = ELFDATA2LSB;
+        ehdr.e_ident[EI_VERSION] = EV_CURRENT;
+        ehdr.e_type = ET_DYN;
+        ehdr.e_machine = EM_X86_64;
+        ehdr.e_version = EV_CURRENT;
+        ehdr.e_ehsize = sizeof(Elf64_Ehdr);
+        ehdr.e_phoff = sizeof(Elf64_Ehdr);
+        ehdr.e_phentsize = sizeof(Elf64_Phdr);
+        ehdr.e_phnum = 1;
+        ehdr.e_shoff = shOff;
+        ehdr.e_shentsize = sizeof(Elf64_Shdr);
+        ehdr.e_shnum = static_cast<uint16_t>(shdrs.size());
+        ehdr.e_shstrndx = 1;
+        WriteAt(bytes, 0, ehdr);
+
+        auto parsed = ParseBytes(bytes, ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(parsed.has_value());
+        return std::make_shared<const ElfImage>(std::move(*parsed));
+    };
+
+    MemoryModule mod1;
+    mod1.base = 0x70000000;
+    mod1.bias = 0x70000000;
+    mod1.path = "/usr/lib/libssl.so.1.1";
+    mod1.party = Party::System;
+    mod1.image = makeSingleSymImage("ssl_v1_only", 0x1000);
+    mod1.imageResolved = true;
+
+    MemoryModule mod2;
+    mod2.base = 0x71000000;
+    mod2.bias = 0x71000000;
+    mod2.path = "/usr/lib/libssl.so.3";
+    mod2.party = Party::System;
+    mod2.image = makeSingleSymImage("ssl_v3_only", 0x2000);
+    mod2.imageResolved = true;
+
+    const std::vector<MemoryModule> mods = {mod1, mod2};
+    REQUIRE(MemoryMap::ResolveSymbolInModules(mods, "libssl:ssl_v3_only") == 0x71002000);
+    REQUIRE(MemoryMap::ResolveSymbolInModules(mods, "libssl.ssl_v3_only") == 0x71002000);
+    REQUIRE(MemoryMap::ResolveSymbolInModules(mods, "libssl:ssl_v1_only") == 0x70001000);
+}
+
+TEST_CASE("C API symbol queries remain thread-safe under concurrent stepping and resolution", "[symbols][api]")
+{
+    ApiSession s(FIXTURE("symbols_target"));
+    RunSymbolsTargetToReady(s);
+    REQUIRE(ElfBugResolveImages(s.dbg, false));
+
+    uint64_t mainAddr = 0;
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "main", &mainAddr));
+    uint64_t exeBase = 0;
+    REQUIRE(ElfBugModBaseFromName(s.dbg, "symbols_target", &exeBase));
+
+    // Also verify real glibc weak_alias(__libc_calloc, calloc) resolves cleanly as "calloc".
+    uint64_t callocAddr = 0;
+    if(ElfBugResolveSymbol(s.dbg, "libc:calloc", &callocAddr))
+    {
+        ElfBugSymbolInfo info = {};
+        REQUIRE(ElfBugResolveAddress(s.dbg, callocAddr, true, true, &info));
+        REQUIRE(std::string(info.name) == "calloc");
+    }
+
+    std::atomic<bool> stop{false};
+    auto readerWork = [&]
+    {
+        while(!stop.load(std::memory_order_relaxed))
+        {
+            ElfBugSymbolInfo info = {};
+            (void)ElfBugResolveAddress(s.dbg, mainAddr, true, true, &info);
+            uint64_t addr = 0;
+            (void)ElfBugResolveSymbol(s.dbg, "sym_ns::Widget::Compute", &addr);
+            (void)ElfBugModuleList(s.dbg);
+            (void)ElfBugModuleSymbolList(s.dbg, exeBase, true);
+            (void)ElfBugResolveImages(s.dbg, false);
+        }
+    };
+
+    std::thread t1(readerWork);
+    std::thread t2(readerWork);
+    for(size_t i = 0; i < 8; ++i)
+    {
+        if(!ElfBugStepInto(s.dbg))
+            break;
+        if(!s.WaitForStep(i))
+            break;
+    }
+    stop.store(true, std::memory_order_relaxed);
+    t1.join();
+    t2.join();
 }

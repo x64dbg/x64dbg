@@ -105,11 +105,6 @@ namespace ElfBug
             }
         }
 
-        bool isSynthetic(const ElfSymbolKind kind)
-        {
-            return kind == ElfSymbolKind::PltStub || kind == ElfSymbolKind::Import;
-        }
-
         bool isInternalAlias(const std::string_view name)
         {
             return name.starts_with("__GI_") ||
@@ -123,13 +118,26 @@ namespace ElfBug
         bool betterCanonical(const ElfSymbol & a, const std::string_view nameA,
                              const ElfSymbol & b, const std::string_view nameB)
         {
-            const bool synA = isSynthetic(a.kind);
-            const bool synB = isSynthetic(b.kind);
+            const bool synA = IsSyntheticSymbolKind(a.kind);
+            const bool synB = IsSyntheticSymbolKind(b.kind);
             if(synA != synB)
                 return !synA;
 
             if(a.hiddenVersion != b.hiddenVersion)
                 return !a.hiddenVersion;
+
+            // Exported (GLOBAL / GNU_UNIQUE / WEAK) beats LOCAL; within exported symbols,
+            // prefer public names over internal aliases (__libc_*, __GI_*, _dl_*) so glibc
+            // weak_alias(__libc_calloc, calloc) resolves cleanly, then prefer GLOBAL over WEAK.
+            const bool exportedA = a.binding != STB_LOCAL;
+            const bool exportedB = b.binding != STB_LOCAL;
+            if(exportedA != exportedB)
+                return exportedA;
+
+            const bool intA = isInternalAlias(nameA);
+            const bool intB = isInternalAlias(nameB);
+            if(intA != intB)
+                return !intA;
 
             const int bindA = bindingPriority(a.binding);
             const int bindB = bindingPriority(b.binding);
@@ -140,11 +148,6 @@ namespace ElfBug
             const int kindB = kindPriority(b.kind);
             if(kindA != kindB)
                 return kindA > kindB;
-
-            const bool intA = isInternalAlias(nameA);
-            const bool intB = isInternalAlias(nameB);
-            if(intA != intB)
-                return !intA;
 
             if(a.fromSymtab != b.fromSymtab)
                 return a.fromSymtab;
@@ -192,12 +195,20 @@ namespace ElfBug
                 "non-virtual thunk to ",
                 "virtual thunk to ",
                 "covariant return thunk to ",
+                "transaction clone for ",
+                "non-transaction clone for ",
+                "TLS init function for ",
+                "TLS wrapper function for ",
+                "reference temporary for ",
                 "vtable for ",
                 "construction vtable for ",
                 "typeinfo for ",
                 "typeinfo name for ",
+                "typeinfo fn for ",
                 "VTT for ",
                 "guard variable for ",
+                "hidden alias for ",
+                "invocation function for block in ",
             };
             return std::any_of(std::begin(kSpecial), std::end(kSpecial), [text](const std::string_view prefix)
             {
@@ -212,6 +223,7 @@ namespace ElfBug
             if(isSpecialDemangledPrefix(demangled))
                 return demangled;
 
+            static constexpr std::string_view kAnonNs = "(anonymous namespace)";
             int angleDepth = 0;
             size_t parenPos = std::string_view::npos;
             size_t lastTopSpace = std::string_view::npos;
@@ -220,6 +232,11 @@ namespace ElfBug
             for(size_t i = 0; i < demangled.size(); ++i)
             {
                 const char c = demangled[i];
+                if(angleDepth == 0 && demangled.substr(i).starts_with(kAnonNs))
+                {
+                    i += kAnonNs.size() - 1;
+                    continue;
+                }
                 if(angleDepth == 0 && !inOperatorName)
                 {
                     const bool atTokenBoundary = i == 0 || demangled[i - 1] == ' ' ||
@@ -476,7 +493,7 @@ namespace ElfBug
             for(const uint32_t idx : it->second)
             {
                 const ElfSymbol & sym = table.mSymbols[idx];
-                if(isSynthetic(sym.kind))
+                if(IsSyntheticSymbolKind(sym.kind))
                     continue;
                 const std::string_view name = table.NameOf(sym);
                 if(!best || betterCanonical(sym, name, *best, bestName))
@@ -540,11 +557,11 @@ namespace ElfBug
         {
             if(mCanonical.empty() || mSymbols[i].vaddr != mSymbols[mCanonical.back()].vaddr)
                 mCanonical.push_back(i);
-            else if(!isSynthetic(mSymbols[i].kind))
+            else if(!IsSyntheticSymbolKind(mSymbols[i].kind))
             {
                 // Propagate known size from non-canonical aliases when the canonical alias is unsized.
                 ElfSymbol & canonical = mSymbols[mCanonical.back()];
-                if(!isSynthetic(canonical.kind) && mSymbols[i].size > canonical.size)
+                if(!IsSyntheticSymbolKind(canonical.kind) && canonical.size == 0 && mSymbols[i].size > 0)
                     canonical.size = mSymbols[i].size;
             }
         }
@@ -563,11 +580,9 @@ namespace ElfBug
         }
 
         std::unordered_map<size_t, RawSymtab> loadedSymtabs;
-        std::unordered_set<size_t> attemptedSymtabs;
 
         auto ingestSymtab = [&](const size_t symIndex, const bool fromSymtab)
         {
-            attemptedSymtabs.insert(symIndex);
             RawSymtab raw;
             if(!loadSectionSymtab(read, shdrs, symIndex, raw))
                 return;
@@ -650,20 +665,8 @@ namespace ElfBug
                 continue;
 
             const RawSymtab* linkedSymtab = nullptr;
-            if(shdr.sh_link < shdrs.size())
-            {
-                auto it = loadedSymtabs.find(shdr.sh_link);
-                if(it == loadedSymtabs.end() && !attemptedSymtabs.contains(shdr.sh_link) &&
-                        (shdrs[shdr.sh_link].sh_type == SHT_DYNSYM || shdrs[shdr.sh_link].sh_type == SHT_SYMTAB))
-                {
-                    attemptedSymtabs.insert(shdr.sh_link);
-                    RawSymtab extra;
-                    if(loadSectionSymtab(read, shdrs, shdr.sh_link, extra))
-                        it = loadedSymtabs.emplace(shdr.sh_link, std::move(extra)).first;
-                }
-                if(it != loadedSymtabs.end())
-                    linkedSymtab = &it->second;
-            }
+            if(const auto it = loadedSymtabs.find(shdr.sh_link); it != loadedSymtabs.end())
+                linkedSymtab = &it->second;
 
             for(const auto & rela : relas)
             {
@@ -877,23 +880,18 @@ namespace ElfBug
         if(dtSymtab == 0 || dtStrtab == 0 || dtStrsz == 0 || dtStrsz > kMaxStrtabBytes || dtSyment != sizeof(Elf64_Sym))
             return {};
 
-        // Decide once per PT_DYNAMIC table whether d_ptr values are already relocated (+bias) or link-time vaddrs.
+        // Decide once per PT_DYNAMIC table from the required tables (DT_SYMTAB, DT_STRTAB)
+        // whether d_ptr values are already relocated (+bias) or link-time vaddrs.
         bool addBias = false;
         if(inMemory && bias != 0)
         {
-            const uint64_t allPtrs[] = {dtSymtab, dtStrtab, dtHash, dtGnuHash, dtVersym, dtJmprel, dtRela};
-            bool allRawInSegs = true;
-            bool allBiasedInSegs = true;
-            for(const uint64_t ptr : allPtrs)
-            {
-                if(ptr == 0)
-                    continue;
-                allRawInSegs = allRawInSegs && vaddrInLoadedSegments(ptr, bias, segments);
-                allBiasedInSegs = allBiasedInSegs && vaddrInLoadedSegments(bias + ptr, bias, segments);
-            }
-            if(allBiasedInSegs && !allRawInSegs)
+            const bool rawValid = vaddrInLoadedSegments(dtSymtab, bias, segments) &&
+                                  vaddrInLoadedSegments(dtStrtab, bias, segments);
+            const bool biasedValid = vaddrInLoadedSegments(bias + dtSymtab, bias, segments) &&
+                                     vaddrInLoadedSegments(bias + dtStrtab, bias, segments);
+            if(biasedValid && !rawValid)
                 addBias = true;
-            else if(!allRawInSegs && !allBiasedInSegs)
+            else if(!rawValid && !biasedValid)
                 return {};
         }
 
@@ -1146,7 +1144,7 @@ namespace ElfBug
 
         // Fall back to an unsized immediate predecessor only within the same executable section/segment.
         const uint64_t directOffset = vaddr - direct.vaddr;
-        if(direct.size == 0 && !isSynthetic(direct.kind) && directOffset < kMaxUnsizedOffset)
+        if(direct.size == 0 && !IsSyntheticSymbolKind(direct.kind) && directOffset < kMaxUnsizedOffset)
         {
             if(!sections.empty())
             {
@@ -1198,9 +1196,64 @@ namespace ElfBug
         if(best)
             return best;
 
+        auto hasTrailingParamList = [](const std::string_view query) -> bool
+        {
+            static constexpr std::string_view kAnonNs = "(anonymous namespace)";
+            int angleDepth = 0;
+            bool seenParamParen = false;
+            for(size_t i = 0; i < query.size(); ++i)
+            {
+                if(angleDepth == 0 && query.substr(i).starts_with(kAnonNs))
+                {
+                    i += kAnonNs.size() - 1;
+                    continue;
+                }
+                const char c = query[i];
+                if(c == '<')
+                    ++angleDepth;
+                else if(c == '>' && angleDepth > 0)
+                    --angleDepth;
+                else if(angleDepth == 0)
+                {
+                    if(c == ':' && i + 1 < query.size() && query[i + 1] == ':')
+                    {
+                        seenParamParen = false;
+                        ++i;
+                    }
+                    else if(c == '(')
+                    {
+                        // "operator()" is the function name itself, not a parameter list.
+                        if(i >= 8 && query.substr(i - 8, 8) == "operator" &&
+                                i + 1 < query.size() && query[i + 1] == ')')
+                        {
+                            ++i;
+                            continue;
+                        }
+                        seenParamParen = true;
+                    }
+                }
+            }
+            return seenParamParen;
+        };
+
+        auto matchesDemangledStem = [](const std::string_view candidate, const std::string_view stem) -> bool
+        {
+            if(!candidate.starts_with(stem))
+                return false;
+            size_t pos = stem.size();
+            while(candidate.substr(pos).starts_with("[abi:"))
+            {
+                const size_t close = candidate.find(']', pos);
+                if(close == std::string_view::npos)
+                    return false;
+                pos = close + 1;
+            }
+            return pos < candidate.size() && candidate[pos] == '(';
+        };
+
         // Pass 2: demangled C++ name match (full signature > return-type-stripped > parameterless stem).
         const std::string_view token = demangledPrefilterToken(name);
-        const bool hasParen = name.find('(') != std::string_view::npos;
+        const bool hasParams = hasTrailingParamList(name);
         const ElfSymbol* noRetMatch = nullptr;
         const ElfSymbol* stemMatch = nullptr;
 
@@ -1225,15 +1278,8 @@ namespace ElfBug
                 noRetMatch = pickBetter(noRetMatch, sym);
                 continue;
             }
-            if(!hasParen)
-            {
-                const bool matchesFullStem = demangled.size() > name.size() &&
-                                             demangled.starts_with(name) && demangled[name.size()] == '(';
-                const bool matchesNoRetStem = noRet.size() > name.size() &&
-                                              noRet.starts_with(name) && noRet[name.size()] == '(';
-                if(matchesFullStem || matchesNoRetStem)
-                    stemMatch = pickBetter(stemMatch, sym);
-            }
+            if(!hasParams && (matchesDemangledStem(demangled, name) || matchesDemangledStem(noRet, name)))
+                stemMatch = pickBetter(stemMatch, sym);
         }
         if(best)
             return best;

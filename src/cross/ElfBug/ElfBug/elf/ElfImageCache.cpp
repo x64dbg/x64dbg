@@ -8,7 +8,6 @@
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <utility>
 
 namespace ElfBug
@@ -100,15 +99,17 @@ namespace ElfBug
             {
                 result.image.reset();
                 result.exact = false;
-                if(request.headers && request.headers->HasDynamic() && request.start != 0)
+                if(request.headers && request.headers->HasDynamic() && request.start != 0 && request.end > request.start)
                 {
-                    const auto expectedHeaders = request.headers->HeaderBytes();
-                    std::vector<std::byte> liveHeaders(expectedHeaders.size());
-                    const bool headersStillMapped = !liveHeaders.empty() &&
-                                                    ReadTraceeMemory(pid, request.start, liveHeaders.data(), liveHeaders.size()) ==
-                                                    static_cast<ssize_t>(liveHeaders.size()) &&
-                                                    std::memcmp(liveHeaders.data(), expectedHeaders.data(), liveHeaders.size()) == 0;
-                    if(headersStillMapped)
+                    const uint64_t mappedSize = request.end - request.start;
+                    auto liveHeaderRead = [pid, start = request.start, mappedSize](const uint64_t offset, void* buffer, const size_t size)
+                    {
+                        if(offset > mappedSize || size > mappedSize - offset)
+                            return false;
+                        return ReadTraceeMemory(pid, start + offset, buffer, size) == static_cast<ssize_t>(size);
+                    };
+                    const auto live = ElfImage::Parse(liveHeaderRead, ElfImage::Parts::Headers);
+                    if(live && live->SameHeaders(*request.headers))
                     {
                         if(auto memImage = ElfImage::ParseFromTraceeMemory(pid, request.bias, *request.headers))
                         {
