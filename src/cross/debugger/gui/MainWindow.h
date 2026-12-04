@@ -5,6 +5,7 @@
 #include <Gui/RegistersView.h>
 #include <QMainWindow>
 #include <QPointer>
+#include <QStringList>
 #include <QTabWidget>
 #include <QTextBrowser>
 #include <atomic>
@@ -13,6 +14,7 @@
 
 #include "core/DbgAdapter.h"
 
+class QAction;
 class QThread;
 class BreakpointsView;
 class CPUStack;
@@ -27,11 +29,15 @@ public:
     explicit MainWindow(const QString & settingsPath = {}, QWidget* parent = nullptr);
     ~MainWindow() override;
 
+    void openTarget(const QString & path, const QStringList & args = {});
+
 protected:
     void closeEvent(QCloseEvent* event) override;
 
 private slots:
     void onOpen();
+    void onRestart();
+    void onClose();
     void onAttach();
     void onDetach();
     void onPreferences();
@@ -51,23 +57,42 @@ private slots:
 private:
     bool endCurrentSession();
     bool canStartSession();
+    void launchTarget(const QString & path, const QStringList & args);
     void startDebugSession(bool attached, std::function<bool()> init);
     void stopDebugThread();
     void detachDebugThread();
     void finishDebugThread();
     void requestUntilAccepted(const std::function<bool()> & request);
+    void onDebugThreadFinished(const QPointer<QThread> & thread);
     void retireThread(const QPointer<QThread> & thread);
+    void setupActions();
+    void setupMenus();
     void setupToolBar();
     void setupTabs();
     QWidget* createCpuTab();
     void clearDebuggeeViews();
+    void updateWindowTitle();
+    void updateSessionActions();
     void showInCpu(QWidget* focus);
 
     DbgAdapter* mAdapter = nullptr;
     QString mSettingsPath;
+    QString mLastTargetPath;
+    QStringList mLastTargetArgs;
+    QString mSessionTitle;
     QThread* mDebugThread = nullptr;
     QThread* mRetiringThread = nullptr;
     std::shared_ptr<std::atomic<bool>> mSessionCancelled;
+    QAction* mActionOpen = nullptr;
+    QAction* mActionAttach = nullptr;
+    QAction* mActionDetach = nullptr;
+    QAction* mActionRestart = nullptr;
+    QAction* mActionClose = nullptr;
+    QAction* mActionRun = nullptr;
+    QAction* mActionPause = nullptr;
+    QAction* mActionStepInto = nullptr;
+    QAction* mActionStepOver = nullptr;
+    QAction* mActionToggleBp = nullptr;
     QTabWidget* mTabWidget = nullptr;
     QWidget* mCpuTab = nullptr;
     Disassembly* mDisassembly = nullptr;
@@ -81,4 +106,5 @@ private:
     bool mSessionStartPending = false;
     // Terminating a process we only attached to is not ours to do by default.
     bool mAttachedSession = false;
+    bool mRunning = false;
 };
