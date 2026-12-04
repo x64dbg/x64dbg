@@ -4,6 +4,7 @@
 #include <elf.h>
 #include <algorithm>
 #include <cctype>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -168,7 +169,12 @@ namespace ElfBug
             const bool vdso = first.name == kVdsoName;
             const ElfReader read = [pid, base = first.start](const uint64_t offset, void* buffer, const size_t size)
             {
-                return ReadTraceeMemory(pid, base + offset, buffer, size) == static_cast<ssize_t>(size);
+                if(size == 0 || offset > std::numeric_limits<uint64_t>::max() - base)
+                    return false;
+                const uint64_t addr = base + offset;
+                if(addr > std::numeric_limits<uint64_t>::max() - size)
+                    return false;
+                return ReadTraceeMemory(pid, addr, buffer, size) == static_cast<ssize_t>(size);
             };
             auto image = ElfImage::Parse(read, vdso ? ElfImage::Parts::HeadersSectionsAndSymbols : ElfImage::Parts::Headers);
             if(!image)
@@ -349,7 +355,7 @@ namespace ElfBug
 
         size_t findSoExtension(const std::string_view name)
         {
-            for(size_t p = name.find(".so"); p != std::string_view::npos; p = name.find(".so", p + 1))
+            for(size_t p = name.find(".so", 1); p != std::string_view::npos; p = name.find(".so", p + 1))
             {
                 const size_t after = p + 3;
                 if(after == name.size() || name[after] == '.')
@@ -402,19 +408,59 @@ namespace ElfBug
             return eq(module.StemName(), query);
         }
 
-        // Finds the first single ':' that is not part of a C++ '::' scope operator.
+        // Finds the first single ':' at bracket/paren/angle depth 0 that is not part of C++ '::'.
+        // Preserves "[vdso]:sym" (':' is after ']') while ignoring "[abi:cxx11]".
         size_t findSingleColon(const std::string_view expr)
         {
+            int bracketDepth = 0;
+            int parenDepth = 0;
+            int angleDepth = 0;
             for(size_t i = 0; i < expr.size(); ++i)
             {
-                if(expr[i] != ':')
-                    continue;
-                const bool prevColon = i > 0 && expr[i - 1] == ':';
-                const bool nextColon = i + 1 < expr.size() && expr[i + 1] == ':';
-                if(!prevColon && !nextColon)
-                    return i;
+                const char c = expr[i];
+                if(c == '[')
+                    ++bracketDepth;
+                else if(c == ']' && bracketDepth > 0)
+                    --bracketDepth;
+                else if(c == '(')
+                    ++parenDepth;
+                else if(c == ')' && parenDepth > 0)
+                    --parenDepth;
+                else if(c == '<')
+                    ++angleDepth;
+                else if(c == '>' && angleDepth > 0)
+                    --angleDepth;
+                else if(c == ':' && bracketDepth == 0 && parenDepth == 0 && angleDepth == 0)
+                {
+                    const bool prevColon = i > 0 && expr[i - 1] == ':';
+                    const bool nextColon = i + 1 < expr.size() && expr[i + 1] == ':';
+                    if(!prevColon && !nextColon)
+                        return i;
+                }
             }
             return std::string_view::npos;
+        }
+
+        const MemoryModule* findModuleByNameIn(const std::vector<MemoryModule> & modules, const std::string_view name)
+        {
+            const std::string_view query = trimWhitespace(name);
+            if(query.empty())
+                return nullptr;
+
+            for(const bool caseInsensitive : {false, true})
+            {
+                const MemoryModule* best = nullptr;
+                for(const auto & module : modules)
+                {
+                    if(!moduleMatchesName(module, query, caseInsensitive))
+                        continue;
+                    if(!best || moduleSearchRank(module) < moduleSearchRank(*best))
+                        best = &module;
+                }
+                if(best)
+                    return best;
+            }
+            return nullptr;
         }
 
         struct ParsedSymbolQuery
@@ -606,24 +652,7 @@ namespace ElfBug
 
     const MemoryModule* MemoryMap::FindModuleByName(const std::string_view name) const
     {
-        const std::string_view query = trimWhitespace(name);
-        if(query.empty())
-            return nullptr;
-
-        for(const bool caseInsensitive : {false, true})
-        {
-            const MemoryModule* best = nullptr;
-            for(const auto & module : mModules)
-            {
-                if(!moduleMatchesName(module, query, caseInsensitive))
-                    continue;
-                if(!best || moduleSearchRank(module) < moduleSearchRank(*best))
-                    best = &module;
-            }
-            if(best)
-                return best;
-        }
-        return nullptr;
+        return findModuleByNameIn(mModules, name);
     }
 
     std::vector<MemoryPage> MemoryMap::Pages(const bool sectionView) const
@@ -642,6 +671,33 @@ namespace ElfBug
         return pages;
     }
 
+    std::optional<ResolvedSymbol> MemoryMap::ResolveAddressInModule(const ElfImage & image,
+            const uint64_t bias,
+            std::string moduleName,
+            const uint64_t addr,
+            const bool exactOnly,
+            const bool undecorate)
+    {
+        const uint64_t vaddr = addr - bias;
+        const auto match = image.Symbols().FindByAddress(
+                               vaddr, exactOnly, image.Sections(), image.Segments());
+        if(!match || !match->symbol)
+            return std::nullopt;
+
+        const ElfSymbol & sym = *match->symbol;
+        const std::string_view raw = image.Symbols().NameOf(sym);
+
+        ResolvedSymbol out;
+        out.address = bias + sym.vaddr;
+        out.size = sym.size;
+        out.offset = match->offset;
+        out.kind = sym.kind;
+        out.name = FormatSymbolName(raw, sym.kind, undecorate);
+        out.decoratedName = FormatSymbolName(raw, sym.kind, false);
+        out.moduleName = std::move(moduleName);
+        return out;
+    }
+
     std::optional<ResolvedSymbol> MemoryMap::ResolveAddress(const uint64_t addr,
             const bool exactOnly,
             const bool undecorate) const
@@ -649,34 +705,17 @@ namespace ElfBug
         const MemoryModule* module = FindModule(addr);
         if(!module || !module->image)
             return std::nullopt;
-
-        const uint64_t vaddr = addr - module->bias;
-        const auto match = module->image->Symbols().FindByAddress(
-                               vaddr, exactOnly, module->image->Sections(), module->image->Segments());
-        if(!match || !match->symbol)
-            return std::nullopt;
-
-        const ElfSymbol & sym = *match->symbol;
-        const std::string_view raw = module->image->Symbols().NameOf(sym);
-
-        ResolvedSymbol out;
-        out.address = module->bias + sym.vaddr;
-        out.size = sym.size;
-        out.offset = match->offset;
-        out.kind = sym.kind;
-        out.name = FormatSymbolName(raw, sym.kind, undecorate);
-        out.decoratedName = FormatSymbolName(raw, sym.kind, false);
-        out.moduleName = module->ShortName();
-        return out;
+        return ResolveAddressInModule(*module->image, module->bias, module->ShortName(), addr, exactOnly, undecorate);
     }
 
-    std::optional<uint64_t> MemoryMap::ResolveSymbol(const std::string_view expr) const
+    std::optional<uint64_t> MemoryMap::ResolveSymbolInModules(const std::vector<MemoryModule> & modules,
+            const std::string_view expr)
     {
         const std::string_view trimmed = trimWhitespace(expr);
         if(trimmed.empty())
             return std::nullopt;
 
-        // 1. Explicit module:symbol (single ':' not part of C++ '::').
+        // 1. Explicit module:symbol (single ':' at depth 0, not part of C++ '::' or '[abi:cxx11]').
         const size_t colon = findSingleColon(trimmed);
         if(colon != std::string_view::npos)
         {
@@ -684,7 +723,7 @@ namespace ElfBug
             const std::string_view symPart = trimWhitespace(trimmed.substr(colon + 1));
             if(!modPart.empty() && !symPart.empty())
             {
-                if(const MemoryModule* mod = FindModuleByName(modPart))
+                if(const MemoryModule* mod = findModuleByNameIn(modules, modPart))
                     return lookupSymbolInModule(*mod, parseSymbolQuery(symPart));
                 return std::nullopt;
             }
@@ -717,7 +756,7 @@ namespace ElfBug
                 }
             };
 
-            for(const auto & mod : mModules)
+            for(const auto & mod : modules)
             {
                 const std::string_view file = mod.FileName();
                 const std::string shortName = mod.ShortName();
@@ -747,7 +786,7 @@ namespace ElfBug
         std::optional<uint64_t> syntheticFallback;
         for(const int rank : {0, 1, 2})
         {
-            for(const auto & mod : mModules)
+            for(const auto & mod : modules)
             {
                 if(moduleSearchRank(mod) != rank || !mod.image)
                     continue;
@@ -762,6 +801,11 @@ namespace ElfBug
             }
         }
         return syntheticFallback;
+    }
+
+    std::optional<uint64_t> MemoryMap::ResolveSymbol(const std::string_view expr) const
+    {
+        return ResolveSymbolInModules(mModules, expr);
     }
 
     bool MemoryMap::ModBaseFromName(const std::string_view name, uint64_t & base) const
@@ -813,29 +857,34 @@ namespace ElfBug
         return 0;
     }
 
+    std::vector<ModuleSymbol> MemoryMap::FormatModuleSymbols(const ElfImage & image,
+            const uint64_t bias,
+            const bool undecorate)
+    {
+        const ElfSymbolTable & table = image.Symbols();
+        std::vector<ModuleSymbol> out;
+        out.reserve(table.Count());
+        for(const auto & sym : table.All())
+        {
+            const std::string_view raw = table.NameOf(sym);
+            ModuleSymbol entry;
+            entry.address = bias + sym.vaddr;
+            entry.size = sym.size;
+            entry.kind = sym.kind;
+            entry.name = FormatSymbolName(raw, sym.kind, undecorate);
+            entry.decoratedName = FormatSymbolName(raw, sym.kind, false);
+            out.push_back(std::move(entry));
+        }
+        return out;
+    }
+
     std::vector<ModuleSymbol> MemoryMap::ModuleSymbols(const uint64_t modBase, const bool undecorate) const
     {
         for(const auto & mod : mModules)
         {
             if(mod.base != modBase)
                 continue;
-            if(!mod.image)
-                return {};
-            const ElfSymbolTable & table = mod.image->Symbols();
-            std::vector<ModuleSymbol> out;
-            out.reserve(table.Count());
-            for(const auto & sym : table.All())
-            {
-                const std::string_view raw = table.NameOf(sym);
-                ModuleSymbol entry;
-                entry.address = mod.bias + sym.vaddr;
-                entry.size = sym.size;
-                entry.kind = sym.kind;
-                entry.name = FormatSymbolName(raw, sym.kind, undecorate);
-                entry.decoratedName = FormatSymbolName(raw, sym.kind, false);
-                out.push_back(std::move(entry));
-            }
-            return out;
+            return mod.image ? FormatModuleSymbols(*mod.image, mod.bias, undecorate) : std::vector<ModuleSymbol> {};
         }
         return {};
     }

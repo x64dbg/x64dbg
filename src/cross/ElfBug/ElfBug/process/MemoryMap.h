@@ -149,6 +149,19 @@ namespace ElfBug
         [[nodiscard]] size_t ModuleSymbolCount(uint64_t modBase) const;
         [[nodiscard]] std::vector<ModuleSymbol> ModuleSymbols(uint64_t modBase, bool undecorate) const;
 
+        // Lock-free formatting/lookup helpers operating on snapshotted immutable images or module lists.
+        [[nodiscard]] static std::optional<ResolvedSymbol> ResolveAddressInModule(const ElfImage & image,
+                uint64_t bias,
+                std::string moduleName,
+                uint64_t addr,
+                bool exactOnly,
+                bool undecorate);
+        [[nodiscard]] static std::optional<uint64_t> ResolveSymbolInModules(const std::vector<MemoryModule> & modules,
+                std::string_view expr);
+        [[nodiscard]] static std::vector<ModuleSymbol> FormatModuleSymbols(const ElfImage & image,
+                uint64_t bias,
+                bool undecorate);
+
     private:
         std::vector<MemoryRegion> mRegions;
         std::vector<MemoryModule> mModules;

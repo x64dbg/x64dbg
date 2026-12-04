@@ -1,5 +1,6 @@
 #include <ElfBug/elf/ElfImageCache.h>
 #include <ElfBug/process/ProcFs.h>
+#include <ElfBug/process/TraceeMemory.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -7,6 +8,7 @@
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <utility>
 
 namespace ElfBug
@@ -94,12 +96,26 @@ namespace ElfBug
             }
             // Fall back to reading PT_DYNAMIC symbols from tracee memory for unopenable/deleted/replaced modules.
             const bool usableDiskImage = result.image && (!request.headers || result.exact || matches(*result.image, request));
-            if(!usableDiskImage && request.headers && request.headers->HasDynamic() && request.start != 0)
+            if(!usableDiskImage)
             {
-                if(auto memImage = ElfImage::ParseFromTraceeMemory(pid, request.bias, *request.headers))
+                result.image.reset();
+                result.exact = false;
+                if(request.headers && request.headers->HasDynamic() && request.start != 0)
                 {
-                    result.image = std::make_shared<const ElfImage>(std::move(*memImage));
-                    result.exact = true;
+                    const auto expectedHeaders = request.headers->HeaderBytes();
+                    std::vector<std::byte> liveHeaders(expectedHeaders.size());
+                    const bool headersStillMapped = !liveHeaders.empty() &&
+                                                    ReadTraceeMemory(pid, request.start, liveHeaders.data(), liveHeaders.size()) ==
+                                                    static_cast<ssize_t>(liveHeaders.size()) &&
+                                                    std::memcmp(liveHeaders.data(), expectedHeaders.data(), liveHeaders.size()) == 0;
+                    if(headersStillMapped)
+                    {
+                        if(auto memImage = ElfImage::ParseFromTraceeMemory(pid, request.bias, *request.headers))
+                        {
+                            result.image = std::make_shared<const ElfImage>(std::move(*memImage));
+                            result.exact = true;
+                        }
+                    }
                 }
             }
             return result;

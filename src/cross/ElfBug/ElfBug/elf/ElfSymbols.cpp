@@ -3,10 +3,13 @@
 #include <cxxabi.h>
 #include <zydis_wrapper.h>
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace ElfBug
 {
@@ -43,6 +46,7 @@ namespace ElfBug
                 ".lto_priv.",
                 ".localalias",
                 ".clone.",
+                ".llvm.",
             };
             for(const std::string_view prefix : kPrefixes)
             {
@@ -173,16 +177,73 @@ namespace ElfBug
             return end ? std::string_view(start, static_cast<size_t>(end - start)) : std::string_view{};
         }
 
+        bool checkedAdd(const uint64_t a, const uint64_t b, uint64_t & out)
+        {
+            if(a > std::numeric_limits<uint64_t>::max() - b)
+                return false;
+            out = a + b;
+            return true;
+        }
+
+        bool isSpecialDemangledPrefix(const std::string_view text)
+        {
+            static constexpr std::string_view kSpecial[] =
+            {
+                "non-virtual thunk to ",
+                "virtual thunk to ",
+                "covariant return thunk to ",
+                "vtable for ",
+                "construction vtable for ",
+                "typeinfo for ",
+                "typeinfo name for ",
+                "VTT for ",
+                "guard variable for ",
+            };
+            return std::any_of(std::begin(kSpecial), std::end(kSpecial), [text](const std::string_view prefix)
+            {
+                return text.starts_with(prefix);
+            });
+        }
+
         // Strips a leading return type from a demangled template function signature, e.g.
-        // "long ns::Fn<int>(int)" -> "ns::Fn<int>(int)", while preserving "operator new(...)".
+        // "long ns::Fn<int>(int)" -> "ns::Fn<int>(int)", while preserving thunks and operators.
         std::string_view stripReturnType(const std::string_view demangled)
         {
+            if(isSpecialDemangledPrefix(demangled))
+                return demangled;
+
             int angleDepth = 0;
             size_t parenPos = std::string_view::npos;
             size_t lastTopSpace = std::string_view::npos;
+            bool inOperatorName = false;
+
             for(size_t i = 0; i < demangled.size(); ++i)
             {
                 const char c = demangled[i];
+                if(angleDepth == 0 && !inOperatorName)
+                {
+                    const bool atTokenBoundary = i == 0 || demangled[i - 1] == ' ' ||
+                                                 (i >= 2 && demangled[i - 2] == ':' && demangled[i - 1] == ':');
+                    if(atTokenBoundary && demangled.substr(i).starts_with("operator"))
+                    {
+                        const size_t afterOp = i + 8;
+                        if(afterOp < demangled.size())
+                        {
+                            const char next = demangled[afterOp];
+                            if(!std::isalnum(static_cast<unsigned char>(next)) && next != '_')
+                            {
+                                inOperatorName = true;
+                                // Skip comparison operator punctuation so operator< / operator<< does not skew angleDepth.
+                                size_t skip = afterOp;
+                                while(skip < demangled.size() && (demangled[skip] == '<' || demangled[skip] == '>' || demangled[skip] == '='))
+                                    ++skip;
+                                i = skip - 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
                 if(c == '<')
                     ++angleDepth;
                 else if(c == '>' && angleDepth > 0)
@@ -194,28 +255,27 @@ namespace ElfBug
                         parenPos = i;
                         break;
                     }
-                    if(c == ' ')
+                    if(c == ' ' && !inOperatorName)
                         lastTopSpace = i;
                 }
             }
             if(parenPos == std::string_view::npos || lastTopSpace == std::string_view::npos)
                 return demangled;
-            const std::string_view beforeSpace = demangled.substr(0, lastTopSpace);
-            if(beforeSpace.ends_with("operator"))
-                return demangled;
             return demangled.substr(lastTopSpace + 1);
         }
 
-        // Extracts a substring token that must appear in the Itanium mangled name for 'query',
-        // or empty if prefiltering cannot be applied (e.g. operators or std:: standard substitutions).
+        // Extracts a pure identifier token guaranteed to appear verbatim in the Itanium mangled name,
+        // or empty if prefiltering cannot safely be applied.
         std::string_view demangledPrefilterToken(const std::string_view query)
         {
-            if(query.find("std::") != std::string_view::npos)
+            if(query.find("std::") != std::string_view::npos ||
+                    query.find("(anonymous namespace)") != std::string_view::npos ||
+                    isSpecialDemangledPrefix(query))
                 return {};
-            const size_t paren = query.find('(');
-            const size_t angle = query.find('<');
-            const size_t end = std::min(paren, angle);
-            std::string_view stem = end == std::string_view::npos ? query : query.substr(0, end);
+
+            const std::string_view stripped = stripReturnType(query);
+            const size_t end = stripped.find_first_of("(<[");
+            std::string_view stem = end == std::string_view::npos ? stripped : stripped.substr(0, end);
             const size_t colons = stem.rfind("::");
             if(colons != std::string_view::npos)
                 stem = stem.substr(colons + 2);
@@ -223,7 +283,11 @@ namespace ElfBug
                 stem.remove_prefix(1);
             if(stem.empty() || stem.starts_with("operator"))
                 return {};
-            return stem;
+            const bool pureIdent = std::all_of(stem.begin(), stem.end(), [](const char c)
+            {
+                return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+            });
+            return pureIdent ? stem : std::string_view{};
         }
 
         std::optional<uint64_t> vaddrToFileOffset(const uint64_t vaddr, const std::vector<ElfSegment> & segments)
@@ -232,8 +296,15 @@ namespace ElfBug
             {
                 if(seg.filesz == 0)
                     continue;
-                if(vaddr >= seg.vaddr && vaddr < seg.vaddr + seg.filesz)
-                    return seg.offset + (vaddr - seg.vaddr);
+                uint64_t segFileEnd = 0;
+                if(!checkedAdd(seg.vaddr, seg.filesz, segFileEnd))
+                    continue;
+                if(vaddr >= seg.vaddr && vaddr < segFileEnd)
+                {
+                    uint64_t fileOff = 0;
+                    if(checkedAdd(seg.offset, vaddr - seg.vaddr, fileOff))
+                        return fileOff;
+                }
             }
             return std::nullopt;
         }
@@ -248,24 +319,19 @@ namespace ElfBug
             });
         }
 
-        // Translates a PT_DYNAMIC d_ptr value to a reader address:
-        // - In tracee memory: glibc x86_64 relocates d_ptr in-place (+bias), whereas [vdso], musl,
-        //   non-PIE, and pre-relocation stops leave it as a link-time vaddr.
-        // - On disk: translates link-time vaddr via PT_LOAD segments to a file offset.
+        // Translates a PT_DYNAMIC d_ptr using a table-wide relocation decision (never mixing modes).
         std::optional<uint64_t> resolveDynamicPtr(const uint64_t dPtr,
                 const uint64_t bias,
                 const std::vector<ElfSegment> & segments,
-                const bool inMemory)
+                const bool inMemory,
+                const bool addBias)
         {
             if(dPtr == 0)
                 return std::nullopt;
             if(!inMemory)
                 return vaddrToFileOffset(dPtr, segments);
-            if(vaddrInLoadedSegments(dPtr, bias, segments))
-                return dPtr;
-            if(bias != 0 && vaddrInLoadedSegments(bias + dPtr, bias, segments))
-                return bias + dPtr;
-            return std::nullopt;
+            const uint64_t target = addBias ? (bias + dPtr) : dPtr;
+            return vaddrInLoadedSegments(target, bias, segments) ? std::optional<uint64_t>(target) : std::nullopt;
         }
 
         struct RawSymtab
@@ -282,7 +348,7 @@ namespace ElfBug
                                RawSymtab & out)
         {
             const Elf64_Shdr & symShdr = shdrs[symIndex];
-            if(symShdr.sh_entsize != sizeof(Elf64_Sym) || symShdr.sh_size == 0 || symShdr.sh_size > kMaxSymtabBytes)
+            if(symShdr.sh_entsize != sizeof(Elf64_Sym) || symShdr.sh_size < sizeof(Elf64_Sym) || symShdr.sh_size > kMaxSymtabBytes)
                 return false;
             if(symShdr.sh_link >= shdrs.size())
                 return false;
@@ -327,6 +393,8 @@ namespace ElfBug
     {
         ElfSymbolTable table;
         std::unordered_map<uint64_t, std::vector<uint32_t>> byVaddr;
+        // Tracks whether each symbol in table.mSymbols has authoritative SHT_GNU_versym info.
+        std::vector<bool> hasKnownVersion;
 
         uint32_t internName(const std::string_view name)
         {
@@ -342,24 +410,38 @@ namespace ElfBug
                  const ElfSymbolKind kind,
                  const uint8_t binding,
                  const bool fromSymtab,
-                 const bool hiddenVersion)
+                 const std::optional<bool> hiddenVersion)
         {
             if(name.empty() || table.mNames.size() + name.size() + 1 > kMaxStrtabBytes)
                 return;
 
-            // Deduplicate identical (vaddr, name) entries, upgrading metadata if the new entry is richer.
+            // Deduplicate identical (vaddr, name) entries, preserving authoritative .dynsym version flags.
             auto & bucket = byVaddr[vaddr];
             for(const uint32_t idx : bucket)
             {
                 ElfSymbol & existing = table.mSymbols[idx];
                 if(table.NameOf(existing) != name)
                     continue;
+
+                bool mergedHidden = existing.hiddenVersion;
+                if(hiddenVersion.has_value())
+                {
+                    if(hasKnownVersion[idx])
+                        mergedHidden = existing.hiddenVersion && *hiddenVersion;
+                    else
+                    {
+                        mergedHidden = *hiddenVersion;
+                        hasKnownVersion[idx] = true;
+                    }
+                }
+                existing.hiddenVersion = mergedHidden;
+
                 ElfSymbol candidate = existing;
                 candidate.size = size != 0 ? size : existing.size;
                 candidate.kind = kind;
                 candidate.binding = binding;
                 candidate.fromSymtab = fromSymtab;
-                candidate.hiddenVersion = hiddenVersion;
+                candidate.hiddenVersion = mergedHidden;
                 if(betterCanonical(candidate, name, existing, name))
                     existing = candidate;
                 else if(existing.size == 0 && size != 0)
@@ -375,9 +457,10 @@ namespace ElfBug
             sym.kind = kind;
             sym.binding = binding;
             sym.fromSymtab = fromSymtab;
-            sym.hiddenVersion = hiddenVersion;
+            sym.hiddenVersion = hiddenVersion.value_or(false);
             const auto idx = static_cast<uint32_t>(table.mSymbols.size());
             table.mSymbols.push_back(sym);
+            hasKnownVersion.push_back(hiddenVersion.has_value());
             bucket.push_back(idx);
         }
 
@@ -457,6 +540,13 @@ namespace ElfBug
         {
             if(mCanonical.empty() || mSymbols[i].vaddr != mSymbols[mCanonical.back()].vaddr)
                 mCanonical.push_back(i);
+            else if(!isSynthetic(mSymbols[i].kind))
+            {
+                // Propagate known size from non-canonical aliases when the canonical alias is unsized.
+                ElfSymbol & canonical = mSymbols[mCanonical.back()];
+                if(!isSynthetic(canonical.kind) && mSymbols[i].size > canonical.size)
+                    canonical.size = mSymbols[i].size;
+            }
         }
     }
 
@@ -465,10 +555,19 @@ namespace ElfBug
             const std::string & shstrtab)
     {
         Builder builder;
+        std::unordered_set<size_t> relaLinkedSymtabs;
+        for(const auto & shdr : shdrs)
+        {
+            if(shdr.sh_type == SHT_RELA && (shdr.sh_flags & SHF_ALLOC) && shdr.sh_link < shdrs.size())
+                relaLinkedSymtabs.insert(shdr.sh_link);
+        }
+
         std::unordered_map<size_t, RawSymtab> loadedSymtabs;
+        std::unordered_set<size_t> attemptedSymtabs;
 
         auto ingestSymtab = [&](const size_t symIndex, const bool fromSymtab)
         {
+            attemptedSymtabs.insert(symIndex);
             RawSymtab raw;
             if(!loadSectionSymtab(read, shdrs, symIndex, raw))
                 return;
@@ -502,37 +601,47 @@ namespace ElfBug
                 if(!readStringFromTable(raw.strtab, sym.st_name, name))
                     continue;
 
-                bool hidden = false;
+                std::optional<bool> hidden;
                 if(!fromSymtab && i < raw.versym.size())
                 {
                     const uint16_t ver = raw.versym[i];
                     const uint16_t verIdx = ver & kVersymIndexMask;
-                    if(verIdx >= 2 && (ver & kVersymHidden) != 0)
-                        hidden = true;
+                    hidden = (verIdx >= 2 && (ver & kVersymHidden) != 0);
                 }
 
                 builder.add(sym.st_value, sym.st_size, name, symbolKindFromType(type),
                             ELF64_ST_BIND(sym.st_info), fromSymtab, hidden);
             }
 
-            loadedSymtabs.emplace(symIndex, std::move(raw));
+            // Only retain symtabs needed by allocated SHT_RELA sections (avoids keeping huge .symtab in RAM).
+            if(relaLinkedSymtabs.contains(symIndex))
+                loadedSymtabs.emplace(symIndex, std::move(raw));
         };
 
         // Parse .symtab and .dynsym independently so an oversized/corrupt .symtab falls back cleanly to .dynsym.
+        bool parsedSymtab = false;
+        bool parsedDynsym = false;
         for(size_t i = 0; i < shdrs.size(); ++i)
         {
-            if(shdrs[i].sh_type == SHT_SYMTAB)
+            if(shdrs[i].sh_type == SHT_SYMTAB && !parsedSymtab)
+            {
                 ingestSymtab(i, true);
-            else if(shdrs[i].sh_type == SHT_DYNSYM)
+                parsedSymtab = true;
+            }
+            else if(shdrs[i].sh_type == SHT_DYNSYM && !parsedDynsym)
+            {
                 ingestSymtab(i, false);
+                parsedDynsym = true;
+            }
         }
 
-        // Collect GOT slots from SHT_RELA sections (.rela.plt, .rela.dyn, .rela.iplt).
+        // Collect GOT slots from allocated SHT_RELA sections (.rela.plt, .rela.dyn, .rela.iplt).
         std::unordered_map<uint64_t, std::string> gotMap;
         for(const auto & shdr : shdrs)
         {
-            if(shdr.sh_type != SHT_RELA || shdr.sh_entsize != sizeof(Elf64_Rela) ||
-                    shdr.sh_size == 0 || shdr.sh_size > kMaxRelaBytes)
+            if(shdr.sh_type != SHT_RELA || !(shdr.sh_flags & SHF_ALLOC) ||
+                    shdr.sh_entsize != sizeof(Elf64_Rela) ||
+                    shdr.sh_size < sizeof(Elf64_Rela) || shdr.sh_size > kMaxRelaBytes)
                 continue;
 
             const auto relaCount = static_cast<size_t>(shdr.sh_size / sizeof(Elf64_Rela));
@@ -544,9 +653,10 @@ namespace ElfBug
             if(shdr.sh_link < shdrs.size())
             {
                 auto it = loadedSymtabs.find(shdr.sh_link);
-                if(it == loadedSymtabs.end() &&
+                if(it == loadedSymtabs.end() && !attemptedSymtabs.contains(shdr.sh_link) &&
                         (shdrs[shdr.sh_link].sh_type == SHT_DYNSYM || shdrs[shdr.sh_link].sh_type == SHT_SYMTAB))
                 {
+                    attemptedSymtabs.insert(shdr.sh_link);
                     RawSymtab extra;
                     if(loadSectionSymtab(read, shdrs, shdr.sh_link, extra))
                         it = loadedSymtabs.emplace(shdr.sh_link, std::move(extra)).first;
@@ -581,11 +691,11 @@ namespace ElfBug
                     continue;
 
                 gotMap.try_emplace(rela.r_offset, std::string(symName));
-                builder.add(rela.r_offset, sizeof(uint64_t), symName, ElfSymbolKind::Import, STB_GLOBAL, false, false);
+                builder.add(rela.r_offset, sizeof(uint64_t), symName, ElfSymbolKind::Import, STB_GLOBAL, false, std::nullopt);
             }
         }
 
-        // Synthesize PLT stubs by decoding RIP-relative indirect jumps in .plt / .plt.sec / .plt.got / .iplt.
+        // Synthesize PLT stubs by decoding RIP-relative indirect jumps in allocated .plt / .plt.sec / .plt.got / .iplt.
         if(!gotMap.empty())
         {
             ZydisDecoder decoder;
@@ -593,7 +703,7 @@ namespace ElfBug
 
             for(const auto & shdr : shdrs)
             {
-                if(shdr.sh_type == SHT_NOBITS || !(shdr.sh_flags & SHF_EXECINSTR) ||
+                if(shdr.sh_type == SHT_NOBITS || !(shdr.sh_flags & SHF_ALLOC) || !(shdr.sh_flags & SHF_EXECINSTR) ||
                         shdr.sh_size == 0 || shdr.sh_size > kMaxPltBytes)
                     continue;
                 const std::string_view name = sectionName(shdr, shstrtab);
@@ -635,9 +745,35 @@ namespace ElfBug
                         const auto gotIt = gotMap.find(target);
                         if(gotIt != gotMap.end())
                         {
-                            const uint64_t stubAddr = (prevWasEndbr64 && prevEnd == pc) ? prevAddr : pc;
-                            const uint64_t stubSize = (pc + instr.length) - stubAddr;
-                            builder.add(stubAddr, stubSize, gotIt->second, ElfSymbolKind::PltStub, STB_GLOBAL, false, false);
+                            const bool hasEndbr = prevWasEndbr64 && prevEnd == pc;
+                            const uint64_t stubAddr = hasEndbr ? prevAddr : pc;
+                            uint64_t stubEnd = pc + instr.length;
+
+                            // Classic non-CET .plt entry is: jmp [rip+got]; push reloc_idx; jmp PLT0.
+                            // Include the lazy-binding trampoline so stepping into it still resolves to JMP.&sym+offset.
+                            if(name == ".plt" && !hasEndbr && offset + instr.length < code.size())
+                            {
+                                ZydisDecodedInstruction pushInstr{};
+                                ZydisDecodedOperand pushOps[ZYDIS_MAX_OPERAND_COUNT];
+                                const size_t afterJmp = offset + instr.length;
+                                if(ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, code.data() + afterJmp, code.size() - afterJmp,
+                                                                       &pushInstr, pushOps)) &&
+                                        pushInstr.mnemonic == ZYDIS_MNEMONIC_PUSH &&
+                                        afterJmp + pushInstr.length < code.size())
+                                {
+                                    ZydisDecodedInstruction tailJmp{};
+                                    ZydisDecodedOperand tailOps[ZYDIS_MAX_OPERAND_COUNT];
+                                    const size_t afterPush = afterJmp + pushInstr.length;
+                                    if(ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, code.data() + afterPush, code.size() - afterPush,
+                                                                           &tailJmp, tailOps)) &&
+                                            tailJmp.mnemonic == ZYDIS_MNEMONIC_JMP &&
+                                            tailJmp.operand_count_visible >= 1 &&
+                                            tailOps[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                                        stubEnd = shdr.sh_addr + afterPush + tailJmp.length;
+                                }
+                            }
+
+                            builder.add(stubAddr, stubEnd - stubAddr, gotIt->second, ElfSymbolKind::PltStub, STB_GLOBAL, false, std::nullopt);
                         }
                     }
 
@@ -741,20 +877,41 @@ namespace ElfBug
         if(dtSymtab == 0 || dtStrtab == 0 || dtStrsz == 0 || dtStrsz > kMaxStrtabBytes || dtSyment != sizeof(Elf64_Sym))
             return {};
 
-        const auto symLoc = resolveDynamicPtr(dtSymtab, bias, segments, inMemory);
-        const auto strLoc = resolveDynamicPtr(dtStrtab, bias, segments, inMemory);
+        // Decide once per PT_DYNAMIC table whether d_ptr values are already relocated (+bias) or link-time vaddrs.
+        bool addBias = false;
+        if(inMemory && bias != 0)
+        {
+            const uint64_t allPtrs[] = {dtSymtab, dtStrtab, dtHash, dtGnuHash, dtVersym, dtJmprel, dtRela};
+            bool allRawInSegs = true;
+            bool allBiasedInSegs = true;
+            for(const uint64_t ptr : allPtrs)
+            {
+                if(ptr == 0)
+                    continue;
+                allRawInSegs = allRawInSegs && vaddrInLoadedSegments(ptr, bias, segments);
+                allBiasedInSegs = allBiasedInSegs && vaddrInLoadedSegments(bias + ptr, bias, segments);
+            }
+            if(allBiasedInSegs && !allRawInSegs)
+                addBias = true;
+            else if(!allRawInSegs && !allBiasedInSegs)
+                return {};
+        }
+
+        const auto symLoc = resolveDynamicPtr(dtSymtab, bias, segments, inMemory, addBias);
+        const auto strLoc = resolveDynamicPtr(dtStrtab, bias, segments, inMemory, addBias);
         if(!symLoc || !strLoc)
             return {};
 
-        // Pre-read DT_JMPREL / DT_RELA so we also discover undefined import symbol indices when
-        // DT_GNU_HASH has all-zero buckets (GNU ld emits symoffset = 1 on zero-export PIEs).
+        const uint64_t maxSyms = kMaxSymtabBytes / sizeof(Elf64_Sym);
+
+        // Pre-read DT_JMPREL / DT_RELA so we can discover undefined import indices when DT_GNU_HASH has empty buckets.
         std::vector<Elf64_Rela> dynamicRelas;
         uint64_t maxRelaSymIdx = 0;
         auto readDynamicRelas = [&](const uint64_t relaPtr, const uint64_t relaSize)
         {
             if(relaPtr == 0 || relaSize < sizeof(Elf64_Rela) || relaSize > kMaxRelaBytes)
                 return;
-            const auto relaLoc = resolveDynamicPtr(relaPtr, bias, segments, inMemory);
+            const auto relaLoc = resolveDynamicPtr(relaPtr, bias, segments, inMemory, addBias);
             if(!relaLoc)
                 return;
             const auto count = static_cast<size_t>(relaSize / sizeof(Elf64_Rela));
@@ -769,7 +926,11 @@ namespace ElfBug
             {
                 const auto rType = static_cast<uint32_t>(ELF64_R_TYPE(dynamicRelas[i].r_info));
                 if(rType == R_X86_64_JUMP_SLOT || rType == R_X86_64_GLOB_DAT)
-                    maxRelaSymIdx = std::max(maxRelaSymIdx, static_cast<uint64_t>(ELF64_R_SYM(dynamicRelas[i].r_info)));
+                {
+                    const auto rSym = static_cast<uint64_t>(ELF64_R_SYM(dynamicRelas[i].r_info));
+                    if(rSym > 0 && rSym < maxSyms)
+                        maxRelaSymIdx = std::max(maxRelaSymIdx, rSym);
+                }
             }
         };
         if(dtPltrel == DT_RELA)
@@ -779,18 +940,22 @@ namespace ElfBug
 
         // Determine symbol count from DT_HASH, DT_GNU_HASH, and dynamic relocation references.
         uint64_t symCount = 0;
+        bool authoritativeCount = false;
         if(dtHash != 0)
         {
-            if(const auto hashLoc = resolveDynamicPtr(dtHash, bias, segments, inMemory))
+            if(const auto hashLoc = resolveDynamicPtr(dtHash, bias, segments, inMemory, addBias))
             {
                 uint32_t header[2] = {};
-                if(read(*hashLoc, header, sizeof(header)))
+                if(read(*hashLoc, header, sizeof(header)) && header[1] > 0 && header[1] <= maxSyms)
+                {
                     symCount = header[1]; // nchain
+                    authoritativeCount = true;
+                }
             }
         }
-        if(symCount == 0 && dtGnuHash != 0)
+        if(!authoritativeCount && dtGnuHash != 0)
         {
-            if(const auto gnuLoc = resolveDynamicPtr(dtGnuHash, bias, segments, inMemory))
+            if(const auto gnuLoc = resolveDynamicPtr(dtGnuHash, bias, segments, inMemory, addBias))
             {
                 uint32_t header[4] = {};
                 if(read(*gnuLoc, header, sizeof(header)))
@@ -798,9 +963,15 @@ namespace ElfBug
                     const uint32_t nbuckets = header[0];
                     const uint32_t symoffset = header[1];
                     const uint32_t bloomSize = header[2];
-                    if(nbuckets > 0 && nbuckets <= kMaxGnuHashBuckets && bloomSize <= kMaxGnuHashBuckets)
+                    uint64_t bucketsLoc = 0;
+                    uint64_t chainsLoc = 0;
+                    const uint64_t bloomBytes = static_cast<uint64_t>(bloomSize) * sizeof(uint64_t);
+                    const uint64_t bucketBytes = static_cast<uint64_t>(nbuckets) * sizeof(uint32_t);
+                    if(nbuckets > 0 && nbuckets <= kMaxGnuHashBuckets && bloomSize <= kMaxGnuHashBuckets &&
+                            symoffset <= maxSyms &&
+                            checkedAdd(*gnuLoc, sizeof(header) + bloomBytes, bucketsLoc) &&
+                            checkedAdd(bucketsLoc, bucketBytes, chainsLoc))
                     {
-                        const uint64_t bucketsLoc = *gnuLoc + sizeof(header) + static_cast<uint64_t>(bloomSize) * sizeof(uint64_t);
                         std::vector<uint32_t> buckets(nbuckets);
                         if(read(bucketsLoc, buckets.data(), buckets.size() * sizeof(uint32_t)))
                         {
@@ -810,33 +981,53 @@ namespace ElfBug
 
                             if(maxBucket < symoffset)
                                 symCount = symoffset;
-                            else
+                            else if(maxBucket < maxSyms)
                             {
-                                const uint64_t chainsLoc = bucketsLoc + static_cast<uint64_t>(nbuckets) * sizeof(uint32_t);
-                                uint32_t idx = maxBucket;
+                                constexpr size_t kChunkWords = 64;
+                                uint32_t chunk[kChunkWords];
+                                uint64_t idx = maxBucket;
                                 uint32_t steps = 0;
-                                while(steps < kMaxGnuHashChainSteps)
+                                bool terminated = false;
+                                while(steps < kMaxGnuHashChainSteps && idx < maxSyms)
                                 {
-                                    uint32_t chain = 0;
-                                    const uint64_t entryLoc = chainsLoc + static_cast<uint64_t>(idx - symoffset) * sizeof(uint32_t);
-                                    if(!read(entryLoc, &chain, sizeof(chain)))
+                                    uint64_t entryLoc = 0;
+                                    const uint64_t chainOff = (idx - symoffset) * sizeof(uint32_t);
+                                    if(!checkedAdd(chainsLoc, chainOff, entryLoc))
                                         break;
-                                    ++idx;
-                                    ++steps;
-                                    if((chain & 1u) != 0)
+                                    size_t wordsToRead = std::min<size_t>(
+                                                             kChunkWords,
+                                                             static_cast<size_t>(std::min<uint64_t>(kMaxGnuHashChainSteps - steps, maxSyms - idx)));
+                                    while(wordsToRead > 0 && !read(entryLoc, chunk, wordsToRead * sizeof(uint32_t)))
+                                        wordsToRead /= 2;
+                                    if(wordsToRead == 0)
+                                        break;
+                                    for(size_t w = 0; w < wordsToRead; ++w)
+                                    {
+                                        ++idx;
+                                        ++steps;
+                                        if((chunk[w] & 1u) != 0)
+                                        {
+                                            terminated = true;
+                                            break;
+                                        }
+                                    }
+                                    if(terminated)
                                         break;
                                 }
-                                symCount = idx;
+                                if(terminated && idx <= maxSyms)
+                                {
+                                    symCount = idx;
+                                    authoritativeCount = true;
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        if(maxRelaSymIdx > 0)
+        if(!authoritativeCount && maxRelaSymIdx > 0)
             symCount = std::max(symCount, maxRelaSymIdx + 1);
 
-        const uint64_t maxSyms = kMaxSymtabBytes / sizeof(Elf64_Sym);
         if(symCount == 0 || symCount > maxSyms)
             return {};
 
@@ -853,7 +1044,7 @@ namespace ElfBug
         std::vector<uint16_t> versym;
         if(dtVersym != 0)
         {
-            if(const auto verLoc = resolveDynamicPtr(dtVersym, bias, segments, inMemory))
+            if(const auto verLoc = resolveDynamicPtr(dtVersym, bias, segments, inMemory, addBias))
             {
                 versym.resize(syms.size());
                 if(!read(*verLoc, versym.data(), versym.size() * sizeof(uint16_t)))
@@ -875,13 +1066,12 @@ namespace ElfBug
             if(!readStringFromTable(strtab, sym.st_name, name))
                 continue;
 
-            bool hidden = false;
+            std::optional<bool> hidden;
             if(i < versym.size())
             {
                 const uint16_t ver = versym[i];
                 const uint16_t verIdx = ver & kVersymIndexMask;
-                if(verIdx >= 2 && (ver & kVersymHidden) != 0)
-                    hidden = true;
+                hidden = (verIdx >= 2 && (ver & kVersymHidden) != 0);
             }
 
             builder.add(sym.st_value, sym.st_size, name, symbolKindFromType(type),
@@ -911,7 +1101,7 @@ namespace ElfBug
             else
                 continue;
 
-            builder.add(rela.r_offset, sizeof(uint64_t), symName, ElfSymbolKind::Import, STB_GLOBAL, false, false);
+            builder.add(rela.r_offset, sizeof(uint64_t), symName, ElfSymbolKind::Import, STB_GLOBAL, false, std::nullopt);
         }
 
         builder.table.finalize();
@@ -942,39 +1132,41 @@ namespace ElfBug
         if(exactOnly)
             return std::nullopt;
 
-        // Walk backward a bounded window to find an enclosing sized parent symbol (handles nested inner labels).
+        // First look for a sized enclosing parent symbol (handles nested inner labels, including unsized ones).
         for(size_t step = 0; step < kMaxEnclosingWalk && step <= startPos; ++step)
         {
             const ElfSymbol & cand = mSymbols[mCanonical[startPos - step]];
-            const uint64_t offset = vaddr - cand.vaddr;
             if(cand.size > 0)
             {
+                const uint64_t offset = vaddr - cand.vaddr;
                 if(offset < cand.size)
                     return ElfSymbolMatch{&cand, offset};
             }
-            else if(step == 0 && !isSynthetic(cand.kind) && offset < kMaxUnsizedOffset)
+        }
+
+        // Fall back to an unsized immediate predecessor only within the same executable section/segment.
+        const uint64_t directOffset = vaddr - direct.vaddr;
+        if(direct.size == 0 && !isSynthetic(direct.kind) && directOffset < kMaxUnsizedOffset)
+        {
+            if(!sections.empty())
             {
-                // For unsized symbols, only accept offsets within the same executable section (or PF_X segment when stripped).
-                if(!sections.empty())
+                for(const auto & sec : sections)
                 {
-                    for(const auto & sec : sections)
-                    {
-                        if((sec.flags & SHF_EXECINSTR) &&
-                                cand.vaddr >= sec.addr && cand.vaddr < sec.addr + sec.size &&
-                                vaddr >= sec.addr && vaddr < sec.addr + sec.size)
-                            return ElfSymbolMatch{&cand, offset};
-                    }
+                    if((sec.flags & SHF_EXECINSTR) &&
+                            direct.vaddr >= sec.addr && direct.vaddr < sec.addr + sec.size &&
+                            vaddr >= sec.addr && vaddr < sec.addr + sec.size)
+                        return ElfSymbolMatch{&direct, directOffset};
                 }
-                else
+            }
+            else
+            {
+                for(const auto & seg : segments)
                 {
-                    for(const auto & seg : segments)
-                    {
-                        const uint64_t segEnd = seg.End();
-                        if((seg.flags & PF_X) &&
-                                cand.vaddr >= seg.vaddr && cand.vaddr < segEnd &&
-                                vaddr >= seg.vaddr && vaddr < segEnd)
-                            return ElfSymbolMatch{&cand, offset};
-                    }
+                    const uint64_t segEnd = seg.End();
+                    if((seg.flags & PF_X) &&
+                            direct.vaddr >= seg.vaddr && direct.vaddr < segEnd &&
+                            vaddr >= seg.vaddr && vaddr < segEnd)
+                        return ElfSymbolMatch{&direct, directOffset};
                 }
             }
         }

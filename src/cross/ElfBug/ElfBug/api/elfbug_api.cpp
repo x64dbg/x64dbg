@@ -45,7 +45,8 @@ namespace
         if(size == 0)
             return;
         const std::string_view kept = ElfBug::Utf8Prefix(source, size - 1);
-        std::memcpy(dest, kept.data(), kept.size());
+        if(!kept.empty())
+            std::memcpy(dest, kept.data(), kept.size());
         dest[kept.size()] = '\0';
     }
 

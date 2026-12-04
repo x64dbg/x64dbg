@@ -86,15 +86,19 @@ namespace
         // [3] .debug_info (non-SHF_ALLOC)
         // [4] .tdata (SHF_ALLOC | SHF_TLS)
         // [5] .strtab
-        // [6] .symtab (with SHN_XINDEX, SHN_ABS, SHN_COMMON, STT_TLS, non-SHF_ALLOC)
+        // [6] .symtab (with SHN_XINDEX, SHN_ABS, SHN_COMMON, STT_TLS, non-SHF_ALLOC,
+        //              duplicate versioned symbols, unsized/sized alias pair, C++ edge cases)
         // [7] .symtab_shndx (SHT_SYMTAB_SHNDX)
         // [8] .dynstr
-        // [9] .dynsym (versioned pair at same vaddr: hidden vs default)
+        // [9] .dynsym (versioned pair at same vaddr + undefined pltgot_target)
         // [10] .gnu.version (SHT_GNU_versym)
+        // [11] .rela.dyn (SHF_ALLOC R_X86_64_GLOB_DAT for pltgot_target at 0x1180)
+        // [12] .plt.got (SHF_ALLOC | SHF_EXECINSTR 8-byte jmp [rip+disp] stub at 0x1100)
         std::vector<std::byte> buf(0x4000, std::byte{0});
 
         static constexpr char kShstrtab[] =
-            "\0.shstrtab\0.text\0.debug_info\0.tdata\0.strtab\0.symtab\0.symtab_shndx\0.dynstr\0.dynsym\0.gnu.version";
+            "\0.shstrtab\0.text\0.debug_info\0.tdata\0.strtab\0.symtab\0.symtab_shndx\0"
+            ".dynstr\0.dynsym\0.gnu.version\0.rela.dyn\0.plt.got";
         const std::string shstrtab(kShstrtab, sizeof(kShstrtab));
         auto shNameOff = [&](const std::string & name) -> uint32_t
         {
@@ -120,9 +124,16 @@ namespace
         const uint32_t sNonAlloc = addStr(strtab, "sym_non_alloc");
         const uint32_t sUnique = addStr(strtab, "sym_unique_obj");
         const uint32_t sWeak = addStr(strtab, "sym_weak_obj");
+        const uint32_t sOld = addStr(strtab, "old");
+        const uint32_t sDefault = addStr(strtab, "default_versioned_fn");
+        const uint32_t sAliasUnsized = addStr(strtab, "sym_alias_unsized");
+        const uint32_t sAliasSized = addStr(strtab, "sym_alias_sized");
+        const uint32_t sThunk = addStr(strtab, "_ZThn8_N6sym_ns6Widget7ComputeEi");
+        const uint32_t sConvOp = addStr(strtab, "_ZNK6sym_ns6WidgetcvyEv");
+        const uint32_t sVtable = addStr(strtab, "_ZTVN6sym_ns6WidgetE");
 
-        std::vector<Elf64_Sym> syms(8);
-        std::vector<uint32_t> shndxExt(8, 0);
+        std::vector<Elf64_Sym> syms(15);
+        std::vector<uint32_t> shndxExt(15, 0);
 
         // [1] SHN_XINDEX -> section 2 (.text)
         syms[1].st_name = sXindex;
@@ -169,13 +180,59 @@ namespace
         syms[7].st_value = 0x1040;
         syms[7].st_size = 8;
 
-        // .dynsym + .gnu.version: hidden short name vs default longer name at 0x1080
+        // [8] & [9] Present in BOTH .symtab and .dynsym: .symtab must NOT clobber .dynsym's VERSYM_HIDDEN!
+        syms[8].st_name = sOld;
+        syms[8].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+        syms[8].st_shndx = 2;
+        syms[8].st_value = 0x1080;
+        syms[8].st_size = 0x10;
+
+        syms[9].st_name = sDefault;
+        syms[9].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+        syms[9].st_shndx = 2;
+        syms[9].st_value = 0x1080;
+        syms[9].st_size = 0x10;
+
+        // [10] & [11] Global unsized alias + local sized impl at 0x10B0 -> canonical inherits size 0x18.
+        syms[10].st_name = sAliasUnsized;
+        syms[10].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+        syms[10].st_shndx = 2;
+        syms[10].st_value = 0x10B0;
+        syms[10].st_size = 0;
+
+        syms[11].st_name = sAliasSized;
+        syms[11].st_info = ELF64_ST_INFO(STB_LOCAL, STT_FUNC);
+        syms[11].st_shndx = 2;
+        syms[11].st_value = 0x10B0;
+        syms[11].st_size = 0x18;
+
+        // [12..14] C++ special demangled symbols (thunk, multi-word conversion op, vtable).
+        syms[12].st_name = sThunk;
+        syms[12].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+        syms[12].st_shndx = 2;
+        syms[12].st_value = 0x10D0;
+        syms[12].st_size = 8;
+
+        syms[13].st_name = sConvOp;
+        syms[13].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+        syms[13].st_shndx = 2;
+        syms[13].st_value = 0x10E0;
+        syms[13].st_size = 8;
+
+        syms[14].st_name = sVtable;
+        syms[14].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_OBJECT);
+        syms[14].st_shndx = 2;
+        syms[14].st_value = 0x10F0;
+        syms[14].st_size = 8;
+
+        // .dynsym + .gnu.version: hidden short name vs default longer name at 0x1080, plus undefined pltgot_target.
         std::string dynstr(1, '\0');
         const uint32_t dHidden = addStr(dynstr, "old");
         const uint32_t dDefault = addStr(dynstr, "default_versioned_fn");
+        const uint32_t dPltGot = addStr(dynstr, "pltgot_target");
 
-        std::vector<Elf64_Sym> dynsyms(3);
-        std::vector<uint16_t> versyms = {0, static_cast<uint16_t>(0x8000 | 2), 3};
+        std::vector<Elf64_Sym> dynsyms(4);
+        std::vector<uint16_t> versyms = {0, static_cast<uint16_t>(0x8000 | 2), 3, 0};
 
         dynsyms[1].st_name = dHidden;
         dynsyms[1].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
@@ -189,6 +246,17 @@ namespace
         dynsyms[2].st_value = 0x1080;
         dynsyms[2].st_size = 0x10;
 
+        dynsyms[3].st_name = dPltGot;
+        dynsyms[3].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC);
+        dynsyms[3].st_shndx = SHN_UNDEF;
+
+        Elf64_Rela pltGotRela{};
+        pltGotRela.r_offset = 0x1180;
+        pltGotRela.r_info = ELF64_R_INFO(3, R_X86_64_GLOB_DAT);
+
+        // .plt.got at 0x1100: ff 25 7a 00 00 00 (jmp qword ptr [rip+0x7a] -> 0x1106 + 0x7a = 0x1180) + 66 90 (nop)
+        const uint8_t pltGotCode[8] = {0xFF, 0x25, 0x7A, 0x00, 0x00, 0x00, 0x66, 0x90};
+
         const size_t phoff = sizeof(Elf64_Ehdr);
         const size_t shstrOff = 0x400;
         const size_t strOff = 0x600;
@@ -196,7 +264,9 @@ namespace
         const size_t shndxOff = 0xC00;
         const size_t dynstrOff = 0xE00;
         const size_t dynsymOff = 0x1000;
+        const size_t pltGotOff = 0x1100;
         const size_t versymOff = 0x1200;
+        const size_t relaOff = 0x1240;
         const size_t shoff = 0x2000;
 
         std::memcpy(buf.data() + shstrOff, shstrtab.data(), shstrtab.size());
@@ -205,7 +275,9 @@ namespace
         std::memcpy(buf.data() + shndxOff, shndxExt.data(), shndxExt.size() * sizeof(uint32_t));
         std::memcpy(buf.data() + dynstrOff, dynstr.data(), dynstr.size());
         std::memcpy(buf.data() + dynsymOff, dynsyms.data(), dynsyms.size() * sizeof(Elf64_Sym));
+        std::memcpy(buf.data() + pltGotOff, pltGotCode, sizeof(pltGotCode));
         std::memcpy(buf.data() + versymOff, versyms.data(), versyms.size() * sizeof(uint16_t));
+        std::memcpy(buf.data() + relaOff, &pltGotRela, sizeof(pltGotRela));
 
         Elf64_Ehdr ehdr{};
         std::memcpy(ehdr.e_ident, ELFMAG, SELFMAG);
@@ -221,7 +293,7 @@ namespace
         ehdr.e_phentsize = sizeof(Elf64_Phdr);
         ehdr.e_phnum = 1;
         ehdr.e_shentsize = sizeof(Elf64_Shdr);
-        ehdr.e_shnum = 11;
+        ehdr.e_shnum = 13;
         ehdr.e_shstrndx = 1;
         WriteAt(buf, 0, ehdr);
 
@@ -235,7 +307,7 @@ namespace
         phdr.p_align = 0x1000;
         WriteAt(buf, phoff, phdr);
 
-        std::vector<Elf64_Shdr> shdrs(11);
+        std::vector<Elf64_Shdr> shdrs(13);
         shdrs[1].sh_name = shNameOff(".shstrtab");
         shdrs[1].sh_type = SHT_STRTAB;
         shdrs[1].sh_offset = shstrOff;
@@ -246,7 +318,7 @@ namespace
         shdrs[2].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
         shdrs[2].sh_addr = 0x1000;
         shdrs[2].sh_offset = 0x1000;
-        shdrs[2].sh_size = 0x200;
+        shdrs[2].sh_size = 0x100;
 
         shdrs[3].sh_name = shNameOff(".debug_info");
         shdrs[3].sh_type = SHT_PROGBITS;
@@ -300,6 +372,22 @@ namespace
         shdrs[10].sh_size = versyms.size() * sizeof(uint16_t);
         shdrs[10].sh_entsize = sizeof(uint16_t);
 
+        shdrs[11].sh_name = shNameOff(".rela.dyn");
+        shdrs[11].sh_type = SHT_RELA;
+        shdrs[11].sh_flags = SHF_ALLOC;
+        shdrs[11].sh_link = 9;
+        shdrs[11].sh_addr = relaOff;
+        shdrs[11].sh_offset = relaOff;
+        shdrs[11].sh_size = sizeof(Elf64_Rela);
+        shdrs[11].sh_entsize = sizeof(Elf64_Rela);
+
+        shdrs[12].sh_name = shNameOff(".plt.got");
+        shdrs[12].sh_type = SHT_PROGBITS;
+        shdrs[12].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+        shdrs[12].sh_addr = pltGotOff;
+        shdrs[12].sh_offset = pltGotOff;
+        shdrs[12].sh_size = sizeof(pltGotCode);
+
         std::memcpy(buf.data() + shoff, shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
         return buf;
     }
@@ -316,6 +404,7 @@ TEST_CASE("DemangleSymbol and FormatSymbolName handle C++, clone suffixes, PLT/G
     REQUIRE(DemangleSymbol("_ZNK6sym_ns6Widget7ComputeEi.constprop.0") == "sym_ns::Widget::Compute(int) const.constprop.0");
     REQUIRE(DemangleSymbol("_ZNK6sym_ns6Widget7ComputeEi.isra.0") == "sym_ns::Widget::Compute(int) const.isra.0");
     REQUIRE(DemangleSymbol("_ZNK6sym_ns6Widget7ComputeEi.lto_priv.0") == "sym_ns::Widget::Compute(int) const.lto_priv.0");
+    REQUIRE(DemangleSymbol("_ZNK6sym_ns6Widget7ComputeEi.llvm.42") == "sym_ns::Widget::Compute(int) const.llvm.42");
 
     // Corrupt and oversized inputs safely return the original string.
     REQUIRE(DemangleSymbol("_Z999not_valid") == "_Z999not_valid");
@@ -356,11 +445,33 @@ TEST_CASE("ElfSymbolTable filters special sections, resolves SHN_XINDEX, and pri
     REQUIRE(syms.NameOf(*uniq->symbol) == "sym_unique_obj");
     REQUIRE(syms.FindByName("sym_weak_obj") != nullptr);
 
-    // Default symbol version beats VERSYM_HIDDEN even when the hidden name is shorter.
+    // Default symbol version beats VERSYM_HIDDEN even when both symbols also exist in .symtab!
     const auto ver = syms.FindByAddress(0x1080, true, image->Sections(), image->Segments());
     REQUIRE(ver.has_value());
     REQUIRE(syms.NameOf(*ver->symbol) == "default_versioned_fn");
     REQUIRE(syms.FindByName("old") != nullptr);
+
+    // Unsized canonical alias inherits size from non-canonical sized alias at same vaddr.
+    const auto aliasEnclosing = syms.FindByAddress(0x10B8, false, image->Sections(), image->Segments());
+    REQUIRE(aliasEnclosing.has_value());
+    REQUIRE(syms.NameOf(*aliasEnclosing->symbol) == "sym_alias_unsized");
+    REQUIRE(aliasEnclosing->offset == 8);
+
+    // .plt.got stub + R_X86_64_GLOB_DAT GOT slot resolve cleanly.
+    const ElfSymbol* pltGotStub = syms.FindByName("pltgot_target", ElfSymbolKind::PltStub);
+    const ElfSymbol* pltGotImport = syms.FindByName("pltgot_target", ElfSymbolKind::Import);
+    REQUIRE(pltGotStub != nullptr);
+    REQUIRE(pltGotStub->vaddr == 0x1100);
+    REQUIRE(pltGotStub->size == 6);
+    REQUIRE(pltGotImport != nullptr);
+    REQUIRE(pltGotImport->vaddr == 0x1180);
+
+    // C++ special demangled lookups: thunk does not masquerade as the underlying method,
+    // while exact thunk, multi-word conversion operator, and vtable all resolve.
+    REQUIRE(syms.FindByName("sym_ns::Widget::Compute(int)") == nullptr);
+    REQUIRE(syms.FindByName("non-virtual thunk to sym_ns::Widget::Compute(int)") != nullptr);
+    REQUIRE(syms.FindByName("sym_ns::Widget::operator unsigned long long() const") != nullptr);
+    REQUIRE(syms.FindByName("vtable for sym_ns::Widget") != nullptr);
 }
 
 TEST_CASE("ElfImage parses .symtab, excludes STT_TLS, breaks alias ties, and handles PLT/GOT variants", "[symbols]")
@@ -441,9 +552,14 @@ TEST_CASE("ElfImage parses .symtab, excludes STT_TLS, breaks alias ties, and han
             }
             else if(name == "symbols_no_cet")
             {
-                // Classic .plt without CET starts directly on the 6-byte RIP-relative indirect jmp.
+                // Classic .plt without CET spans jmp [rip+got] (6) + push N (5) + jmp PLT0 (5) = 16 bytes.
                 REQUIRE_FALSE(HasSection(*image, ".plt.sec"));
-                REQUIRE(putsPlt->size == 6);
+                REQUIRE(putsPlt->size == 16);
+                const auto lazyMatch = syms.FindByAddress(putsPlt->vaddr + 6, false, image->Sections(), image->Segments());
+                REQUIRE(lazyMatch.has_value());
+                REQUIRE(syms.NameOf(*lazyMatch->symbol) == "puts");
+                REQUIRE(lazyMatch->symbol->kind == ElfSymbolKind::PltStub);
+                REQUIRE(lazyMatch->offset == 6);
             }
         }
     }
@@ -516,6 +632,91 @@ TEST_CASE("ElfImage falls back cleanly from stripped or corrupt .symtab to .dyns
         REQUIRE(image->Symbols().FindByName("puts", ElfSymbolKind::Import) != nullptr);
         REQUIRE(image->Symbols().FindByName("_Znwm", ElfSymbolKind::Import) != nullptr);
     }
+
+    SECTION("malformed DT_HASH, DT_GNU_HASH, and corrupt relocations are handled defensively")
+    {
+        // Use libmm_gap.so (has exported symbol mm_gap_code in DT_GNU_HASH) stripped of section headers.
+        auto gapBytes = ReadFileBytes(FIXTURE("libmm_gap.so"));
+        auto gapEhdr = ReadAt<Elf64_Ehdr>(gapBytes, 0);
+        gapEhdr.e_shoff = 0;
+        gapEhdr.e_shnum = 0;
+        gapEhdr.e_shstrndx = 0;
+        WriteAt(gapBytes, 0, gapEhdr);
+
+        // Locate PT_DYNAMIC and DT_GNU_HASH / DT_RELA file offsets.
+        uint64_t dynOff = 0;
+        uint64_t dynSize = 0;
+        for(uint16_t i = 0; i < gapEhdr.e_phnum; ++i)
+        {
+            const auto ph = ReadAt<Elf64_Phdr>(gapBytes, gapEhdr.e_phoff + i * sizeof(Elf64_Phdr));
+            if(ph.p_type == PT_DYNAMIC)
+            {
+                dynOff = ph.p_offset;
+                dynSize = ph.p_filesz;
+            }
+        }
+        REQUIRE(dynOff != 0);
+
+        uint64_t gnuHashVaddr = 0;
+        uint64_t relaVaddr = 0;
+        for(size_t off = dynOff; off + sizeof(Elf64_Dyn) <= dynOff + dynSize; off += sizeof(Elf64_Dyn))
+        {
+            const auto dyn = ReadAt<Elf64_Dyn>(gapBytes, off);
+            if(dyn.d_tag == DT_NULL)
+                break;
+            if(dyn.d_tag == DT_GNU_HASH)
+                gnuHashVaddr = dyn.d_un.d_ptr;
+            else if(dyn.d_tag == DT_RELA)
+                relaVaddr = dyn.d_un.d_ptr;
+        }
+        REQUIRE(gnuHashVaddr != 0);
+
+        // Baseline: section-header-stripped libmm_gap.so resolves mm_gap_code.
+        const auto baseImg = ParseBytes(gapBytes, ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(baseImg.has_value());
+        REQUIRE(baseImg->Symbols().FindByName("mm_gap_code") != nullptr);
+
+        // 1. Corrupt DT_GNU_HASH symoffset/maxBucket = UINT32_MAX must not wrap or OOM.
+        {
+            auto badGnu = gapBytes;
+            const uint32_t badHdr[4] = {1, 0xFFFFFFFFu, 1, 0};
+            std::memcpy(badGnu.data() + gnuHashVaddr, badHdr, sizeof(badHdr));
+            const auto img = ParseBytes(badGnu, ElfImage::Parts::HeadersSectionsAndSymbols);
+            REQUIRE(img.has_value());
+            REQUIRE(img->Symbols().FindByName("mm_gap_code") == nullptr);
+        }
+
+        // 2. Unterminated DT_GNU_HASH chain (terminator bit 0 cleared) must be rejected.
+        {
+            auto unterminated = gapBytes;
+            uint32_t hdr[4] = {};
+            std::memcpy(hdr, unterminated.data() + gnuHashVaddr, sizeof(hdr));
+            const size_t chainsOff = gnuHashVaddr + sizeof(hdr) +
+                                     static_cast<size_t>(hdr[2]) * sizeof(uint64_t) +
+                                     static_cast<size_t>(hdr[0]) * sizeof(uint32_t);
+            for(size_t pos = chainsOff; pos + sizeof(uint32_t) <= unterminated.size(); pos += sizeof(uint32_t))
+            {
+                auto word = ReadAt<uint32_t>(unterminated, pos);
+                word &= ~1u;
+                WriteAt(unterminated, pos, word);
+            }
+            const auto img = ParseBytes(unterminated, ElfImage::Parts::HeadersSectionsAndSymbols);
+            REQUIRE(img.has_value());
+            REQUIRE(img->Symbols().FindByName("mm_gap_code") == nullptr);
+        }
+
+        // 3. Single corrupt relocation r_sym = 0xFFFFFF must NOT destroy valid DT_GNU_HASH symbols.
+        if(relaVaddr != 0)
+        {
+            auto badReloc = gapBytes;
+            auto rela = ReadAt<Elf64_Rela>(badReloc, relaVaddr);
+            rela.r_info = ELF64_R_INFO(0xFFFFFFu, R_X86_64_GLOB_DAT);
+            WriteAt(badReloc, relaVaddr, rela);
+            const auto img = ParseBytes(badReloc, ElfImage::Parts::HeadersSectionsAndSymbols);
+            REQUIRE(img.has_value());
+            REQUIRE(img->Symbols().FindByName("mm_gap_code") != nullptr);
+        }
+    }
 }
 
 TEST_CASE("C API resolves symbols in two waves, formats C++/PLT/enclosing labels, and truncates safely", "[symbols][api]")
@@ -560,10 +761,12 @@ TEST_CASE("C API resolves symbols in two waves, formats C++/PLT/enclosing labels
     REQUIRE(info.offset == 4);
     REQUIRE(std::string(info.name) == "sym_c_func");
 
-    // Nested inner label and enclosing parent walk.
+    // Nested inner labels (sized and unsized) and enclosing parent walk.
     const uint64_t outerAddr = s.Symbol("sym_outer_func");
     const uint64_t innerAddr = Read<uintptr_t>(s, s.Symbol("sym_outer_inner_addr"));
     const uint64_t afterInnerAddr = Read<uintptr_t>(s, s.Symbol("sym_outer_after_inner_addr"));
+    const uint64_t unsizedInnerAddr = Read<uintptr_t>(s, s.Symbol("sym_outer_unsized_inner_addr"));
+    const uint64_t unsizedAsmAddr = Read<uintptr_t>(s, s.Symbol("sym_unsized_asm_addr"));
     REQUIRE(ElfBugResolveAddress(s.dbg, innerAddr, true, true, &info));
     REQUIRE(std::string(info.name) == "sym_inner_label");
     REQUIRE(ElfBugResolveAddress(s.dbg, afterInnerAddr, false, true, &info));
@@ -571,7 +774,20 @@ TEST_CASE("C API resolves symbols in two waves, formats C++/PLT/enclosing labels
     REQUIRE(info.address == outerAddr);
     REQUIRE(info.offset == afterInnerAddr - outerAddr);
 
-    // C++ demangling toggle and forward lookup (full signature & parameterless stem).
+    // Unsized inner label resolves exact at its start, but defers to the enclosing sized parent past +0.
+    REQUIRE(ElfBugResolveAddress(s.dbg, unsizedInnerAddr, true, true, &info));
+    REQUIRE(std::string(info.name) == "sym_unsized_inner");
+    REQUIRE(ElfBugResolveAddress(s.dbg, unsizedInnerAddr + 1, false, true, &info));
+    REQUIRE(std::string(info.name) == "sym_outer_func");
+    REQUIRE(info.address == outerAddr);
+    REQUIRE(info.offset == (unsizedInnerAddr + 1) - outerAddr);
+
+    // Top-level unsized executable function still resolves +2 within .text.
+    REQUIRE(ElfBugResolveAddress(s.dbg, unsizedAsmAddr + 2, false, true, &info));
+    REQUIRE(std::string(info.name) == "sym_unsized_asm");
+    REQUIRE(info.offset == 2);
+
+    // C++ demangling toggle and forward lookup (full signature, parameterless stem, [abi:cxx11], global template).
     const uint64_t widgetAddr = Read<uintptr_t>(s, s.Symbol("sym_widget_fn_addr"));
     REQUIRE(ElfBugResolveAddress(s.dbg, widgetAddr, true, true, &info));
     REQUIRE(std::string(info.name) == "sym_ns::Widget::Compute(int) const");
@@ -584,6 +800,25 @@ TEST_CASE("C API resolves symbols in two waves, formats C++/PLT/enclosing labels
     REQUIRE(resolved == widgetAddr);
     REQUIRE(ElfBugResolveSymbol(s.dbg, "sym_ns::Widget::Compute", &resolved));
     REQUIRE(resolved == widgetAddr);
+
+    // [abi:cxx11] round-trip (single ':' inside brackets must not trigger module:symbol split).
+    const uint64_t abiTaggedAddr = Read<uintptr_t>(s, s.Symbol("sym_abi_tagged_addr"));
+    REQUIRE(ElfBugResolveAddress(s.dbg, abiTaggedAddr, true, true, &info));
+    REQUIRE(std::string(info.name).find("[abi:cxx11]") != std::string::npos);
+    REQUIRE(ElfBugResolveSymbol(s.dbg, info.name, &resolved));
+    REQUIRE(resolved == abiTaggedAddr);
+    REQUIRE(ElfBugResolveSymbol(s.dbg, ("symbols_target:" + std::string(info.name)).c_str(), &resolved));
+    REQUIRE(resolved == abiTaggedAddr);
+
+    // Global-namespace template round-trip (with return type, without return type, and parameterless stem).
+    const uint64_t globalTplAddr = Read<uintptr_t>(s, s.Symbol("sym_global_tpl_addr"));
+    REQUIRE(ElfBugResolveAddress(s.dbg, globalTplAddr, true, true, &info));
+    REQUIRE(ElfBugResolveSymbol(s.dbg, info.name, &resolved));
+    REQUIRE(resolved == globalTplAddr);
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "sym_global_template<int, long>(int, long)", &resolved));
+    REQUIRE(resolved == globalTplAddr);
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "sym_global_template<int, long>", &resolved));
+    REQUIRE(resolved == globalTplAddr);
 
     // Very long C++ template name (> 256 bytes) still returns true and truncates cleanly.
     const uint64_t longFnAddr = Read<uintptr_t>(s, s.Symbol("sym_long_fn_addr"));
@@ -704,7 +939,6 @@ TEST_CASE("C API resolves symbols from tracee memory for section-header-stripped
 
     // Delete from disk and run past ld.so relocation; verify tracee-memory PT_DYNAMIC fallback post-relocation.
     fs::remove(target);
-    const auto readyOff = ResolveRuntimeAddress(FIXTURE("symbols_target"), ElfBugGetPid(s.dbg), "sym_ready");
     // Use symbols_target's link-time offset + current base (same layout since only shdr header fields were zeroed).
     uint64_t exeBase = 0;
     REQUIRE(ElfBugModBaseFromName(s.dbg, "shless_target", &exeBase));
@@ -713,7 +947,6 @@ TEST_CASE("C API resolves symbols from tracee memory for section-header-stripped
     const ElfSymbol* readySym = origImg->Symbols().FindByName("sym_ready");
     REQUIRE(readySym != nullptr);
     const uint64_t readyAddr = exeBase + readySym->vaddr;
-    (void)readyOff;
 
     REQUIRE(ElfBugContinue(s.dbg));
     REQUIRE(WaitUntil([&] { return TryRead<int>(s, readyAddr).value_or(0) == 1; }));
@@ -732,6 +965,49 @@ TEST_CASE("C API resolves symbols from tracee memory for section-header-stripped
     REQUIRE(memImg.has_value());
     REQUIRE(memImg->Symbols().FindByName("puts", ElfSymbolKind::Import) != nullptr);
     REQUIRE(memImg->Symbols().FindByName("_Znwm", ElfSymbolKind::Import) != nullptr);
+}
+
+TEST_CASE("ElfImageCache resolves symbols from tracee memory when a dlopen library is deleted or replaced on disk", "[symbols][api]")
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(ELFBUG_TESTS_TARGETS_DIR) / ("elfbug_deleted_so_" + std::to_string(getpid()));
+    const RemoveOnExit cleanup{dir};
+    fs::create_directories(dir);
+    const fs::path target = dir / "mem_map_target";
+    const fs::path library = dir / "libmm_gap.so";
+    fs::copy_file(FIXTURE("mem_map_target"), target, fs::copy_options::overwrite_existing);
+    fs::copy_file(FIXTURE("libmm_gap.so"), library, fs::copy_options::overwrite_existing);
+
+    ApiSession s(target.string());
+    RunMemMapToParked(s);
+    RequestMemMap(s, "mm_load_gap", 1);
+    REQUIRE(s.Pause());
+
+    SECTION("deleted before symbol resolution")
+    {
+        fs::remove(library);
+    }
+    SECTION("replaced with a different binary before symbol resolution")
+    {
+        fs::copy_file(FIXTURE("hello_elfbug"), dir / "impostor", fs::copy_options::overwrite_existing);
+        fs::rename(dir / "impostor", library);
+    }
+
+    // Resolve images AFTER disk removal/replacement so ElfImageCache exercises its tracee-memory fallback.
+    REQUIRE(ElfBugResolveImages(s.dbg, true));
+    uint64_t gapCode = 0;
+    REQUIRE(ElfBugResolveSymbol(s.dbg, "mm_gap_code", &gapCode));
+    REQUIRE(gapCode != 0);
+
+    // Direct ElfImageCache check: mismatched disk headers with no mapped address (start == 0) returns nullptr.
+    auto targetHeaders = ParseBytes(ReadFileBytes(FIXTURE("symbols_target")), ElfImage::Parts::Headers);
+    REQUIRE(targetHeaders.has_value());
+    ElfImageCache cache;
+    const ImageRequest mismatch{{0, 12345}, FIXTURE("hello_elfbug"), 0, 0, false,
+        std::make_shared<const ElfImage>(std::move(*targetHeaders)), 0};
+    const auto loaded = cache.Load(getpid(), cache.Generation(), {mismatch});
+    REQUIRE(loaded.size() == 1);
+    REQUIRE_FALSE(loaded[0].image);
 }
 
 TEST_CASE("C API tracks symbols across dlopen and dlclose", "[symbols][api]")

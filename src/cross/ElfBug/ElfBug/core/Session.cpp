@@ -62,7 +62,8 @@ namespace ElfBug
             if(pid > 0)
             {
                 std::unique_lock lock(mMapMutex);
-                mMemoryMap.Rebuild(pid, mThreadPointers);
+                if(IsActive() && Pid() == pid)
+                    mMemoryMap.Rebuild(pid, mThreadPointers);
             }
         }
         ResolveImages(false);
@@ -188,8 +189,19 @@ namespace ElfBug
         if(!IsActive())
             return std::nullopt;
 
-        std::shared_lock lock(mMapMutex);
-        return mMemoryMap.ResolveAddress(addr, exactOnly, undecorate);
+        std::shared_ptr<const ElfImage> image;
+        uint64_t bias = 0;
+        std::string moduleName;
+        {
+            std::shared_lock lock(mMapMutex);
+            const MemoryModule* mod = mMemoryMap.FindModule(addr);
+            if(!mod || !mod->image)
+                return std::nullopt;
+            image = mod->image;
+            bias = mod->bias;
+            moduleName = mod->ShortName();
+        }
+        return MemoryMap::ResolveAddressInModule(*image, bias, std::move(moduleName), addr, exactOnly, undecorate);
     }
 
     std::optional<uint64_t> Session::ResolveSymbol(const std::string_view expr) const
@@ -197,8 +209,12 @@ namespace ElfBug
         if(!IsActive())
             return std::nullopt;
 
-        std::shared_lock lock(mMapMutex);
-        return mMemoryMap.ResolveSymbol(expr);
+        std::vector<MemoryModule> snapshot;
+        {
+            std::shared_lock lock(mMapMutex);
+            snapshot = mMemoryMap.Modules();
+        }
+        return MemoryMap::ResolveSymbolInModules(snapshot, expr);
     }
 
     size_t Session::ModuleCount() const
@@ -233,8 +249,23 @@ namespace ElfBug
         if(!IsActive())
             return {};
 
-        std::shared_lock lock(mMapMutex);
-        return mMemoryMap.ModuleSymbols(modBase, undecorate);
+        std::shared_ptr<const ElfImage> image;
+        uint64_t bias = 0;
+        {
+            std::shared_lock lock(mMapMutex);
+            for(const auto & mod : mMemoryMap.Modules())
+            {
+                if(mod.base == modBase)
+                {
+                    image = mod.image;
+                    bias = mod.bias;
+                    break;
+                }
+            }
+        }
+        if(!image)
+            return {};
+        return MemoryMap::FormatModuleSymbols(*image, bias, undecorate);
     }
 
     size_t Session::ThreadCount() const

@@ -3,6 +3,7 @@
 #include <elf.h>
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 namespace ElfBug
@@ -118,7 +119,7 @@ namespace ElfBug
             if(program.p_type != PT_LOAD)
                 continue;
             const ElfSegment segment{program.p_vaddr, program.p_memsz, program.p_offset, program.p_filesz, program.p_flags};
-            if(segment.End() < segment.vaddr)
+            if(segment.End() < segment.vaddr || segment.offset + segment.filesz < segment.offset)
                 return std::nullopt;
             image.mSegments.push_back(segment);
         }
@@ -145,6 +146,8 @@ namespace ElfBug
 
         const ElfReader read = [pid](const uint64_t addr, void* buffer, const size_t size)
         {
+            if(size == 0 || addr > std::numeric_limits<uint64_t>::max() - size)
+                return false;
             return ReadTraceeMemory(pid, addr, buffer, size) == static_cast<ssize_t>(size);
         };
         ElfSymbolTable symbols = ElfSymbolTable::ParseFromDynamic(
