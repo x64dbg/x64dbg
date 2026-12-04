@@ -71,6 +71,24 @@ namespace ElfBug
         const bool stepsPushf = mProcess->ClassifyStepOverAt(addr, next) == StepOverKind::Pushf;
         const bool lifted = mProcess->DisarmBreakpointByte(addr);
 
+        struct ScopedStepOff
+        {
+            Debugger & self;
+            bool prevInStepWait = false;
+            std::optional<uint64_t> prevAddr;
+            ScopedStepOff(Debugger & dbg, const uint64_t address)
+                : self(dbg), prevInStepWait(dbg.mInStepWait), prevAddr(dbg.mStepOffAddress)
+            {
+                self.mInStepWait = true;
+                self.mStepOffAddress = address;
+            }
+            ~ScopedStepOff()
+            {
+                self.mInStepWait = prevInStepWait;
+                self.mStepOffAddress = prevAddr;
+            }
+        } scopedStepOff(*this, addr);
+
         for(;;)
         {
             bool leftStopped = false;
@@ -203,7 +221,8 @@ namespace ElfBug
                         continue;
                     if(lifted)
                         mProcess->RearmBreakpointByte(addr);
-                    takeSilentStepOff(tid, addr, rsp);
+                    if(const auto silent = takeSilentStepOff(tid, addr, rsp); silent && silent->ownsInternal)
+                        releaseInternalBreakpoint(silent->address);
                     return StepOff::Stepped;
                 }
 
@@ -241,7 +260,8 @@ namespace ElfBug
                     maskPushedTrapFlag(thread);
             }
 
-            takeSilentStepOff(tid, addr, rsp);
+            if(const auto silent = takeSilentStepOff(tid, addr, rsp); silent && silent->ownsInternal)
+                releaseInternalBreakpoint(silent->address);
             return StepOff::Stepped;
         }
     }
@@ -254,8 +274,14 @@ namespace ElfBug
         if(onByte)
         {
             const uint64_t rsp = thread->registers.Rsp();
-            takeSilentStepOff(thread->tid, addr, rsp);
-            mSilentStepOffs.push_back({thread->tid, addr, rsp});
+            bool prevStepOver = false;
+            bool prevOwnsInternal = false;
+            if(const auto prev = takeSilentStepOff(thread->tid, addr, rsp))
+            {
+                prevStepOver = prev->stepOver;
+                prevOwnsInternal = prev->ownsInternal;
+            }
+            mSilentStepOffs.push_back({thread->tid, addr, rsp, prevStepOver, prevOwnsInternal});
         }
 
         int contError = 0;
@@ -327,14 +353,9 @@ namespace ElfBug
 
         if(!mStepOver.active)
             return;
-        if(mStepOver.planted && mProcess)
-        {
-            if(mStepResume.active && mStepResume.address == mStepOver.target)
-                mStepResume.planted = true;
-            else
-                deleteBreakpoint(mStepOver.target);
-        }
+        const uint64_t target = mStepOver.target;
         mStepOver = {};
+        releaseInternalBreakpoint(target);
     }
 
     void Debugger::cancelStepOverIfOwner(const pid_t tid)
@@ -364,25 +385,19 @@ namespace ElfBug
             return StepOverArm::SingleStep;
         }
 
-        bool planted = false;
-        if(!mProcess->HasBreakpoint(target))
+        if(!mProcess->SetInternalBreakpoint(target, !isAddressLifted(target)))
         {
-            if(!mProcess->SetInternalBreakpoint(target))
-            {
-                char message[64];
-                std::snprintf(message, sizeof(message), "step-over: failed to set breakpoint at 0x%" PRIx64, target);
-                cbInternalError(message);
-                liftBreakpointForStep(mThread, rip);
-                return StepOverArm::SingleStep;
-            }
-            planted = true;
+            char message[64];
+            std::snprintf(message, sizeof(message), "step-over: failed to set breakpoint at 0x%" PRIx64, target);
+            cbInternalError(message);
+            liftBreakpointForStep(mThread, rip);
+            return StepOverArm::SingleStep;
         }
 
         mStepOver.active = true;
         mStepOver.target = target;
         mStepOver.tid = tid;
         mStepOver.rspFloor = mThread->registers.Rsp();
-        mStepOver.planted = planted;
 
         if(mProcess->HasBreakpoint(rip))
         {
@@ -409,7 +424,12 @@ namespace ElfBug
                 case StepOff::Continued:
                     cancelStepOver(tid);
                     if(!mSilentStepOffs.empty() && mSilentStepOffs.back().tid == tid && mSilentStepOffs.back().address == rip)
+                    {
                         mSilentStepOffs.back().stepOver = true;
+                        if(!mSilentStepOffs.back().ownsInternal && mProcess &&
+                                mProcess->SetInternalBreakpoint(rip, !isAddressLifted(rip)))
+                            mSilentStepOffs.back().ownsInternal = true;
+                    }
                     return StepOverArm::Consumed;
                 }
             }
@@ -422,14 +442,9 @@ namespace ElfBug
     {
         if(!mStepResume.active)
             return;
-        if(mStepResume.planted && mProcess)
-        {
-            if(mStepOver.active && mStepOver.target == mStepResume.address)
-                mStepOver.planted = true;
-            else
-                deleteBreakpoint(mStepResume.address);
-        }
+        const uint64_t address = mStepResume.address;
         mStepResume = {};
+        releaseInternalBreakpoint(address);
         mStepPending.store(false, std::memory_order_release);
     }
 
@@ -441,8 +456,7 @@ namespace ElfBug
             return false;
 
         const uint64_t rip = mThread->registers.Rip();
-        const bool planted = !mProcess->HasBreakpoint(rip);
-        if(planted && !mProcess->SetInternalBreakpoint(rip))
+        if(!mProcess->SetInternalBreakpoint(rip, !isAddressLifted(rip)))
         {
             char message[64];
             std::snprintf(message, sizeof(message), "step: failed to set breakpoint at 0x%" PRIx64, rip);
@@ -465,17 +479,16 @@ namespace ElfBug
         }
         if(!resumed)
         {
-            if(planted)
-                deleteBreakpoint(rip);
+            releaseInternalBreakpoint(rip);
             return false;
         }
 
-        takeSilentStepOff(tid, rip, mThread->registers.Rsp());
+        if(const auto silent = takeSilentStepOff(tid, rip, mThread->registers.Rsp()); silent && silent->ownsInternal)
+            releaseInternalBreakpoint(silent->address);
         mStepResume.active = true;
         mStepResume.tid = tid;
         mStepResume.address = rip;
         mStepResume.rsp = mThread->registers.Rsp();
-        mStepResume.planted = planted;
         return true;
     }
 
@@ -485,7 +498,7 @@ namespace ElfBug
             return false;
 
         const bool arrived = tid == mStepResume.tid && mThread->registers.Rsp() == mStepResume.rsp;
-        if(!arrived && !mStepResume.planted)
+        if(!arrived && mProcess->IsUserBreakpointEnabled(address))
             return false;
 
         setRip(mThread, address);
@@ -497,9 +510,10 @@ namespace ElfBug
             return true;
         }
 
-        const bool planted = mStepResume.planted;
+        if(!stopAllThreads(tid))
+            return true;
         cancelStepResume();
-        mThread->SetAtBreakpoint(!planted);
+        mThread->SetAtBreakpoint(mProcess->HasBreakpoint(address));
         mStepPending.store(true, std::memory_order_release);
         requestPause(tid);
         return true;

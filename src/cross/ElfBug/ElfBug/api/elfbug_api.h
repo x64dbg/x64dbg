@@ -100,6 +100,20 @@ typedef struct
     char info[ELFBUG_MEMORY_INFO_SIZE];
 } ElfBugMemoryPage;
 
+typedef enum
+{
+    ElfBugBreakpoint_Software = 0,
+} ElfBugBreakpointType;
+
+typedef struct
+{
+    uint64_t address;
+    ElfBugBreakpointType type;
+    bool enabled;
+    bool singleshot;
+    uint32_t hit_count;
+} ElfBugBreakpointInfo;
+
 typedef struct
 {
     bool stop;
@@ -195,8 +209,15 @@ ELFBUG_EXPORT bool ElfBugSetRegister(ElfBugDebugger* dbg, const char* name, uint
 
 ELFBUG_EXPORT bool ElfBugSetBreakpoint(ElfBugDebugger* dbg, uint64_t addr);
 ELFBUG_EXPORT bool ElfBugDeleteBreakpoint(ElfBugDebugger* dbg, uint64_t addr);
-
+ELFBUG_EXPORT bool ElfBugSetBreakpointEnabled(ElfBugDebugger* dbg, uint64_t addr, bool enabled);
+ELFBUG_EXPORT bool ElfBugResetBreakpointHitCount(ElfBugDebugger* dbg, uint64_t addr);
+// True when any user breakpoint exists at addr (enabled or disabled).
+ELFBUG_EXPORT bool ElfBugHasBreakpoint(const ElfBugDebugger* dbg, uint64_t addr);
+// True when an enabled user breakpoint exists at addr.
 ELFBUG_EXPORT bool ElfBugIsBreakpointEffective(const ElfBugDebugger* dbg, uint64_t addr);
+// Returns the total and fills up to capacity.
+ELFBUG_EXPORT uint32_t ElfBugGetBreakpoints(const ElfBugDebugger* dbg,
+        ElfBugBreakpointInfo* list, uint32_t capacity);
 
 ELFBUG_EXPORT bool ElfBugIsSignalFilterable(int signal);
 // False for a signal outside 1 to 64, or when filter is null.
@@ -270,6 +291,14 @@ inline std::vector<ElfBugMemoryPage> ElfBugMemoryMap(const ElfBugDebugger* dbg, 
     return ElfBugCollect<ElfBugMemoryPage>(kFirstGuess, [dbg, sectionView](ElfBugMemoryPage* pages, const uint32_t capacity)
     {
         return ElfBugGetMemoryMap(dbg, sectionView, pages, capacity);
+    });
+}
+
+inline std::vector<ElfBugBreakpointInfo> ElfBugBreakpointList(const ElfBugDebugger* dbg)
+{
+    return ElfBugCollect<ElfBugBreakpointInfo>(ElfBugGetBreakpoints(dbg, nullptr, 0), [dbg](ElfBugBreakpointInfo* list, const uint32_t capacity)
+    {
+        return ElfBugGetBreakpoints(dbg, list, capacity);
     });
 }
 #endif

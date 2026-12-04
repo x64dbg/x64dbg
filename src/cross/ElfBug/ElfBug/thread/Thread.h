@@ -121,6 +121,7 @@ namespace ElfBug
         // Software breakpoint byte lifted for this thread's step; re-armed at its next stop.
         void SetLiftedBreakpoint(const uint64_t address) { mLiftedBreakpoint = address; }
         void ClearLiftedBreakpoint() { mLiftedBreakpoint.reset(); }
+        [[nodiscard]] std::optional<uint64_t> LiftedBreakpoint() const { return mLiftedBreakpoint; }
         [[nodiscard]] std::optional<uint64_t> TakeLiftedBreakpoint() { return std::exchange(mLiftedBreakpoint, std::nullopt); }
 
         // Signal held for this thread's next resume (from an exception stop, sweep, or filter).

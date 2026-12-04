@@ -337,6 +337,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
 		"debugger/core/SignalInfo.h"
 		"debugger/gui/AttachDialog.cpp"
 		"debugger/gui/AttachDialog.h"
+		"debugger/gui/BreakpointsView.cpp"
+		"debugger/gui/BreakpointsView.h"
 		"debugger/gui/CPUStack.cpp"
 		"debugger/gui/CPUStack.h"
 		"debugger/gui/MainWindow.cpp"

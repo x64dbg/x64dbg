@@ -306,7 +306,6 @@ namespace ElfBug
             for(const auto & [tid, thread] : mProcess->threads)
                 thread->ClearLiftedBreakpoint();
         }
-        cancelStepOver(pid);
         if(!mProcess->DisarmAllBreakpointBytes())
             cbInternalError("could not restore every breakpoint byte before detaching");
 
@@ -341,6 +340,10 @@ namespace ElfBug
             else
                 releaseThread(target.tid, pid, signals);
         }
+
+        mStepOver = {};
+        mStepResume = {};
+        mSilentStepOffs.clear();
 
         {
             std::unique_lock lock(mProcessMutex);

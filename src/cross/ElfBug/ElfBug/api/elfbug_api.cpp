@@ -90,6 +90,27 @@ namespace
         return page;
     }
 
+    ElfBugBreakpointType toApiBreakpointType(const ElfBug::BreakpointType type)
+    {
+        switch(type)
+        {
+        case ElfBug::BreakpointType::Software:
+        default:
+            return ElfBugBreakpoint_Software;
+        }
+    }
+
+    ElfBugBreakpointInfo toApiBreakpoint(const ElfBug::BreakpointInfo & bp)
+    {
+        ElfBugBreakpointInfo info = {};
+        info.address = bp.address;
+        info.type = toApiBreakpointType(bp.type);
+        info.enabled = bp.enabled;
+        info.singleshot = bp.singleshot;
+        info.hit_count = bp.hitCount;
+        return info;
+    }
+
     ElfBugThreadInfo toApiThread(const ElfBug::ThreadSnapshot & thread)
     {
         ElfBugThreadInfo info = {};
@@ -480,9 +501,38 @@ extern "C" {
         return dbg && dbg->DeleteBreakpoint(addr);
     }
 
-    bool ElfBugIsBreakpointEffective(const ElfBugDebugger* dbg, const uint64_t addr)
+    bool ElfBugSetBreakpointEnabled(ElfBugDebugger* dbg, const uint64_t addr, const bool enabled)
+    {
+        return dbg && dbg->SetBreakpointEnabled(addr, enabled);
+    }
+
+    bool ElfBugResetBreakpointHitCount(ElfBugDebugger* dbg, const uint64_t addr)
+    {
+        return dbg && dbg->ResetBreakpointHitCount(addr);
+    }
+
+    bool ElfBugHasBreakpoint(const ElfBugDebugger* dbg, const uint64_t addr)
     {
         return dbg && dbg->HasBreakpoint(addr);
+    }
+
+    bool ElfBugIsBreakpointEffective(const ElfBugDebugger* dbg, const uint64_t addr)
+    {
+        return dbg && dbg->IsBreakpointEnabled(addr);
+    }
+
+    uint32_t ElfBugGetBreakpoints(const ElfBugDebugger* dbg, ElfBugBreakpointInfo* list, const uint32_t capacity)
+    {
+        if(!dbg)
+            return 0;
+        if(!list || capacity == 0)
+            return static_cast<uint32_t>(dbg->BreakpointCount());
+        const auto bps = dbg->Breakpoints();
+        const auto count = static_cast<uint32_t>(bps.size());
+        const uint32_t n = std::min(count, capacity);
+        for(uint32_t i = 0; i < n; ++i)
+            list[i] = toApiBreakpoint(bps[i]);
+        return count;
     }
 
     bool ElfBugIsSignalFilterable(const int signal)

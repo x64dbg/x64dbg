@@ -200,14 +200,22 @@ bool DbgAdapter::modNameFromAddr(const duint addr, char* buf, const duint bufSiz
 
 bool DbgAdapter::launch(const char* path)
 {
+    if(!ElfBugInit(mDebugger, path))
+        return false;
     mLastSignal.store(0, std::memory_order_relaxed);
-    return ElfBugInit(mDebugger, path);
+    clearBreakpointNames();
+    mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
+    return true;
 }
 
 bool DbgAdapter::attach(const pid_t pid)
 {
+    if(!ElfBugAttach(mDebugger, pid))
+        return false;
     mLastSignal.store(0, std::memory_order_relaxed);
-    return ElfBugAttach(mDebugger, pid);
+    clearBreakpointNames();
+    mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
+    return true;
 }
 
 bool DbgAdapter::detach()
@@ -265,12 +273,144 @@ bool DbgAdapter::toggleBreakpoint(const duint addr)
     if(!isActive())
         return false;
 
-    if(ElfBugIsBreakpointEffective(mDebugger, addr))
-        return ElfBugDeleteBreakpoint(mDebugger, addr);
-    return ElfBugSetBreakpoint(mDebugger, addr);
+    if(ElfBugHasBreakpoint(mDebugger, addr))
+    {
+        if(ElfBugIsBreakpointEffective(mDebugger, addr))
+            return deleteBreakpoint(addr);
+        return setBreakpointEnabled(addr, true);
+    }
+
+    if(!ElfBugSetBreakpoint(mDebugger, addr))
+        return false;
+    emit logMessage(QStringLiteral("[x64dbg] Breakpoint set: %1").arg(ToPtrString(addr)));
+    emit breakpointsChanged();
+    scheduleBreakpointRefresh();
+    return true;
+}
+
+bool DbgAdapter::deleteBreakpoint(const duint addr)
+{
+    if(!isActive())
+        return false;
+    if(!ElfBugDeleteBreakpoint(mDebugger, addr))
+    {
+        emit logMessage(QStringLiteral("[x64dbg] Failed to remove breakpoint at %1").arg(ToPtrString(addr)));
+        scheduleBreakpointRefresh();
+        return false;
+    }
+    {
+        std::lock_guard lock(mBreakpointNameMutex);
+        mBreakpointNames.remove(addr);
+    }
+    emit logMessage(QStringLiteral("[x64dbg] Breakpoint removed: %1").arg(ToPtrString(addr)));
+    emit breakpointsChanged();
+    scheduleBreakpointRefresh();
+    return true;
+}
+
+bool DbgAdapter::setBreakpointEnabled(const duint addr, const bool enabled)
+{
+    if(!isActive() || !ElfBugSetBreakpointEnabled(mDebugger, addr, enabled))
+    {
+        emit logMessage(QStringLiteral("[x64dbg] Failed to %1 breakpoint at %2")
+                        .arg(enabled ? tr("enable") : tr("disable"), ToPtrString(addr)));
+        scheduleBreakpointRefresh();
+        return false;
+    }
+    emit logMessage(QStringLiteral("[x64dbg] Breakpoint %1 %2")
+                    .arg(ToPtrString(addr), enabled ? tr("enabled") : tr("disabled")));
+    emit breakpointsChanged();
+    scheduleBreakpointRefresh();
+    return true;
+}
+
+bool DbgAdapter::resetBreakpointHitCount(const duint addr)
+{
+    if(!isActive())
+        return false;
+    if(!ElfBugResetBreakpointHitCount(mDebugger, addr))
+    {
+        emit logMessage(QStringLiteral("[x64dbg] Failed to reset hit count for breakpoint %1").arg(ToPtrString(addr)));
+        scheduleBreakpointRefresh();
+        return false;
+    }
+    emit logMessage(QStringLiteral("[x64dbg] Breakpoint %1 hit count reset").arg(ToPtrString(addr)));
+    scheduleBreakpointRefresh();
+    return true;
+}
+
+bool DbgAdapter::setBreakpointName(const duint addr, const QString & name)
+{
+    {
+        std::lock_guard lock(mBreakpointNameMutex);
+        if(!isActive() || !ElfBugHasBreakpoint(mDebugger, addr))
+            return false;
+        if(name.isEmpty())
+            mBreakpointNames.remove(addr);
+        else
+            mBreakpointNames.insert(addr, name);
+    }
+    if(name.isEmpty())
+        emit logMessage(QStringLiteral("[x64dbg] Breakpoint %1 name cleared").arg(ToPtrString(addr)));
+    else
+        emit logMessage(QStringLiteral("[x64dbg] Breakpoint %1 named \"%2\"").arg(ToPtrString(addr), name));
+    scheduleBreakpointRefresh();
+    return true;
+}
+
+void DbgAdapter::setAllBreakpointsEnabled(const bool enabled)
+{
+    if(!isActive())
+        return;
+    const auto list = ElfBugBreakpointList(mDebugger);
+    uint32_t attempted = 0;
+    uint32_t changed = 0;
+    for(const auto & entry : list)
+    {
+        if(entry.enabled == enabled)
+            continue;
+        ++attempted;
+        if(ElfBugSetBreakpointEnabled(mDebugger, entry.address, enabled))
+            ++changed;
+    }
+    if(attempted == 0)
+        return;
+    emit logMessage(QStringLiteral("[x64dbg] %1/%2 breakpoint(s) %3")
+                    .arg(changed).arg(attempted).arg(enabled ? tr("enabled") : tr("disabled")));
+    if(changed > 0)
+        emit breakpointsChanged();
+    scheduleBreakpointRefresh();
+}
+
+void DbgAdapter::deleteAllBreakpoints()
+{
+    if(!isActive())
+        return;
+    const auto list = ElfBugBreakpointList(mDebugger);
+    if(list.empty())
+        return;
+    uint32_t removed = 0;
+    for(const auto & entry : list)
+    {
+        if(ElfBugDeleteBreakpoint(mDebugger, entry.address))
+        {
+            ++removed;
+            std::lock_guard lock(mBreakpointNameMutex);
+            mBreakpointNames.remove(entry.address);
+        }
+    }
+    emit logMessage(QStringLiteral("[x64dbg] %1/%2 breakpoint(s) removed").arg(removed).arg(list.size()));
+    if(removed > 0)
+        emit breakpointsChanged();
+    scheduleBreakpointRefresh();
 }
 
 bool DbgAdapter::hasBreakpoint(const duint addr) const
+{
+    return ElfBugHasBreakpoint(mDebugger, addr);
+}
+
+bool DbgAdapter::isBreakpointEffective(const duint addr) const
 {
     return ElfBugIsBreakpointEffective(mDebugger, addr);
 }
@@ -363,7 +503,7 @@ BPXTYPE DbgAdapter::queryBreakpoint(const duint addr)
     auto* instance = sInstance.load();
     if(!instance)
         return bp_none;
-    return instance->hasBreakpoint(addr) ? bp_normal : bp_none;
+    return instance->isBreakpointEffective(addr) ? bp_normal : bp_none;
 }
 
 QString DbgAdapter::threadSuffix() const
@@ -389,11 +529,12 @@ void DbgAdapter::emitStoppedState(const QString & reason, const REGDUMP & dump)
     emit stopped(dump.regcontext.cip, reason + threadSuffix());
     scheduleThreadRefresh();
     scheduleMemoryMapRefresh();
+    scheduleBreakpointRefresh();
 }
 
 void DbgAdapter::scheduleRefresh(RefreshGate & gate, void (DbgAdapter::*refresh)())
 {
-    if(!gate.visible || gate.queued.exchange(true))
+    if(!mDebugger || !gate.visible || gate.queued.exchange(true))
         return;
     QMetaObject::invokeMethod(&mWorker, [this, &gate, refresh]
     {
@@ -412,6 +553,56 @@ void DbgAdapter::setThreadListVisible(const bool visible)
 void DbgAdapter::scheduleThreadRefresh()
 {
     scheduleRefresh(mThreadListGate, &DbgAdapter::refreshThreads);
+}
+
+void DbgAdapter::setBreakpointListVisible(const bool visible)
+{
+    mBreakpointGate.visible = visible;
+    if(visible)
+        scheduleBreakpointRefresh();
+}
+
+void DbgAdapter::scheduleBreakpointRefresh()
+{
+    scheduleRefresh(mBreakpointGate, &DbgAdapter::refreshBreakpoints);
+}
+
+void DbgAdapter::clearBreakpointNames()
+{
+    std::lock_guard lock(mBreakpointNameMutex);
+    mBreakpointNames.clear();
+}
+
+void DbgAdapter::refreshBreakpoints()
+{
+    const uint64_t generation = mBreakpointGeneration.load(std::memory_order_acquire);
+    const auto list = ElfBugBreakpointList(mDebugger);
+    QVector<DbgBreakpointInfo> breakpoints;
+    breakpoints.reserve(static_cast<int>(list.size()));
+    for(const auto & entry : list)
+    {
+        DbgBreakpointInfo info;
+        info.address = entry.address;
+        info.type = entry.type;
+        info.enabled = entry.enabled;
+        info.singleshot = entry.singleshot;
+        info.hitCount = entry.hit_count;
+
+        char modBuf[MAX_MODULE_SIZE] = "";
+        if(ElfBugModNameFromAddr(mDebugger, entry.address, modBuf, sizeof(modBuf), true))
+            info.module = QString::fromUtf8(modBuf);
+
+        {
+            std::lock_guard lock(mBreakpointNameMutex);
+            const auto label = mBreakpointNames.constFind(info.address);
+            if(label != mBreakpointNames.constEnd())
+                info.name = label.value();
+        }
+        breakpoints.push_back(std::move(info));
+    }
+    if(mBreakpointGeneration.load(std::memory_order_acquire) != generation)
+        return;
+    emit breakpointsUpdated(breakpoints);
 }
 
 void DbgAdapter::setMemoryMapVisible(const bool visible)
@@ -560,6 +751,8 @@ void DbgAdapter::onCreateProcess(const pid_t pid, const uint64_t /*entryPoint*/,
         std::lock_guard lock(self->mThreadNameMutex);
         self->mThreadNames.clear();
     }
+    self->clearBreakpointNames();
+    self->mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
     emit self->logMessage(QStringLiteral("[x64dbg] Process created: PID %1").arg(pid));
 }
 
@@ -574,10 +767,13 @@ void DbgAdapter::onExitProcess(const int exitCode, void* userdata)
         std::lock_guard lock(self->mThreadNameMutex);
         self->mThreadNames.clear();
     }
+    self->clearBreakpointNames();
+    self->mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
     emit self->processExited(exitCode);
     emit self->sessionEnded();
     self->scheduleThreadRefresh();
     self->scheduleMemoryMapRefresh();
+    self->scheduleBreakpointRefresh();
 }
 
 void DbgAdapter::onCreateThread(const pid_t tid, void* userdata)
@@ -621,9 +817,22 @@ void DbgAdapter::onAttachBreakpoint(void* userdata)
 void DbgAdapter::onExec(void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
+    {
+        std::lock_guard lock(self->mBreakpointNameMutex);
+        for(auto it = self->mBreakpointNames.begin(); it != self->mBreakpointNames.end();)
+        {
+            if(!ElfBugHasBreakpoint(self->mDebugger, it.key()))
+                it = self->mBreakpointNames.erase(it);
+            else
+                ++it;
+        }
+    }
+    self->mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
     emit self->logMessage(QStringLiteral("[x64dbg] %1").arg(tr("The debuggee replaced its image with execve")));
+    emit self->breakpointsChanged();
     self->scheduleThreadRefresh();
     self->scheduleMemoryMapRefresh();
+    self->scheduleBreakpointRefresh();
 }
 
 void DbgAdapter::onDetach(void* userdata)
@@ -633,16 +842,30 @@ void DbgAdapter::onDetach(void* userdata)
         std::lock_guard lock(self->mThreadNameMutex);
         self->mThreadNames.clear();
     }
+    self->clearBreakpointNames();
+    self->mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
     emit self->logMessage(QStringLiteral("[x64dbg] %1").arg(tr("Detached!")));
     emit self->processDetached();
     emit self->sessionEnded();
     self->scheduleThreadRefresh();
     self->scheduleMemoryMapRefresh();
+    self->scheduleBreakpointRefresh();
 }
 
 void DbgAdapter::onBreakpoint(const uint64_t address, void* userdata)
 {
     auto* self = static_cast<DbgAdapter*>(userdata);
+    bool removed = false;
+    {
+        std::lock_guard lock(self->mBreakpointNameMutex);
+        if(!ElfBugHasBreakpoint(self->mDebugger, address))
+        {
+            self->mBreakpointNames.remove(address);
+            removed = true;
+        }
+    }
+    if(removed)
+        emit self->breakpointsChanged();
     emit self->logMessage(QString("[x64dbg] Breakpoint hit: 0x%1").arg(address, 0, 16) + self->threadSuffix());
     self->emitStoppedState(QString("Breakpoint at 0x%1").arg(address, 0, 16));
 }

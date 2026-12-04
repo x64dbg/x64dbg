@@ -19,6 +19,7 @@
 #include "core/SettingsStore.h"
 #include "core/SignalInfo.h"
 #include "gui/AttachDialog.h"
+#include "gui/BreakpointsView.h"
 #include "gui/CPUStack.h"
 #include "gui/MemoryMapView.h"
 #include "gui/SettingsDialog.h"
@@ -56,6 +57,7 @@ MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
     connect(mAdapter, &DbgAdapter::logMessage, this, &MainWindow::onLogMessage, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::errorMessage, this, &MainWindow::onEngineError, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::stopped, this, &MainWindow::onStopped, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::breakpointsChanged, mDisassembly, &Disassembly::reloadData, Qt::QueuedConnection);
 
     const auto menuFile = menuBar()->addMenu(tr("&File"));
     const auto actionOpen = menuFile->addAction(tr("&Open..."), this, &MainWindow::onOpen);
@@ -78,6 +80,11 @@ MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
         mTabWidget->setCurrentWidget(mLog);
     });
     actionLog->setShortcut(ConfigShortcut("ViewLog"));
+    const auto actionBreakpoints = menuView->addAction(DIcon("breakpoint"), tr("&Breakpoints"), this, [this]
+    {
+        mTabWidget->setCurrentWidget(mBreakpointsView);
+    });
+    actionBreakpoints->setShortcut(ConfigShortcut("ViewBreakpoints"));
     const auto actionMemoryMap = menuView->addAction(DIcon("memory-map"), tr("&Memory Map"), this, [this]
     {
         mTabWidget->setCurrentWidget(mMemoryMapView);
@@ -241,7 +248,9 @@ void MainWindow::finishDebugThread()
 
     // Drain stale queued signals from the finished session before resetting the views.
     QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(mDisassembly, QEvent::MetaCall);
     QCoreApplication::sendPostedEvents(mStack, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(mBreakpointsView, QEvent::MetaCall);
     QCoreApplication::sendPostedEvents(mMemoryMapView, QEvent::MetaCall);
     QCoreApplication::sendPostedEvents(mThreadView, QEvent::MetaCall);
 
@@ -317,7 +326,14 @@ void MainWindow::setupTabs()
         return label;
     };
 
-    mTabWidget->addTab(makePlaceholder(tr("Breakpoints view - not yet implemented")), DIcon("breakpoint"), tr("Breakpoints"));
+    mBreakpointsView = new BreakpointsView(&gArch, mAdapter, this);
+    mBreakpointsView->setAccessibleName(tr("Breakpoints"));
+    mTabWidget->addTab(mBreakpointsView, DIcon("breakpoint"), tr("Breakpoints"));
+    connect(mBreakpointsView, &BreakpointsView::followDisasmRequested, this, [this](const duint address)
+    {
+        mDisassembly->gotoAddress(address);
+        showInCpu(mDisassembly);
+    });
     mMemoryMapView = new MemoryMapView(mAdapter, this);
     mMemoryMapView->setAccessibleName(tr("Memory Map"));
     mTabWidget->addTab(mMemoryMapView, DIcon("memory-map"), tr("Memory Map"));
@@ -531,6 +547,7 @@ void MainWindow::clearDebuggeeViews()
     constexpr REGDUMP emptyDump{};
     mRegisters->setRegisters(&emptyDump);
     mStack->onSessionEnded();
+    mBreakpointsView->onSessionEnded();
     mThreadView->onSessionEnded();
     mMemoryMapView->onSessionEnded();
 }
@@ -574,7 +591,6 @@ void MainWindow::onToggleBreakpoint()
     const duint addr = mDisassembly->rvaToVa(mDisassembly->getInitialSelection());
     if(!mAdapter->toggleBreakpoint(addr))
         onLogMessage(QString("[x64dbg] Failed to toggle breakpoint at 0x%1").arg(addr, 0, 16));
-    mDisassembly->reloadData();
 }
 
 void MainWindow::showInCpu(QWidget* focus)

@@ -231,11 +231,39 @@ namespace ElfBug
         return Debugger::DeleteBreakpoint(address);
     }
 
+    bool Session::SetBreakpointEnabled(const uint64_t address, const bool enabled)
+    {
+        if(!IsActive())
+            return false;
+        return Debugger::SetBreakpointEnabled(address, enabled);
+    }
+
+    bool Session::ResetBreakpointHitCount(const uint64_t address)
+    {
+        if(!IsActive())
+            return false;
+        return Debugger::ResetBreakpointHitCount(address);
+    }
+
     bool Session::HasBreakpoint(const uint64_t address) const
     {
         if(!IsActive())
             return false;
         return Debugger::HasBreakpoint(address);
+    }
+
+    bool Session::IsBreakpointEnabled(const uint64_t address) const
+    {
+        if(!IsActive())
+            return false;
+        return Debugger::IsBreakpointEnabled(address);
+    }
+
+    std::vector<BreakpointInfo> Session::Breakpoints() const
+    {
+        if(!IsActive())
+            return {};
+        return Debugger::Breakpoints();
     }
 
     bool Session::SetRegister(const size_t offset, const uint64_t value)

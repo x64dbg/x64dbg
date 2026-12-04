@@ -74,6 +74,9 @@ namespace ElfBug::procfs
     // /proc wchan; empty when unreadable, running, or stopped.
     std::string ReadWaitReason(pid_t pid, pid_t tid);
 
+    // True when signal is currently queued in the thread's per-thread pending mask (SigPnd).
+    bool HasPendingSignal(pid_t pid, pid_t tid, int signal);
+
     // kernel.yama.ptrace_scope, or 0 if unreadable.
     int ReadPtraceScope();
 

@@ -25,6 +25,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace ElfBug
@@ -119,7 +120,12 @@ namespace ElfBug
 
         bool SetBreakpoint(uint64_t address);
         bool DeleteBreakpoint(uint64_t address);
+        bool SetBreakpointEnabled(uint64_t address, bool enabled);
+        bool ResetBreakpointHitCount(uint64_t address);
         [[nodiscard]] bool HasBreakpoint(uint64_t address) const;
+        [[nodiscard]] bool IsBreakpointEnabled(uint64_t address) const;
+        [[nodiscard]] size_t BreakpointCount() const;
+        [[nodiscard]] std::vector<BreakpointInfo> Breakpoints() const;
         bool SetRegister(size_t offset, uint64_t value);
 
         [[nodiscard]] SignalFilters & Signals() { return mSignals; }
@@ -143,8 +149,12 @@ namespace ElfBug
         // A signal that did not stop and has log on.
         virtual void cbSignalFiltered(int signal, pid_t tid, bool passed);
 
-        // Also drops any silent step-off or lifted-breakpoint record at the address.
+        // Also drops any silent step-off or pending-breakpoint record at the address.
         bool deleteBreakpoint(uint64_t address);
+        bool releaseInternalBreakpoint(uint64_t address);
+        void clearBreakpointTracking(uint64_t address);
+        [[nodiscard]] bool isAddressLifted(uint64_t address) const;
+        bool disarmUserBreakpointSafely(uint64_t address, const std::function<bool()> & mutate);
         bool readRegisters(Thread* thread);
         bool setRip(Thread* thread, uint64_t address);
 
@@ -212,7 +222,8 @@ namespace ElfBug
         void replaceExecedThread(pid_t formerTid, pid_t tid);
 
         // Stops every running thread other than except. False if the session ended (leader exit or rejected exec).
-        bool stopAllThreads(pid_t except);
+        // When preserveStepTraps is true, active step completions are queued in mPendingStops instead of repaired.
+        bool stopAllThreads(pid_t except, bool preserveStepTraps = false);
         void reportLeaderExit(int exitCode);
         void drainPendingResumes();
         bool pendingResumeNeedsAllStop();
@@ -234,8 +245,11 @@ namespace ElfBug
         void abandonAllStop(pid_t except);
         Thread* findPendingBreakpointThread() const;
         Thread* findPendingSignalThread() const;
-        void repairStoppedThread(Thread* thread, int status);
-        bool claimBreakpointTrap(Thread* thread, const StopInfo & stop);
+        bool shouldDeferStepStop(Thread* thread, const StopInfo & stop);
+        void repairStoppedThread(Thread* thread, int status,
+                                 std::vector<std::pair<pid_t, uint64_t>> & deferredSilentReleases);
+        bool claimBreakpointTrap(Thread* thread, const StopInfo & stop,
+                                 std::vector<std::pair<pid_t, uint64_t>> & deferredSilentReleases);
         void reportSignal(pid_t tid, const StopInfo & stop, bool wasRunning);
         void resumeFilteredSignal(pid_t tid, const OwedSignal & owed, bool fault, bool wasRunning);
         // Single-steps the current thread again, or continues it when the step fails.
@@ -269,7 +283,6 @@ namespace ElfBug
             uint64_t target = 0;
             pid_t tid = 0;
             uint64_t rspFloor = 0;
-            bool planted = false;
         };
 
         enum class StepOverArm
@@ -291,7 +304,6 @@ namespace ElfBug
             pid_t tid = 0;
             uint64_t address = 0;
             uint64_t rsp = 0;
-            bool planted = false;
         };
         bool armStepResume(pid_t tid, const OwedSignal & owed);
         void cancelStepResume();
@@ -305,7 +317,8 @@ namespace ElfBug
             pid_t tid = 0;
             uint64_t address = 0;
             uint64_t rsp = 0;
-            bool stepOver = false; // the user's step over is made again after it
+            bool stepOver = false;     // the user's step over is made again after it
+            bool ownsInternal = false; // holds an internal trap ref to survive user disable/delete
         };
         std::optional<SilentStepOff> takeSilentStepOff(pid_t tid, uint64_t address, uint64_t rsp);
         // A single-stepped pushf pushes EFLAGS with TF set; clear it from the pushed word.
@@ -334,6 +347,8 @@ namespace ElfBug
         pid_t mPendingPauseTid = 0;
         std::unordered_set<pid_t> mUnregisteredRunning;
         bool mAllStopped = false;
+        bool mInStepWait = false;
+        std::optional<uint64_t> mStepOffAddress;
         // Tids whose next PTRACE_INTERRUPT stop came from SetThreadSuspended. Guarded by mPauseMutex.
         std::unordered_set<pid_t> mPendingSuspend;
         // Tids waiting for the tracer thread to issue PTRACE_INTERRUPT. Guarded by mPauseMutex.

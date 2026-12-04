@@ -1,4 +1,5 @@
 #include <ElfBug/core/Debugger.h>
+#include <ElfBug/process/ProcFs.h>
 #include <ElfBug/process/ProcessList.h>
 #include <sys/ptrace.h>
 #include <sys/wait.h>
@@ -230,6 +231,24 @@ namespace ElfBug
 
     void Debugger::handleInterrupt(const pid_t tid, const bool wasRunning, const bool suspended)
     {
+        // Linux checks PTRACE_INTERRUPT before dequeue_signal() in get_signal().
+        // If this thread already hit our int3, continue it once so handleTrap reaps and rewinds it.
+        if(mThread && mProcess && !mThread->IsSingleStepping() && readRegisters(mThread))
+        {
+            const uint64_t rip = mThread->registers.Rip();
+            const pid_t tgid = mMainPid.load(std::memory_order_relaxed);
+            if(rip > 0 && tgid > 0 && mProcess->HasBreakpoint(rip - 1) &&
+                    procfs::HasPendingSignal(tgid, tid, SIGTRAP))
+            {
+                if(ptraceCont(tid))
+                {
+                    std::unique_lock lock(mProcessMutex);
+                    if(Thread* live = mProcess->FindThread(tid))
+                        live->SetRunning(true);
+                    return;
+                }
+            }
+        }
         {
             bool requestedStop = false;
             bool resumedMeanwhile = false;
@@ -288,9 +307,9 @@ namespace ElfBug
             {
                 readRegisters(mThread);
                 abandonSingleStep(tid);
-                cancelStepOverIfOwner(tid);
                 if(!stopAllThreads(tid))
                     return;
+                cancelStepOverIfOwner(tid);
                 beginPause();
                 cbPaused();
                 requestPause(tid);
@@ -359,9 +378,9 @@ namespace ElfBug
                 mThread->SetPendingSignal(OwedSignal(sig, ParkedSignal::Reported, info));
             }
             abandonSingleStep(tid);
-            cancelStepOverIfOwner(tid);
             if(!stopAllThreads(tid))
                 return;
+            cancelStepOverIfOwner(tid);
             beginPause();
             cbException(sig, stop.faultAddress);
             requestPause(tid);
@@ -501,27 +520,41 @@ namespace ElfBug
 
                 if(rightThread && rightFrame)
                 {
-                    const bool planted = mStepOver.planted;
                     const uint64_t target = mStepOver.target;
                     mStepOver = {};
-
-                    if(planted)
-                        deleteBreakpoint(target);
-                    mThread->SetAtBreakpoint(!planted);
 
                     restoreSourceByte(tid);
 
                     if(!stopAllThreads(tid))
                         return;
+                    releaseInternalBreakpoint(target);
+                    const bool userEnabled = mProcess->IsUserBreakpointEnabled(target);
+                    mThread->SetAtBreakpoint(mProcess->HasBreakpoint(target));
                     beginPause();
-                    if(!planted)
+                    if(userEnabled)
                         dispatchBreakpoint(target);
                     cbStep();
                     requestPause(tid);
                     return;
                 }
 
-                if(mStepOver.planted)
+                if(takeStepResumeTrap(tid, bpAddr))
+                    return;
+
+                if(const auto silent = takeSilentStepOff(tid, bpAddr, rsp))
+                {
+                    if(!stopAllThreads(tid))
+                        return;
+                    if(silent->ownsInternal)
+                        releaseInternalBreakpoint(bpAddr);
+                    mThread->SetAtBreakpoint(mProcess->HasBreakpoint(bpAddr));
+                    if(silent->stepOver)
+                        mStepOverPending.store(true, std::memory_order_release);
+                    requestPause(tid);
+                    return;
+                }
+
+                if(!mProcess->IsUserBreakpointEnabled(bpAddr))
                 {
                     if(!stepOffAndRun(mThread, bpAddr))
                     {
@@ -537,22 +570,29 @@ namespace ElfBug
 
             if(mProcess->HasBreakpoint(bpAddr))
             {
-                setRip(mThread, bpAddr);
-                mThread->SetAtBreakpoint(true);
-
                 if(const auto silent = takeSilentStepOff(tid, bpAddr, mThread->registers.Rsp()))
                 {
+                    setRip(mThread, bpAddr);
                     if(!stopAllThreads(tid))
                         return;
+                    if(silent->ownsInternal)
+                        releaseInternalBreakpoint(bpAddr);
+                    mThread->SetAtBreakpoint(mProcess->HasBreakpoint(bpAddr));
                     if(silent->stepOver)
                         mStepOverPending.store(true, std::memory_order_release);
                     requestPause(tid);
                     return;
                 }
+            }
 
-                cancelStepOverIfOwner(tid);
+            if(mProcess->IsUserBreakpointEnabled(bpAddr))
+            {
+                setRip(mThread, bpAddr);
+                mThread->SetAtBreakpoint(true);
+
                 if(!stopAllThreads(tid))
                     return;
+                cancelStepOverIfOwner(tid);
                 beginPause();
                 dispatchBreakpoint(bpAddr);
                 requestPause(tid);
