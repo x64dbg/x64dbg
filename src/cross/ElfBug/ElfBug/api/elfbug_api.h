@@ -166,11 +166,13 @@ ELFBUG_EXPORT void ElfBugDestroy(ElfBugDebugger* dbg);
 // Init/Attach and Start must run on the same thread (ptrace tracer affinity); Start blocks until the session ends.
 // Every other call on a live debugger is thread-safe.
 ELFBUG_EXPORT bool ElfBugInit(ElfBugDebugger* dbg, const char* path);
+ELFBUG_EXPORT bool ElfBugInitEx(ElfBugDebugger* dbg, const char* path,
+                                const char* const* argv, const char* workingDirectory);
 ELFBUG_EXPORT bool ElfBugAttach(ElfBugDebugger* dbg, pid_t pid);
 ELFBUG_EXPORT void ElfBugStart(ElfBugDebugger* dbg);
-ELFBUG_EXPORT void ElfBugContinue(ElfBugDebugger* dbg);
-ELFBUG_EXPORT void ElfBugStepInto(ElfBugDebugger* dbg);
-ELFBUG_EXPORT void ElfBugStepOver(ElfBugDebugger* dbg);
+ELFBUG_EXPORT bool ElfBugContinue(ElfBugDebugger* dbg);
+ELFBUG_EXPORT bool ElfBugStepInto(ElfBugDebugger* dbg);
+ELFBUG_EXPORT bool ElfBugStepOver(ElfBugDebugger* dbg);
 ELFBUG_EXPORT void ElfBugPause(ElfBugDebugger* dbg);
 ELFBUG_EXPORT bool ElfBugStop(ElfBugDebugger* dbg);
 

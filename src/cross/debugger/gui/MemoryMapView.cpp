@@ -59,7 +59,7 @@ namespace
             if(entry.prefix ? section.startsWith(name) : section == name)
                 return MemoryMapView::tr(entry.content);
         }
-        return QString();
+        return {};
     }
 
     QString typeText(const ElfBugRegionType type)
@@ -93,8 +93,8 @@ MemoryMapView::MemoryMapView(DbgAdapter* adapter, QWidget* parent)
     , mAdapter(adapter)
 {
     const int charwidth = getCharWidth();
-    addColumnAt(8 + charwidth * 2 * sizeof(duint), tr("Address"), true, "", SortBy::AsHex);
-    addColumnAt(8 + charwidth * 2 * sizeof(duint), tr("Size"), true, "", SortBy::AsHex);
+    addColumnAt(8 + charwidth * 2 * static_cast<int>(sizeof(duint)), tr("Address"), true, "", SortBy::AsHex);
+    addColumnAt(8 + charwidth * 2 * static_cast<int>(sizeof(duint)), tr("Size"), true, "", SortBy::AsHex);
     addColumnAt(charwidth * 9, tr("Party"), true);
     addColumnAt(8 + charwidth * 32, tr("Info"), true, tr("Page Information"));
     addColumnAt(8 + charwidth * 28, tr("Content"), true, tr("Content of section"));
@@ -162,12 +162,12 @@ QString MemoryMapView::paintContent(QPainter* painter, duint row, duint col, int
             painter->fillRect(QRect(x, y, w, h), QBrush(mSelectionColor));
         painter->setPen(holdsRip ? ConfigColor("MemoryMapCipColor") : mTextColor);
         painter->drawText(QRect(x + 4, y, w - 4, h), Qt::AlignVCenter | Qt::AlignLeft, getCellContent(row, col));
-        return QString();
+        return {};
     }
 
     if(col == ColInfo)
     {
-        const QString text = StdIconTable::paintContent(painter, row, col, x, y, w, h);
+        QString text = StdIconTable::paintContent(painter, row, col, x, y, w, h);
         const duint base = getCellUserdata(row, ColAddress);
         const auto it = mPagesByBase.constFind(base);
         if(it == mPagesByBase.constEnd() || it->moduleBase == 0)
@@ -200,13 +200,13 @@ QString MemoryMapView::paintContent(QPainter* painter, duint row, duint col, int
                     add(QStringLiteral(", ") + page.info, mTextColor);
             }
             RichTextPainter::paintRichText(painter, x, y, w, h, 4, richText, mFontMetrics);
-            return QString();
+            return {};
         }
         if(page.base == page.moduleBase)
         {
             painter->setPen(ConfigColor(page.party == ElfBugParty_User ? "SymbolUserTextColor" : "SymbolSystemTextColor"));
             painter->drawText(QRect(x + 4, y, w - 4, h), Qt::AlignVCenter | Qt::AlignLeft, text);
-            return QString();
+            return {};
         }
         return text;
     }
@@ -216,7 +216,7 @@ QString MemoryMapView::paintContent(QPainter* painter, duint row, duint col, int
         const QString text = StdIconTable::paintContent(painter, row, col, x, y, w, h);
         painter->setPen(ConfigColor("MemoryMapSectionTextColor"));
         painter->drawText(QRect(x + 4, y, w - 4, h), Qt::AlignVCenter | Qt::AlignLeft, text);
-        return QString();
+        return {};
     }
 
     return StdIconTable::paintContent(painter, row, col, x, y, w, h);

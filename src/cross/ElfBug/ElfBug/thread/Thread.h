@@ -55,7 +55,7 @@ namespace ElfBug
         pid_t tid;
         Registers registers;
 
-        explicit Thread(pid_t tid);
+        explicit Thread(pid_t threadId);
 
         bool StepInto(int signal = 0);
 
@@ -125,7 +125,7 @@ namespace ElfBug
         [[nodiscard]] std::optional<uint64_t> TakeLiftedBreakpoint() { return std::exchange(mLiftedBreakpoint, std::nullopt); }
 
         // Signal held for this thread's next resume (from an exception stop, sweep, or filter).
-        void SetPendingSignal(OwedSignal signal) { mPendingSignal = std::move(signal); }
+        void SetPendingSignal(const OwedSignal & signal) { mPendingSignal = signal; }
         void ClearPendingSignal() { mPendingSignal = {}; }
         [[nodiscard]] OwedSignal TakePendingSignal() { return std::exchange(mPendingSignal, {}); }
         [[nodiscard]] OwedSignal TakeDecidedSignal()

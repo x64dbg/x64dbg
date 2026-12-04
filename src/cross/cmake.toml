@@ -22,6 +22,7 @@ LIBPL_ENABLE_CLI = false
 LIBPL_ENABLE_TESTS = false
 LIBWOLV_ENABLE_TESTS = false
 ELFBUG_BUILD_TESTS = false
+X64DBG_RELEASE = false
 
 [find-package.Threads]
 
@@ -126,6 +127,9 @@ link-libraries = [
 # The Windows GUI's icon theme, so DIcon resolves the same icons as on Windows.
 cmake-after = """
 target_sources(debugger PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../gui/resource.qrc)
+if(X64DBG_RELEASE)
+	target_compile_definitions(debugger PRIVATE X64DBG_RELEASE)
+endif()
 """
 
 [subdir."ElfBug/tests"]

@@ -401,7 +401,7 @@ namespace ElfBug
         return owed;
     }
 
-    void Debugger::restoreSignalInfo(const pid_t tid, const OwedSignal & owed) const
+    void Debugger::restoreSignalInfo(const pid_t tid, const OwedSignal & owed)
     {
         const siginfo_t* info = owed.Info();
         if(!info || info->si_signo != owed.Signal())

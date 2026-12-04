@@ -55,7 +55,7 @@ void CPUStack::setupColumns()
         colDesc.data.itemSize = Dword;
         colDesc.data.dwordMode = HexDword;
     }
-    appendDescriptor(24 + charwidth * 2 * sizeof(duint), "void*", false, colDesc);
+    appendDescriptor(24 + charwidth * 2 * static_cast<int>(sizeof(duint)), "void*", false, colDesc);
 
     colDesc.isData = false;
     colDesc.itemCount = 0;
@@ -130,8 +130,8 @@ void CPUStack::stackDumpAt(const duint addr, const duint csp)
     if(!addr)
         return;
 
-    const duint viewStartVa = mMemPage->va(getTableOffsetRva());
-    const duint viewEndVa = mMemPage->va(getTableOffsetRva() + getViewableRowsCount() * getBytePerRowCount());
+    const duint viewStartVa = mMemPage->va(static_cast<dsint>(getTableOffsetRva()));
+    const duint viewEndVa = mMemPage->va(static_cast<dsint>(getTableOffsetRva() + getViewableRowsCount() * getBytePerRowCount()));
     const bool isInvisible = (addr < viewStartVa) || (addr >= viewEndVa);
 
     printDumpAt(addr, true, true, isInvisible || addr == csp);
@@ -187,7 +187,7 @@ void CPUStack::onGotoCbp()
 
 void CPUStack::onFollowMemoryMap()
 {
-    emit followMemoryMapRequested(mMemPage->va(getInitialSelection()));
+    emit followMemoryMapRequested(mMemPage->va(static_cast<dsint>(getInitialSelection())));
 }
 
 void CPUStack::onFollowDisasm()
@@ -196,7 +196,7 @@ void CPUStack::onFollowDisasm()
     const duint alignedRva = selection - (selection % sizeof(duint));
 
     duint ptr = 0;
-    if(!mMemPage->read(&ptr, alignedRva, sizeof(duint)))
+    if(!mMemPage->read(&ptr, static_cast<dsint>(alignedRva), sizeof(duint)))
         return;
 
     if(!mAdapter->isCodePtr(ptr))
@@ -213,7 +213,7 @@ void CPUStack::onFreezeStack()
 
 void CPUStack::onRealign() const
 {
-    const duint aligned = mCsp & ~static_cast<duint>(sizeof(duint) - 1);
+    const duint aligned = mCsp & ~(sizeof(duint) - 1);
     mAdapter->writeRegister("csp", aligned);
 }
 
@@ -223,7 +223,7 @@ void CPUStack::onModify()
     const duint alignedRva = selection - (selection % sizeof(duint));
 
     duint currentValue = 0;
-    if(!mMemPage->read(&currentValue, alignedRva, sizeof(duint)))
+    if(!mMemPage->read(&currentValue, static_cast<dsint>(alignedRva), sizeof(duint)))
         return;
 
     WordEditDialog editDialog(this);
@@ -232,7 +232,7 @@ void CPUStack::onModify()
         return;
 
     const duint newValue = editDialog.getVal();
-    mMemPage->write(&newValue, alignedRva, sizeof(duint));
+    mMemPage->write(&newValue, static_cast<dsint>(alignedRva), sizeof(duint));
     mCommentCache.clear();
     GuiUpdateAllViews();
 }
@@ -240,21 +240,21 @@ void CPUStack::onModify()
 void CPUStack::onCopyPtrColumn() const
 {
     constexpr duint wordSize = sizeof(duint);
-    const dsint selStart = getSelectionStart();
-    const dsint selLen = getSelectionEnd() - selStart + 1;
+    const duint selStart = getSelectionStart();
+    const duint selLen = getSelectionEnd() - selStart + 1;
     const duint wordCount = selLen / wordSize;
     if(wordCount == 0)
         return;
 
-    std::vector<duint> data(wordCount);
-    mMemPage->read(data.data(), selStart, wordCount * wordSize);
+    std::vector<duint> words(wordCount);
+    mMemPage->read(words.data(), static_cast<dsint>(selStart), wordCount * wordSize);
 
     QString clipboard;
     for(duint i = 0; i < wordCount; i++)
     {
         if(i > 0)
             clipboard += QLatin1Char('\n');
-        clipboard += ToPtrString(data[i]);
+        clipboard += ToPtrString(words[i]);
     }
     Bridge::CopyToClipboard(clipboard);
 }
@@ -262,11 +262,11 @@ void CPUStack::onCopyPtrColumn() const
 void CPUStack::onCopyCommentsColumn() const
 {
     constexpr duint wordSize = sizeof(duint);
-    const dsint selStart = getSelectionStart();
-    const dsint selLen = getSelectionEnd() - selStart + 1;
+    const duint selStart = getSelectionStart();
+    const duint selLen = getSelectionEnd() - selStart + 1;
 
     QString clipboard;
-    for(dsint i = 0; i < selLen; i += wordSize)
+    for(duint i = 0; i < selLen; i += wordSize)
     {
         constexpr duint commentsColumn = 2;
         RichTextPainter::List richText;
@@ -349,7 +349,7 @@ QString CPUStack::paintContent(QPainter* painter, const duint row, const duint c
             painter->fillRect(QRect(x, y, w, h), QBrush(background));
         painter->setPen(QPen(textColor));
         painter->drawText(QRect(x + 4, y, w - 4, h), Qt::AlignVCenter | Qt::AlignLeft, makeAddrText(va));
-        return QString();
+        return {};
     }
 
     return HexDump::paintContent(painter, row, column, x, y, w, h);
@@ -365,7 +365,7 @@ void CPUStack::getColumnRichText(const duint col, const duint rva, RichTextPaint
     curData.flags = RichTextPainter::FlagColor;
     curData.textColor = mTextColor;
 
-    if(col && mDescriptor.at(col - 1).isData)
+    if(col && mDescriptor.at(static_cast<int>(col - 1)).isData)
     {
         HexDump::getColumnRichText(col, rva, richText);
         if(!activeStack)
@@ -400,7 +400,7 @@ bool CPUStack::resolveSlotComment(const duint rva, QString & out, bool & isRetur
     isReturnTo = false;
 
     duint ptr = 0;
-    if(!mMemPage->read(&ptr, rva, sizeof(duint)))
+    if(!mMemPage->read(&ptr, static_cast<dsint>(rva), sizeof(duint)))
         return false;
 
     if(const auto cached = mCommentCache.constFind(ptr); cached != mCommentCache.constEnd())

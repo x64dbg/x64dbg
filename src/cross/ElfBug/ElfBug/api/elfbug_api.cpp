@@ -303,6 +303,12 @@ extern "C" {
         return dbg && dbg->Init(path);
     }
 
+    bool ElfBugInitEx(ElfBugDebugger* dbg, const char* path,
+                      const char* const* argv, const char* workingDirectory)
+    {
+        return dbg && dbg->Init(path, argv, workingDirectory);
+    }
+
     bool ElfBugAttach(ElfBugDebugger* dbg, const pid_t pid)
     {
         return dbg && dbg->Attach(pid);
@@ -314,22 +320,19 @@ extern "C" {
             dbg->Start();
     }
 
-    void ElfBugContinue(ElfBugDebugger* dbg)
+    bool ElfBugContinue(ElfBugDebugger* dbg)
     {
-        if(dbg)
-            dbg->Continue();
+        return dbg && dbg->Continue();
     }
 
-    void ElfBugStepInto(ElfBugDebugger* dbg)
+    bool ElfBugStepInto(ElfBugDebugger* dbg)
     {
-        if(dbg)
-            dbg->StepInto();
+        return dbg && dbg->StepInto();
     }
 
-    void ElfBugStepOver(ElfBugDebugger* dbg)
+    bool ElfBugStepOver(ElfBugDebugger* dbg)
     {
-        if(dbg)
-            dbg->StepOver();
+        return dbg && dbg->StepOver();
     }
 
     void ElfBugPause(ElfBugDebugger* dbg)

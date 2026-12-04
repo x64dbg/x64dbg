@@ -438,12 +438,10 @@ namespace ElfBug
 
         // A resume that landed after the park found nothing running to poke, so no drain
         // would pick it up; give each parked thread its step-off and continue now.
-        for(const pid_t tid : parked)
+        return std::all_of(parked.begin(), parked.end(), [this](const pid_t tid)
         {
-            if(!mIsRunning.load(std::memory_order_acquire) || !resumeStoppedThread(tid))
-                return false;
-        }
-        return true;
+            return mIsRunning.load(std::memory_order_acquire) && resumeStoppedThread(tid);
+        });
     }
 
     void Debugger::abandonAllStop(const pid_t except)
@@ -479,15 +477,13 @@ namespace ElfBug
         std::shared_lock lock(mProcessMutex);
         if(!mProcess)
             return false;
-        for(const pid_t tid : mPendingResume)
+        return std::any_of(mPendingResume.begin(), mPendingResume.end(), [this](const pid_t tid)
         {
             Thread* thread = mProcess->FindThread(tid);
             if(!thread || thread->IsSuspended() || thread->IsRunning())
-                continue;
-            if(thread->Owed().Undecided() || (thread->AtBreakpoint() && mProcess->HasBreakpoint(thread->registers.Rip())))
-                return true;
-        }
-        return false;
+                return false;
+            return thread->Owed().Undecided() || (thread->AtBreakpoint() && mProcess->HasBreakpoint(thread->registers.Rip()));
+        });
     }
 
     bool Debugger::resumeStoppedThread(const pid_t tid)

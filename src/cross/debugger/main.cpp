@@ -2,13 +2,35 @@
 #include <CrossAccessible.h>
 #include <QCoreApplication>
 #include <QDarkApplication.h>
+#include <QFileInfo>
 #include <QIcon>
+#include <QStandardPaths>
+#include <QTimer>
+#include <StringUtil.h>
+#include <cstdio>
+#include <cstring>
 
 #include "core/SettingsStore.h"
 #include "gui/MainWindow.h"
 
 int main(int argc, char* argv[])
 {
+    if(argc > 1 && argv[1])
+    {
+        if(std::strcmp(argv[1], "-h") == 0 || std::strcmp(argv[1], "--help") == 0)
+        {
+            std::printf("Usage: %s [--help | --version] [--] [binary [args...]]\n",
+                        argv[0] ? argv[0] : "x64dbg");
+            return 0;
+        }
+        if(std::strcmp(argv[1], "-v") == 0 || std::strcmp(argv[1], "--version") == 0)
+        {
+            const QByteArray version = (ToDateString(GetCompileDate()) + ", " __TIME__).toUtf8();
+            std::printf("x64dbg (%s)\n", version.constData());
+            return 0;
+        }
+    }
+
     qRegisterMetaType<REGDUMP>("REGDUMP");
     qRegisterMetaType<QVector<DbgThreadInfo>>("QVector<DbgThreadInfo>");
     qRegisterMetaType<QVector<DbgMemoryPage>>("QVector<DbgMemoryPage>");
@@ -18,8 +40,41 @@ int main(int argc, char* argv[])
     QAccessible::installFactory(crossAccessibleInterfaceFactory);
 #endif
 
+    char fallbackArg0[] = "x64dbg";
+    int qtArgc = 1;
+    char* qtArgv[] = {(argc > 0 && argv[0]) ? argv[0] : fallbackArg0, nullptr};
+
     QCoreApplication::setApplicationName(QStringLiteral("x64dbg"));
-    QDarkApplication app(argc, argv);
+    QDarkApplication app(qtArgc, qtArgv);
+
+    QStringList cliArgs;
+    cliArgs.reserve(argc > 1 ? argc - 1 : 0);
+    for(int i = 1; i < argc; ++i)
+    {
+        if(argv[i])
+            cliArgs.append(QString::fromLocal8Bit(argv[i]));
+    }
+    QString targetPath;
+    QStringList targetArgs;
+    if(!cliArgs.isEmpty())
+    {
+        if(cliArgs.first() == QLatin1String("--"))
+            cliArgs.removeFirst();
+        if(!cliArgs.isEmpty())
+        {
+            targetPath = cliArgs.takeFirst();
+            if(QFileInfo::exists(targetPath))
+                targetPath = QFileInfo(targetPath).absoluteFilePath();
+            else if(!targetPath.contains('/'))
+            {
+                const QString found = QStandardPaths::findExecutable(targetPath);
+                if(!found.isEmpty())
+                    targetPath = found;
+            }
+            targetArgs = std::move(cliArgs);
+        }
+    }
+
     QIcon::setThemeSearchPaths({":/"});
     QIcon::setThemeName("Default");
 
@@ -39,7 +94,14 @@ int main(int argc, char* argv[])
         Config()->loadWindowGeometry(&w);
         w.show();
         QDarkApplication::applyDarkTitleBar(&w);
-        result = app.exec();
+        if(!targetPath.isEmpty())
+        {
+            QTimer::singleShot(0, &w, [&w, targetPath, targetArgs]
+            {
+                w.openTarget(targetPath, targetArgs);
+            });
+        }
+        result = QDarkApplication::exec();
     }
     BridgeSettingFlush();
     BridgeSetSettingsProvider(nullptr);

@@ -164,7 +164,7 @@ void BreakpointsView::setupContextMenu()
 
     mMenuBuilder->addSeparator();
 
-    MenuBuilder* copyMenu = new MenuBuilder(this);
+    auto* copyMenu = new MenuBuilder(this);
     setupCopyMenu(copyMenu);
     mMenuBuilder->addMenu(makeMenu(DIcon("copy"), tr("&Copy")), copyMenu);
 }
@@ -218,7 +218,7 @@ QString BreakpointsView::paintContent(QPainter* painter, const duint row, const 
 
     const size_t index = rowEntryIndex(row);
     const RowEntry & entry = mRows.at(index);
-    const QString cellContent = getCellContent(row, col);
+    QString cellContent = getCellContent(row, col);
 
     if(!entry.isBreakpoint)
     {
@@ -227,7 +227,7 @@ QString BreakpointsView::paintContent(QPainter* painter, const duint row, const 
             const double mid = h / 2.0;
             painter->setPen(mSeparatorColor);
             painter->drawLine(QPointF(x, y + mid), QPointF(x + w, y + mid));
-            return QString();
+            return {};
         }
         return cellContent;
     }
@@ -237,13 +237,13 @@ QString BreakpointsView::paintContent(QPainter* painter, const duint row, const 
         painter->fillRect(QRect(x, y, w, h), QBrush(mCipBackgroundColor));
         painter->setPen(QPen(mCipColor));
         painter->drawText(QRect(x + 4, y, std::max(0, w - 4), h), Qt::AlignVCenter | Qt::AlignLeft, cellContent);
-        return QString();
+        return {};
     }
 
     if(col == ColDisasm)
     {
         RichTextPainter::paintRichText(painter, x + 4, y, std::max(0, w - 4), h, 0, mRichDisasm.at(index), mFontMetrics);
-        return QString();
+        return {};
     }
 
     return cellContent;
@@ -326,7 +326,7 @@ void BreakpointsView::onBreakpointsUpdated(const QVector<DbgBreakpointInfo> & br
     setRowCount(mRows.size());
     for(size_t i = 0; i < mRows.size(); ++i)
     {
-        const duint row = static_cast<duint>(i);
+        const auto row = static_cast<duint>(i);
         const RowEntry & entry = mRows[i];
         if(!entry.isBreakpoint)
         {
@@ -579,9 +579,9 @@ void BreakpointsView::onRemoveAll()
 QString BreakpointsView::disassembleAt(const duint address, RichTextPainter::List & rich)
 {
     rich.clear();
-    uint8_t data[MAX_DISASM_BUFFER] = {};
-    duint readSize = sizeof(data);
-    bool ok = mAdapter->read(address, data, readSize);
+    uint8_t buffer[MAX_DISASM_BUFFER] = {};
+    duint readSize = sizeof(buffer);
+    bool ok = mAdapter->read(address, buffer, readSize);
     if(!ok)
     {
         duint rangeBase = 0;
@@ -592,7 +592,7 @@ QString BreakpointsView::disassembleAt(const duint address, RichTextPainter::Lis
             if(avail > 0 && avail < readSize)
             {
                 readSize = avail;
-                ok = mAdapter->read(address, data, readSize);
+                ok = mAdapter->read(address, buffer, readSize);
             }
         }
     }
@@ -608,7 +608,7 @@ QString BreakpointsView::disassembleAt(const duint address, RichTextPainter::Lis
         return err.text;
     }
 
-    const Instruction_t instr = mDisasm->DisassembleAt(data, readSize, 0, address);
+    const Instruction_t instr = mDisasm->DisassembleAt(buffer, readSize, 0, address);
     ZydisTokenizer::TokenToRichText(instr.tokens, rich, nullptr);
     QString text;
     for(const auto & token : rich)
@@ -695,12 +695,11 @@ duint BreakpointsView::primarySelectedBpRow() const
 
 bool BreakpointsView::hasSelectedWithHits() const
 {
-    for(const duint row : selectedBpRows())
+    const QVector<duint> rows = selectedBpRows();
+    return std::any_of(rows.begin(), rows.end(), [this](const duint row)
     {
-        if(rowEntry(row).bp.hitCount > 0)
-            return true;
-    }
-    return false;
+        return rowEntry(row).bp.hitCount > 0;
+    });
 }
 
 bool BreakpointsView::selectedGroupType(ElfBugBreakpointType & type) const

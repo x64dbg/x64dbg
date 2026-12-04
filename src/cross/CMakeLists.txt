@@ -29,6 +29,7 @@ option(LIBPL_ENABLE_CLI "" OFF)
 option(LIBPL_ENABLE_TESTS "" OFF)
 option(LIBWOLV_ENABLE_TESTS "" OFF)
 option(ELFBUG_BUILD_TESTS "" OFF)
+option(X64DBG_RELEASE "" OFF)
 
 project(cross
 	LANGUAGES
@@ -341,6 +342,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
 		"debugger/gui/BreakpointsView.h"
 		"debugger/gui/CPUStack.cpp"
 		"debugger/gui/CPUStack.h"
+		"debugger/gui/GotoDialog.cpp"
+		"debugger/gui/GotoDialog.h"
 		"debugger/gui/MainWindow.cpp"
 		"debugger/gui/MainWindow.h"
 		"debugger/gui/MemoryMapView.cpp"
@@ -380,5 +383,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
 
 	set(CMKR_TARGET debugger)
 	target_sources(debugger PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../gui/resource.qrc)
+	if(X64DBG_RELEASE)
+		target_compile_definitions(debugger PRIVATE X64DBG_RELEASE)
+	endif()
 
 endif()

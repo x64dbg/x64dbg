@@ -187,51 +187,54 @@ namespace ElfBug
         debugLoop();
     }
 
-    void Debugger::Continue()
+    bool Debugger::Continue()
     {
         {
             std::lock_guard lock(mPauseMutex);
             if(!mPaused.load(std::memory_order_acquire))
-                return;
+                return false;
             mStepPending.store(false, std::memory_order_release);
             mStepOverPending.store(false, std::memory_order_release);
             mPaused.store(false, std::memory_order_release);
         }
         mPauseCv.notify_one();
+        return true;
     }
 
-    void Debugger::StepInto()
+    bool Debugger::StepInto()
     {
         {
             std::lock_guard lock(mPauseMutex);
             if(!mPaused.load(std::memory_order_acquire))
-                return;
+                return false;
             {
                 std::shared_lock processLock(mProcessMutex);
                 if(mThread && mThread->IsSuspended())
-                    return;
+                    return false;
             }
             mStepPending.store(true, std::memory_order_release);
             mPaused.store(false, std::memory_order_release);
         }
         mPauseCv.notify_one();
+        return true;
     }
 
-    void Debugger::StepOver()
+    bool Debugger::StepOver()
     {
         {
             std::lock_guard lock(mPauseMutex);
             if(!mPaused.load(std::memory_order_acquire))
-                return;
+                return false;
             {
                 std::shared_lock processLock(mProcessMutex);
                 if(mThread && mThread->IsSuspended())
-                    return;
+                    return false;
             }
             mStepOverPending.store(true, std::memory_order_release);
             mPaused.store(false, std::memory_order_release);
         }
         mPauseCv.notify_one();
+        return true;
     }
 
     bool Debugger::SwitchThread(const pid_t tid)

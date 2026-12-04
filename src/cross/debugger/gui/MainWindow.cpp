@@ -1,19 +1,32 @@
 #include "gui/MainWindow.h"
 
+#include <Bridge.h>
+#include <Gui/ReleaseNotesDialog.h>
 #include <Memory/MemoryPage.h>
 #include <MiscUtil.h>
+#include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileDialog>
-#include <QLabel>
+#include <QFileInfo>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QRegularExpression>
+#include <QShowEvent>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStyle>
 #include <QThread>
+#include <QTime>
+#include <QTimeZone>
+#include <QTimer>
 #include <QToolBar>
+#include <StringUtil.h>
 
 #include "core/LinuxArchitecture.h"
 #include "core/SettingsStore.h"
@@ -21,6 +34,7 @@
 #include "gui/AttachDialog.h"
 #include "gui/BreakpointsView.h"
 #include "gui/CPUStack.h"
+#include "gui/GotoDialog.h"
 #include "gui/MemoryMapView.h"
 #include "gui/SettingsDialog.h"
 #include "gui/ThreadView.h"
@@ -31,6 +45,11 @@ namespace
     constexpr int kRequestRetryMs = 10;
 
     LinuxArchitecture gArch;
+
+    qint64 utcStartOfDayEpoch(const QDate & date)
+    {
+        return QDateTime(date, QTime(0, 0), QTimeZone::utc()).toSecsSinceEpoch();
+    }
 }
 
 MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
@@ -42,9 +61,12 @@ MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
     resize(1200, 800);
 
     mAdapter = new DbgAdapter(this);
+    Bridge::getBridge()->setDebugState(stopped);
 
+    setupActions();
     setupToolBar();
     setupTabs();
+    setupMenus();
 
     connect(mAdapter, &DbgAdapter::processCreated, this, &MainWindow::onProcessCreated, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::processExited, this, &MainWindow::onProcessExited, Qt::QueuedConnection);
@@ -53,63 +75,21 @@ MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
     connect(mAdapter, &DbgAdapter::registersUpdated, this, [this](const REGDUMP & dump)
     {
         mRegisters->setRegisters(&dump);
+        if(dump.regcontext.cip != 0 && mAdapter->isActive() && !mRunning &&
+                !Bridge::getBridge()->mIsRunning && dump.regcontext.cip != Bridge::getBridge()->mLastCip)
+        {
+            Bridge::getBridge()->setDebugState(paused, dump.regcontext.cip);
+            mDisassembly->disassembleAtSlot(dump.regcontext.cip, dump.regcontext.cip);
+            mDisassembly->gotoAddress(dump.regcontext.cip);
+        }
     }, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::logMessage, this, &MainWindow::onLogMessage, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::errorMessage, this, &MainWindow::onEngineError, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::stopped, this, &MainWindow::onStopped, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::breakpointsChanged, mDisassembly, &Disassembly::reloadData, Qt::QueuedConnection);
 
-    const auto menuFile = menuBar()->addMenu(tr("&File"));
-    const auto actionOpen = menuFile->addAction(tr("&Open..."), this, &MainWindow::onOpen);
-    actionOpen->setShortcut(QKeySequence::Open);
-    const auto actionAttach = menuFile->addAction(DIcon("attach"), tr("&Attach..."), this, &MainWindow::onAttach);
-    actionAttach->setShortcut(ConfigShortcut("FileAttach"));
-    const auto actionDetach = menuFile->addAction(DIcon("detach"), tr("&Detach"), this, &MainWindow::onDetach);
-    actionDetach->setShortcut(ConfigShortcut("FileDetach"));
-    menuFile->addSeparator();
-    menuFile->addAction(tr("E&xit"), this, &QWidget::close);
-
-    const auto menuView = menuBar()->addMenu(tr("&View"));
-    const auto actionCpu = menuView->addAction(DIcon("processor-cpu"), tr("&CPU"), this, [this]
-    {
-        mTabWidget->setCurrentWidget(mCpuTab);
-    });
-    actionCpu->setShortcut(ConfigShortcut("ViewCpu"));
-    const auto actionLog = menuView->addAction(DIcon("log"), tr("&Log"), this, [this]
-    {
-        mTabWidget->setCurrentWidget(mLog);
-    });
-    actionLog->setShortcut(ConfigShortcut("ViewLog"));
-    const auto actionBreakpoints = menuView->addAction(DIcon("breakpoint"), tr("&Breakpoints"), this, [this]
-    {
-        mTabWidget->setCurrentWidget(mBreakpointsView);
-    });
-    actionBreakpoints->setShortcut(ConfigShortcut("ViewBreakpoints"));
-    const auto actionMemoryMap = menuView->addAction(DIcon("memory-map"), tr("&Memory Map"), this, [this]
-    {
-        mTabWidget->setCurrentWidget(mMemoryMapView);
-    });
-    actionMemoryMap->setShortcut(ConfigShortcut("ViewMemoryMap"));
-    const auto actionThreads = menuView->addAction(DIcon("arrow-threads"), tr("&Threads"), this, [this]
-    {
-        mTabWidget->setCurrentWidget(mThreadView);
-    });
-    actionThreads->setShortcut(ConfigShortcut("ViewThreads"));
-
-    const auto menuDebug = menuBar()->addMenu(tr("&Debug"));
-    const auto actionRun = menuDebug->addAction(tr("&Run"), this, &MainWindow::onContinue);
-    actionRun->setShortcut(Qt::Key_F9);
-
-    menuDebug->addSeparator();
-    const auto actionBp = menuDebug->addAction(tr("Toggle &Breakpoint"), this, &MainWindow::onToggleBreakpoint);
-    actionBp->setShortcut(Qt::Key_F2);
-    actionBp->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    mCpuTab->addAction(actionBp);
-
-    const auto menuOptions = menuBar()->addMenu(tr("&Options"));
-    const auto actionPreferences = menuOptions->addAction(DIcon("settings"), tr("&Preferences"), this, &MainWindow::onPreferences);
-    actionPreferences->setShortcut(ConfigShortcut("OptionsPreferences"));
-
+    updateWindowTitle();
+    updateSessionActions();
     statusBar()->showMessage(tr("Ready"));
 }
 
@@ -122,6 +102,29 @@ MainWindow::~MainWindow()
 
     if(mRetiringThread && !mRetiringThread->wait(kDetachWaitMs))
         mAdapter->setParent(nullptr);
+}
+
+void MainWindow::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+    if(!mFirstShow)
+        return;
+    mFirstShow = false;
+#ifdef X64DBG_RELEASE
+    QTimer::singleShot(0, this, [this]
+    {
+        const qint64 compileEpoch = utcStartOfDayEpoch(GetCompileDate());
+        duint releaseNotesEpoch = 0;
+        BridgeSettingGetUint("Gui", "ReleaseNotesEpoch", &releaseNotesEpoch);
+        if(compileEpoch > 0 && releaseNotesEpoch < static_cast<duint>(compileEpoch) &&
+                showReleaseNotes(releaseNotesEpoch, false))
+        {
+            BridgeSettingSetUint("Gui", "ReleaseNotesPrevEpoch", releaseNotesEpoch);
+            BridgeSettingSetUint("Gui", "ReleaseNotesEpoch", static_cast<duint>(compileEpoch));
+            BridgeSettingFlush();
+        }
+    });
+#endif // X64DBG_RELEASE
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)
@@ -258,12 +261,149 @@ void MainWindow::finishDebugThread()
     clearDebuggeeViews();
 }
 
+void MainWindow::onDebugThreadFinished(const QPointer<QThread> & thread)
+{
+    if(!thread || thread != mDebugThread)
+        return;
+
+    mDebugThread = nullptr;
+    thread->deleteLater();
+    mSessionStartPending = false;
+    mAttachedSession = false;
+    DbgSetMemoryProvider(nullptr);
+    clearDebuggeeViews();
+}
+
 void MainWindow::retireThread(const QPointer<QThread> & thread)
 {
     if(!thread || thread != mRetiringThread)
         return;
     mRetiringThread = nullptr;
     thread->deleteLater();
+    updateSessionActions();
+}
+
+void MainWindow::setupActions()
+{
+    mActionOpen = new QAction(DIcon("folder-horizontal-open"), tr("&Open..."), this);
+    mActionOpen->setShortcuts({QKeySequence::Open, ConfigShortcut("FileOpen")});
+    mActionOpen->setToolTip(tr("Open (Ctrl+O)"));
+    connect(mActionOpen, &QAction::triggered, this, &MainWindow::onOpen);
+
+    mActionAttach = new QAction(DIcon("attach"), tr("&Attach..."), this);
+    mActionAttach->setShortcut(ConfigShortcut("FileAttach"));
+    connect(mActionAttach, &QAction::triggered, this, &MainWindow::onAttach);
+
+    mActionDetach = new QAction(DIcon("detach"), tr("&Detach"), this);
+    mActionDetach->setShortcut(ConfigShortcut("FileDetach"));
+    connect(mActionDetach, &QAction::triggered, this, &MainWindow::onDetach);
+
+    mActionRestart = new QAction(DIcon("arrow-restart"), tr("&Restart"), this);
+    mActionRestart->setShortcut(ConfigShortcut("DebugRestart"));
+    mActionRestart->setToolTip(tr("Restart (Ctrl+F2)"));
+    connect(mActionRestart, &QAction::triggered, this, &MainWindow::onRestart);
+
+    mActionClose = new QAction(DIcon("control-stop"), tr("&Close"), this);
+    mActionClose->setShortcut(ConfigShortcut("DebugClose"));
+    mActionClose->setToolTip(tr("Close (Alt+F2)"));
+    connect(mActionClose, &QAction::triggered, this, &MainWindow::onClose);
+
+    mActionRun = new QAction(DIcon("arrow-run"), tr("&Run"), this);
+    mActionRun->setShortcut(ConfigShortcut("DebugRun"));
+    mActionRun->setToolTip(tr("Run (F9)"));
+    connect(mActionRun, &QAction::triggered, this, &MainWindow::onContinue);
+
+    mActionPause = new QAction(DIcon("control-pause"), tr("&Pause"), this);
+    mActionPause->setShortcut(ConfigShortcut("DebugPause"));
+    mActionPause->setToolTip(tr("Pause (F12)"));
+    connect(mActionPause, &QAction::triggered, this, &MainWindow::onPause);
+
+    mActionStepInto = new QAction(DIcon("arrow-step-into"), tr("Step &Into"), this);
+    mActionStepInto->setShortcut(ConfigShortcut("DebugStepInto"));
+    mActionStepInto->setToolTip(tr("Step Into (F7)"));
+    connect(mActionStepInto, &QAction::triggered, this, &MainWindow::onStepInto);
+
+    mActionStepOver = new QAction(DIcon("arrow-step-over"), tr("Step &Over"), this);
+    mActionStepOver->setShortcut(ConfigShortcut("DebugStepOver"));
+    mActionStepOver->setToolTip(tr("Step Over (F8)"));
+    connect(mActionStepOver, &QAction::triggered, this, &MainWindow::onStepOver);
+
+    mActionToggleBp = new QAction(DIcon("breakpoint"), tr("Toggle &Breakpoint"), this);
+    mActionToggleBp->setShortcut(Qt::Key_F2);
+    mActionToggleBp->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(mActionToggleBp, &QAction::triggered, this, &MainWindow::onToggleBreakpoint);
+
+    mActionGotoExpression = new QAction(DIcon("geolocation-goto"), tr("&Go to Expression..."), this);
+    mActionGotoExpression->setShortcut(ConfigShortcut("ActionGotoExpression"));
+    mActionGotoExpression->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(mActionGotoExpression, &QAction::triggered, this, &MainWindow::onGotoExpression);
+
+    mActionGotoOrigin = new QAction(DIcon("cbp"), tr("Go to &Origin (RIP)"), this);
+    mActionGotoOrigin->setShortcut(ConfigShortcut("ActionGotoOrigin"));
+    mActionGotoOrigin->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(mActionGotoOrigin, &QAction::triggered, this, &MainWindow::onGotoOrigin);
+}
+
+void MainWindow::setupMenus()
+{
+    const auto menuFile = menuBar()->addMenu(tr("&File"));
+    menuFile->addAction(mActionOpen);
+    menuFile->addAction(mActionAttach);
+    menuFile->addAction(mActionDetach);
+    menuFile->addSeparator();
+    menuFile->addAction(tr("E&xit"), this, &QWidget::close);
+
+    const auto menuView = menuBar()->addMenu(tr("&View"));
+    const auto actionCpu = menuView->addAction(DIcon("processor-cpu"), tr("&CPU"), this, [this]
+    {
+        mTabWidget->setCurrentWidget(mCpuTab);
+    });
+    actionCpu->setShortcut(ConfigShortcut("ViewCpu"));
+    const auto actionLog = menuView->addAction(DIcon("log"), tr("&Log"), this, [this]
+    {
+        mTabWidget->setCurrentWidget(mLog);
+    });
+    actionLog->setShortcut(ConfigShortcut("ViewLog"));
+    const auto actionBreakpoints = menuView->addAction(DIcon("breakpoint"), tr("&Breakpoints"), this, [this]
+    {
+        mTabWidget->setCurrentWidget(mBreakpointsView);
+    });
+    actionBreakpoints->setShortcut(ConfigShortcut("ViewBreakpoints"));
+    const auto actionMemoryMap = menuView->addAction(DIcon("memory-map"), tr("&Memory Map"), this, [this]
+    {
+        mTabWidget->setCurrentWidget(mMemoryMapView);
+    });
+    actionMemoryMap->setShortcut(ConfigShortcut("ViewMemoryMap"));
+    const auto actionThreads = menuView->addAction(DIcon("arrow-threads"), tr("&Threads"), this, [this]
+    {
+        mTabWidget->setCurrentWidget(mThreadView);
+    });
+    actionThreads->setShortcut(ConfigShortcut("ViewThreads"));
+
+    const auto menuDebug = menuBar()->addMenu(tr("&Debug"));
+    menuDebug->addAction(mActionRun);
+    menuDebug->addAction(mActionPause);
+    menuDebug->addAction(mActionRestart);
+    menuDebug->addAction(mActionClose);
+    menuDebug->addSeparator();
+    menuDebug->addAction(mActionStepInto);
+    menuDebug->addAction(mActionStepOver);
+    menuDebug->addSeparator();
+    menuDebug->addAction(mActionToggleBp);
+    mCpuTab->addAction(mActionToggleBp);
+    mCpuTab->addAction(mActionGotoExpression);
+    mDisassembly->addAction(mActionGotoOrigin);
+
+    const auto menuOptions = menuBar()->addMenu(tr("&Options"));
+    const auto actionPreferences = menuOptions->addAction(DIcon("settings"), tr("&Preferences"), this, &MainWindow::onPreferences);
+    actionPreferences->setShortcut(ConfigShortcut("OptionsPreferences"));
+
+    const auto menuHelp = menuBar()->addMenu(tr("&Help"));
+    const auto actionAbout = menuHelp->addAction(DIcon("information"), tr("&About"), this, &MainWindow::onAbout);
+    actionAbout->setShortcut(ConfigShortcut("HelpAbout"));
+    menuHelp->addAction(DIcon("bug"), tr("&Release Notes"), this, &MainWindow::onReleaseNotes);
+    menuHelp->addAction(QApplication::style()->standardIcon(QStyle::SP_TitleBarMenuButton),
+                        tr("About &Qt"), this, [this] { QMessageBox::aboutQt(this); });
 }
 
 void MainWindow::setupToolBar()
@@ -274,34 +414,15 @@ void MainWindow::setupToolBar()
     toolBar->setToolButtonStyle(Qt::ToolButtonIconOnly);
     addToolBar(toolBar);
 
-    const auto actionOpen = toolBar->addAction(DIcon("folder-horizontal-open"), QString(), this, &MainWindow::onOpen);
-    actionOpen->setToolTip(tr("Open (Ctrl+O)"));
-
-    const auto actionRestart = toolBar->addAction(DIcon("arrow-restart"), QString());
-    actionRestart->setToolTip(tr("Restart"));
-    actionRestart->setEnabled(false);
-
-    const auto actionClose = toolBar->addAction(DIcon("control-stop"), QString());
-    actionClose->setToolTip(tr("Close"));
-    actionClose->setEnabled(false);
-
+    toolBar->addAction(mActionOpen);
+    toolBar->addAction(mActionRestart);
+    toolBar->addAction(mActionClose);
     toolBar->addSeparator();
-
-    const auto actionRun = toolBar->addAction(DIcon("arrow-run"), QString(), this, &MainWindow::onContinue);
-    actionRun->setToolTip(tr("Run (F9)"));
-
-    const auto actionPause = toolBar->addAction(DIcon("control-pause"), QString(), this, &MainWindow::onPause);
-    actionPause->setToolTip(tr("Pause"));
-
+    toolBar->addAction(mActionRun);
+    toolBar->addAction(mActionPause);
     toolBar->addSeparator();
-
-    const auto actionStepInto = toolBar->addAction(DIcon("arrow-step-into"), QString(), this, &MainWindow::onStepInto);
-    actionStepInto->setToolTip(tr("Step Into (F7)"));
-    actionStepInto->setShortcut(Qt::Key_F7);
-
-    const auto actionStepOver = toolBar->addAction(DIcon("arrow-step-over"), QString(), this, &MainWindow::onStepOver);
-    actionStepOver->setToolTip(tr("Step Over (F8)"));
-    actionStepOver->setShortcut(Qt::Key_F8);
+    toolBar->addAction(mActionStepInto);
+    toolBar->addAction(mActionStepOver);
 }
 
 void MainWindow::setupTabs()
@@ -317,14 +438,6 @@ void MainWindow::setupTabs()
     mLog->setAccessibleName(tr("Log"));
     mLog->setFont(ConfigFont("Log"));
     mTabWidget->addTab(mLog, DIcon("log"), tr("Log"));
-
-    auto makePlaceholder = [this](const QString & text)
-    {
-        const auto label = new QLabel(text, this);
-        label->setAlignment(Qt::AlignCenter);
-        label->setFont(ConfigFont("Log"));
-        return label;
-    };
 
     mBreakpointsView = new BreakpointsView(&gArch, mAdapter, this);
     mBreakpointsView->setAccessibleName(tr("Breakpoints"));
@@ -352,7 +465,6 @@ void MainWindow::setupTabs()
         mHexDump->printDumpAt(address);
         showInCpu(mHexDump);
     });
-    mTabWidget->addTab(makePlaceholder(tr("Call stack view - not yet implemented")), DIcon("callstack"), tr("Call Stack"));
     mThreadView = new ThreadView(mAdapter, this);
     mThreadView->setAccessibleName(tr("Threads"));
     mTabWidget->addTab(mThreadView, DIcon("arrow-threads"), tr("Threads"));
@@ -431,12 +543,21 @@ QWidget* MainWindow::createCpuTab()
 void MainWindow::startDebugSession(const bool attached, std::function<bool()> init)
 {
     if(!mAdapter->loadEngine())
+    {
+        mSessionTitle.clear();
+        mRunning = false;
+        Bridge::getBridge()->setDebugState(stopped);
+        updateWindowTitle();
+        updateSessionActions();
         return;
+    }
 
     DbgSetMemoryProvider(mAdapter);
 
     mSessionStartPending = true;
     mAttachedSession = attached;
+    mRunning = true;
+    Bridge::getBridge()->setDebugState(running);
     mSessionCancelled = std::make_shared<std::atomic<bool>>(false);
 
     // Init/Attach and Start must run on the same thread (ptrace tracer affinity).
@@ -448,24 +569,72 @@ void MainWindow::startDebugSession(const bool attached, std::function<bool()> in
         // else takes the memory provider back down.
         DbgSetMemoryProvider(nullptr);
     });
+    const QPointer<QThread> thread(mDebugThread);
+    connect(mDebugThread, &QThread::finished, this, [this, thread] { onDebugThreadFinished(thread); });
+    updateWindowTitle();
+    updateSessionActions();
     mDebugThread->start();
+}
+
+void MainWindow::launchTarget(const QString & path, const QStringList & args)
+{
+    mLastTargetPath = path;
+    mLastTargetArgs = args;
+    mSessionTitle = QFileInfo(path).fileName();
+    if(args.isEmpty())
+        onLogMessage(QString("[x64dbg] Launching: %1").arg(path));
+    else
+        onLogMessage(QString("[x64dbg] Launching: %1 %2").arg(path, args.join(' ')));
+
+    const QByteArray pathBytes = path.toUtf8();
+    startDebugSession(false, [adapter = mAdapter, pathBytes, args]()
+    {
+        if(adapter->launch(pathBytes.constData(), args))
+            return true;
+        emit adapter->logMessage("[x64dbg] Failed to launch process");
+        return false;
+    });
+}
+
+void MainWindow::openTarget(const QString & path, const QStringList & args)
+{
+    if(path.isEmpty() || !endCurrentSession() || !canStartSession())
+        return;
+
+    launchTarget(path, args);
 }
 
 void MainWindow::onOpen()
 {
     const auto path = QFileDialog::getOpenFileName(this, tr("Open ELF Binary"), QString(), tr("All Files (*)"));
-    if(path.isEmpty() || !endCurrentSession() || !canStartSession())
+    openTarget(path);
+}
+
+void MainWindow::onRestart()
+{
+    if(mLastTargetPath.isEmpty() || !canStartSession())
         return;
 
-    onLogMessage(QString("[x64dbg] Launching: %1").arg(path));
-    const QByteArray pathBytes = path.toUtf8();
-    startDebugSession(false, [adapter = mAdapter, pathBytes]()
+    if(mDebugThread)
+        stopDebugThread();
+    if(!canStartSession())
+        return;
+
+    launchTarget(mLastTargetPath, mLastTargetArgs);
+}
+
+void MainWindow::onClose()
+{
+    if(!mDebugThread)
+        return;
+
+    if(mAttachedSession)
     {
-        if(adapter->launch(pathBytes.constData()))
-            return true;
-        emit adapter->logMessage("[x64dbg] Failed to launch process");
-        return false;
-    });
+        endCurrentSession();
+        return;
+    }
+    stopDebugThread();
+    statusBar()->showMessage(tr("Stopped"));
 }
 
 void MainWindow::onAttach()
@@ -478,6 +647,9 @@ void MainWindow::onAttach()
     if(!endCurrentSession() || !canStartSession())
         return;
 
+    mLastTargetPath.clear();
+    mLastTargetArgs.clear();
+    mSessionTitle = tr("PID %1").arg(pid);
     startDebugSession(true, [adapter = mAdapter, pid]()
     {
         return adapter->attach(pid);
@@ -502,11 +674,21 @@ void MainWindow::onPreferences()
 
 void MainWindow::onContinue()
 {
+    if(!mDebugThread && !mLastTargetPath.isEmpty())
+    {
+        onRestart();
+        return;
+    }
     if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
     {
+        if(!mAdapter->run())
+            return;
         onLogMessage("[x64dbg] Resuming...");
-        mAdapter->run();
+        mRunning = true;
+        Bridge::getBridge()->setDebugState(running);
+        mDisassembly->reloadData();
         statusBar()->showMessage(tr("Running"));
+        updateSessionActions();
     }
 }
 
@@ -515,6 +697,7 @@ void MainWindow::onProcessCreated(const duint entryPoint)
     mSessionStartPending = false;
     onLogMessage(QString("[x64dbg] Process attached, entry: 0x%1").arg(entryPoint, 0, 16));
     mHexDump->printDumpAt(entryPoint);
+    updateSessionActions();
 }
 
 void MainWindow::onProcessExited(const int exitCode)
@@ -542,14 +725,45 @@ void MainWindow::onSessionEnded()
 
 void MainWindow::clearDebuggeeViews()
 {
-    mDisassembly->reloadData();
-    mHexDump->reloadData();
+    mRunning = false;
+    mSessionTitle.clear();
+    Bridge::getBridge()->setDebugState(stopped);
     constexpr REGDUMP emptyDump{};
     mRegisters->setRegisters(&emptyDump);
     mStack->onSessionEnded();
     mBreakpointsView->onSessionEnded();
     mThreadView->onSessionEnded();
     mMemoryMapView->onSessionEnded();
+    updateWindowTitle();
+    updateSessionActions();
+}
+
+void MainWindow::updateWindowTitle()
+{
+    if(mSessionTitle.isEmpty())
+        setWindowTitle(QStringLiteral("x64dbg"));
+    else
+        setWindowTitle(QStringLiteral("x64dbg - %1").arg(mSessionTitle));
+}
+
+void MainWindow::updateSessionActions()
+{
+    const bool hasSession = (mDebugThread != nullptr);
+    const bool active = hasSession && mAdapter && mAdapter->isActive();
+    const bool paused = active && !mRunning;
+    const bool running = active && mRunning;
+    const bool canRestart = !mLastTargetPath.isEmpty() && !mRetiringThread;
+
+    mActionRestart->setEnabled(canRestart);
+    mActionClose->setEnabled(hasSession);
+    mActionDetach->setEnabled(active);
+    mActionRun->setEnabled(paused || (!hasSession && canRestart));
+    mActionPause->setEnabled(running);
+    mActionStepInto->setEnabled(paused);
+    mActionStepOver->setEnabled(paused);
+    mActionToggleBp->setEnabled(active);
+    mActionGotoExpression->setEnabled(active);
+    mActionGotoOrigin->setEnabled(active);
 }
 
 void MainWindow::onEngineError(const QString & error)
@@ -573,14 +787,30 @@ void MainWindow::onPause()
 
 void MainWindow::onStepInto()
 {
-    if(mAdapter && mAdapter->isActive())
-        mAdapter->stepInto();
+    if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
+    {
+        if(!mAdapter->stepInto())
+            return;
+        mRunning = true;
+        Bridge::getBridge()->setDebugState(running);
+        mDisassembly->reloadData();
+        statusBar()->showMessage(tr("Running"));
+        updateSessionActions();
+    }
 }
 
 void MainWindow::onStepOver()
 {
-    if(mAdapter && mAdapter->isActive())
-        mAdapter->stepOver();
+    if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
+    {
+        if(!mAdapter->stepOver())
+            return;
+        mRunning = true;
+        Bridge::getBridge()->setDebugState(running);
+        mDisassembly->reloadData();
+        statusBar()->showMessage(tr("Running"));
+        updateSessionActions();
+    }
 }
 
 void MainWindow::onToggleBreakpoint()
@@ -593,6 +823,164 @@ void MainWindow::onToggleBreakpoint()
         onLogMessage(QString("[x64dbg] Failed to toggle breakpoint at 0x%1").arg(addr, 0, 16));
 }
 
+void MainWindow::onGotoExpression()
+{
+    if(!mAdapter || !mAdapter->isActive())
+        return;
+
+    QWidget* focused = focusWidget();
+    const bool targetDump = focused && (focused == mHexDump || mHexDump->isAncestorOf(focused));
+    const bool targetStack = focused && (focused == mStack || mStack->isAncestorOf(focused));
+
+    if(!mGotoDialog)
+        mGotoDialog = new GotoDialog(this);
+
+    duint initialVa = 0;
+    if(targetDump)
+    {
+        mGotoDialog->setWindowTitle(tr("Enter expression to follow in Dump..."));
+        initialVa = mHexDump->rvaToVa(mHexDump->getInitialSelection());
+    }
+    else if(targetStack)
+    {
+        mGotoDialog->setWindowTitle(tr("Enter expression to follow in Stack..."));
+        initialVa = mStack->rvaToVa(mStack->getInitialSelection());
+    }
+    else
+    {
+        mGotoDialog->setWindowTitle(tr("Enter expression to follow..."));
+        initialVa = mDisassembly->rvaToVa(mDisassembly->getInitialSelection());
+    }
+    if(initialVa != 0)
+        mGotoDialog->setInitialExpression(ToPtrString(initialVa));
+
+    if(mGotoDialog->exec() != QDialog::Accepted || !mAdapter->isActive())
+        return;
+
+    const duint addr = mGotoDialog->address();
+    if(targetDump)
+    {
+        mHexDump->printDumpAt(addr);
+        showInCpu(mHexDump);
+    }
+    else if(targetStack)
+    {
+        mStack->printDumpAt(addr);
+        showInCpu(mStack);
+    }
+    else
+    {
+        mDisassembly->gotoAddress(addr);
+        showInCpu(mDisassembly);
+    }
+}
+
+void MainWindow::onGotoOrigin()
+{
+    if(!mAdapter || !mAdapter->isActive())
+        return;
+
+    duint rip = 0;
+    if(!mAdapter->readRegister("rip", rip) || rip == 0)
+        return;
+
+    mDisassembly->gotoAddress(rip);
+    showInCpu(mDisassembly);
+}
+
+void MainWindow::onReleaseNotes()
+{
+    duint cutoffEpoch = 0;
+    BridgeSettingGetUint("Gui", "ReleaseNotesPrevEpoch", &cutoffEpoch);
+    showReleaseNotes(cutoffEpoch, true);
+}
+
+bool MainWindow::showReleaseNotes(const duint cutoffEpoch, const bool showMissingError)
+{
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QStringList candidates =
+    {
+        QStringLiteral("%1/../release-notes.md").arg(appDir),
+        QStringLiteral("%1/../share/x64dbg/release-notes.md").arg(appDir),
+        QStringLiteral("%1/release-notes.md").arg(appDir),
+    };
+
+    QFile file;
+    for(const QString & path : candidates)
+    {
+        file.setFileName(path);
+        if(file.open(QIODevice::ReadOnly))
+            break;
+    }
+    if(!file.isOpen())
+    {
+        if(showMissingError)
+        {
+            SimpleErrorBox(
+                this,
+                tr("Error"),
+                tr("Release notes are not available, see <a href=\"%1\">%2</a> for the latest updates.")
+                .arg(QStringLiteral("https://update.x64dbg.com"), QStringLiteral("update.x64dbg.com"))
+            );
+        }
+        return false;
+    }
+
+    QString markdown = QString::fromUtf8(file.readAll());
+    file.close();
+
+    if(cutoffEpoch != 0)
+    {
+        static const QRegularExpression re(QStringLiteral(R"(<!-- *(\d\d\d\d.\d\d.\d\d) *-->)"));
+        auto it = re.globalMatch(markdown);
+        bool seenCutoff = false;
+        while(it.hasNext())
+        {
+            const QRegularExpressionMatch match = it.next();
+            const QDate matchDate = QDate::fromString(match.captured(1), QStringLiteral("yyyy.MM.dd"));
+            const qint64 matchEpoch = matchDate.isValid() ? utcStartOfDayEpoch(matchDate) : 0;
+            if(matchEpoch > 0 && static_cast<duint>(matchEpoch) <= cutoffEpoch && seenCutoff)
+            {
+                markdown = markdown.left(match.capturedStart(0));
+                break;
+            }
+            seenCutoff = true;
+        }
+    }
+
+    ReleaseNotesDialog dialog({}, this);
+    const int titleBarHeight = frameGeometry().height() - geometry().height();
+    QPoint position = frameGeometry().center() - dialog.frameGeometry().center();
+    position.setY(position.y() - titleBarHeight / 2);
+    dialog.move(position);
+    dialog.setMarkdown(markdown, QStringLiteral("https://github.com/x64dbg/x64dbg/issues/"));
+    dialog.setWindowIcon(DIcon("bug"));
+    dialog.exec();
+    return true;
+}
+
+void MainWindow::onAbout()
+{
+    const QString version = ToDateString(GetCompileDate()) + QStringLiteral(", " __TIME__);
+    const QString body = tr(
+                             "<p><b>Website:</b><br><a href=\"https://x64dbg.com\">https://x64dbg.com</a></p>"
+                             "<p><b>Version:</b><br>%1</p>"
+                             "<p><b>Icons:</b><br>"
+                             "<a href=\"https://p.yusukekamiyamane.com\">Yusuke Kamiyamane</a><br>"
+                             "<a href=\"https://github.com/mrfearless\">mrfearless</a></p>")
+                         .arg(version.toHtmlEscaped());
+
+    QMessageBox box(this);
+    box.setWindowTitle(tr("About x64dbg"));
+    box.setWindowIcon(DIcon("information"));
+    box.setIconPixmap(DIcon("bug").pixmap(128, 128));
+    box.setTextFormat(Qt::RichText);
+    box.setTextInteractionFlags(Qt::TextBrowserInteraction);
+    box.setText(body);
+    box.setStandardButtons(QMessageBox::Ok);
+    box.exec();
+}
+
 void MainWindow::showInCpu(QWidget* focus)
 {
     mTabWidget->setCurrentWidget(mCpuTab);
@@ -601,8 +989,18 @@ void MainWindow::showInCpu(QWidget* focus)
 
 void MainWindow::onStopped(const duint rip, const QString & reason)
 {
-    mDisassembly->gotoAddress(rip);
-    mDisassembly->reloadData();
+    if(!mAdapter || !mAdapter->isActive())
+        return;
+
+    mRunning = false;
+    Bridge::getBridge()->setDebugState(paused, rip);
+    const bool hadBase = mDisassembly->getBase() != 0;
+    mDisassembly->disassembleAtSlot(rip, rip);
+    if(hadBase)
+        mDisassembly->gotoAddress(rip);
+    else
+        mDisassembly->reloadData();
     statusBar()->showMessage(QString("%1 - 0x%2").arg(reason).arg(rip, 0, 16));
     mTabWidget->setCurrentWidget(mCpuTab);
+    updateSessionActions();
 }

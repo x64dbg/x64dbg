@@ -29,9 +29,9 @@ namespace
     QString formatCreationTime(const uint64_t ms)
     {
         if(ms == 0)
-            return QString();
+            return {};
         const QDateTime when = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(ms));
-        const QString clock = when.time().toString(QStringLiteral("HH:mm:ss.zzz"));
+        QString clock = when.time().toString(QStringLiteral("HH:mm:ss.zzz"));
         if(when.date() == QDate::currentDate())
             return clock;
         return QLocale().toString(when.date(), QLocale::ShortFormat) + ' ' + clock;
@@ -65,10 +65,10 @@ ThreadView::ThreadView(DbgAdapter* adapter, QWidget* parent)
 {
     const int charwidth = getCharWidth();
     // TODO: Entry and Last Error columns once ElfBugThreadInfo can supply them.
-    addColumnAt(8 + charwidth * sizeof(unsigned int) * 2, tr("Number"), true, "", SortBy::AsInt);
-    addColumnAt(8 + charwidth * sizeof(unsigned int) * 2, tr("ID"), true, "", SortBy::AsInt);
-    addColumnAt(8 + charwidth * sizeof(duint) * 2, tr("FS Base"), true, "", SortBy::AsHex);
-    addColumnAt(8 + charwidth * sizeof(duint) * 2, tr("RIP"), true, "", SortBy::AsHex);
+    addColumnAt(8 + charwidth * static_cast<int>(sizeof(unsigned int)) * 2, tr("Number"), true, "", SortBy::AsInt);
+    addColumnAt(8 + charwidth * static_cast<int>(sizeof(unsigned int)) * 2, tr("ID"), true, "", SortBy::AsInt);
+    addColumnAt(8 + charwidth * static_cast<int>(sizeof(duint)) * 2, tr("FS Base"), true, "", SortBy::AsHex);
+    addColumnAt(8 + charwidth * static_cast<int>(sizeof(duint)) * 2, tr("RIP"), true, "", SortBy::AsHex);
     addColumnAt(8 + charwidth * 14, tr("Suspend Count"), true, "", SortBy::AsInt);
     addColumnAt(8 + charwidth * 12, tr("Priority"), true);
     addColumnAt(8 + charwidth * 20, tr("Wait Reason"), true);

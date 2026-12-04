@@ -6,8 +6,8 @@
 
 namespace ElfBug
 {
-    Process::Process(const pid_t pid)
-        : pid(pid)
+    Process::Process(const pid_t processPid)
+        : pid(processPid)
     {
     }
 

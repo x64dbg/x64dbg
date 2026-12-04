@@ -4,9 +4,9 @@
 
 namespace ElfBug
 {
-    Thread::Thread(const pid_t tid)
-        : tid(tid)
-        , registers(tid)
+    Thread::Thread(const pid_t threadId)
+        : tid(threadId)
+        , registers(threadId)
     {
     }
 

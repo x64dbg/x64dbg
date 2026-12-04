@@ -84,7 +84,7 @@ namespace ElfBug
             reportPtraceError("PTRACE_GETEVENTMSG", errno);
             return;
         }
-        const pid_t child = static_cast<pid_t>(newTid);
+        const auto child = static_cast<pid_t>(newTid);
         createThreadEvent(child, ThreadGroupId(child), true);
     }
 

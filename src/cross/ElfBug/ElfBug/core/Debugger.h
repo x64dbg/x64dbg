@@ -106,9 +106,9 @@ namespace ElfBug
 
         bool Attach(pid_t processId);
         void Start();
-        void Continue();
-        void StepInto();
-        void StepOver();
+        bool Continue();
+        bool StepInto();
+        bool StepOver();
         void Pause();
         bool Stop();
         bool Detach();
@@ -259,7 +259,7 @@ namespace ElfBug
         // Re-checks the pass filter for a reported signal so live filter edits affect the parked stop.
         [[nodiscard]] OwedSignal resolveForDelivery(const OwedSignal & owed) const;
         // Injected at a later stop, the kernel would otherwise build an SI_USER siginfo.
-        void restoreSignalInfo(pid_t tid, const OwedSignal & owed) const;
+        static void restoreSignalInfo(pid_t tid, const OwedSignal & owed);
         // PTRACE_CONT with the signal and its siginfo. False with errno set when it fails.
         bool continueWith(pid_t tid, const OwedSignal & owed) const;
         void reportPtraceError(const char* op, int err);
@@ -331,7 +331,8 @@ namespace ElfBug
         void registerClone(pid_t parent);
         void exitThreadEvent(pid_t tid);
         void releaseForeignClone(pid_t tid, pid_t tgid, bool running);
-        WaitResult restopForDetach(pid_t tid, pid_t tgid, bool sendInterrupt, std::vector<OwedSignal> & signals);
+        WaitResult restopForDetach(pid_t tid, bool sendInterrupt, std::vector<OwedSignal> & signals,
+                                   std::vector<pid_t> & clones);
         // Keeps the thread traced until it reaches a stop it can be detached from.
         void releaseRunningThread(pid_t tid, pid_t tgid, bool sendInterrupt, std::vector<OwedSignal> signals);
         void releaseThread(pid_t tid, pid_t tgid, const std::vector<OwedSignal> & signals);

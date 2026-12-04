@@ -76,13 +76,12 @@ namespace ElfBug
         {
             if(region.file.Known() || !(region.name.empty() || region.name == kHeapName || region.name.starts_with(kGlibcBssName)))
                 return false;
-            for(const auto & segment : module.headers->Segments())
+            const auto & segments = module.headers->Segments();
+            return std::any_of(segments.begin(), segments.end(), [&](const ElfSegment & segment)
             {
                 const bool inside = region.start < module.bias + segment.End() && region.end > module.bias + segment.vaddr;
-                if(inside && (region.start == joinedEnd || (segment.flags & PF_X)))
-                    return true;
-            }
-            return false;
+                return inside && (region.start == joinedEnd || (segment.flags & PF_X));
+            });
         }
 
         bool sameFile(const MemoryRegion & region, const ImageId & file)
@@ -97,14 +96,13 @@ namespace ElfBug
                 return false;
             if(region.offset == region.start - module.base)
                 return true;
-            for(const auto & segment : module.headers->Segments())
+            const auto & segments = module.headers->Segments();
+            return std::any_of(segments.begin(), segments.end(), [&](const ElfSegment & segment)
             {
                 const uint64_t start = module.bias + PageFloor(segment.vaddr);
                 const bool inside = region.start >= start && region.start < module.bias + segment.End();
-                if(inside && region.offset == PageFloor(segment.offset) + (region.start - start))
-                    return true;
-            }
-            return false;
+                return inside && region.offset == PageFloor(segment.offset) + (region.start - start);
+            });
         }
 
         std::optional<size_t> regionIndex(const std::vector<MemoryRegion> & regions, const uint64_t address)

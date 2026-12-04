@@ -1,0 +1,152 @@
+#include "gui/GotoDialog.h"
+
+#include <BasicView/HistoryLineEdit.h>
+#include <Configuration.h>
+#include <MiscUtil.h>
+#include <QDialogButtonBox>
+#include <QLabel>
+#include <QPushButton>
+#include <QShowEvent>
+#include <QVBoxLayout>
+#include <StringUtil.h>
+
+GotoDialog::GotoDialog(QWidget* parent)
+    : QDialog(parent)
+{
+    setModal(true);
+    setWindowTitle(tr("Go to Expression"));
+    setWindowIcon(DIcon("geolocation-goto"));
+    setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
+    setMinimumWidth(420);
+
+    auto* layout = new QVBoxLayout(this);
+
+    mEdit = new HistoryLineEdit(this);
+    mEdit->setFont(ConfigFont("AbstractTableView"));
+    mEdit->setPlaceholderText(tr("Hex address or register expression (e.g. rip, rsp+8, 0x401000)"));
+    mEdit->loadSettings(QStringLiteral("GotoHistory"));
+    layout->addWidget(mEdit);
+
+    mStatusLabel = new QLabel(this);
+    mStatusLabel->setTextFormat(Qt::RichText);
+    layout->addWidget(mStatusLabel);
+
+    mButtons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    connect(mButtons, &QDialogButtonBox::accepted, this, &GotoDialog::accept);
+    connect(mButtons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(mButtons);
+
+    connect(mEdit, &QLineEdit::textChanged, this, &GotoDialog::onTextChanged);
+
+    onTextChanged(QString());
+}
+
+GotoDialog::~GotoDialog()
+{
+    mEdit->saveSettings(QStringLiteral("GotoHistory"));
+}
+
+void GotoDialog::setInitialExpression(const QString & expression)
+{
+    mEdit->setText(expression);
+}
+
+void GotoDialog::showEvent(QShowEvent* event)
+{
+    QDialog::showEvent(event);
+    onTextChanged(mEdit->text());
+    mEdit->selectAll();
+    mEdit->setFocus();
+}
+
+void GotoDialog::accept()
+{
+    duint value = 0;
+    bool validExpr = false;
+    bool validPtr = false;
+    if(!evaluate(mEdit->text(), value, validExpr, validPtr) || !validPtr)
+    {
+        onTextChanged(mEdit->text());
+        return;
+    }
+
+    mAddress = value;
+    const QString trimmed = mEdit->text().trimmed();
+    if(!trimmed.isEmpty())
+        mEdit->addLineToHistory(trimmed);
+    QDialog::accept();
+}
+
+bool GotoDialog::evaluate(const QString & text, duint & outAddr, bool & validExpr, bool & validPtr)
+{
+    outAddr = 0;
+    validExpr = false;
+    validPtr = false;
+
+    if(!DbgIsDebugging())
+        return false;
+
+    const QByteArray utf8 = text.trimmed().toUtf8();
+    if(utf8.isEmpty())
+        return false;
+
+    duint value = 0;
+    if(!DbgFunctions()->ValFromString(utf8.constData(), &value))
+        return false;
+
+    validExpr = true;
+    outAddr = value;
+
+    unsigned char probe = 0;
+    validPtr = DbgMemIsValidReadPtr(value) && DbgMemRead(value, &probe, sizeof(probe));
+    return true;
+}
+
+void GotoDialog::onTextChanged(const QString & text)
+{
+    QPushButton* okButton = mButtons->button(QDialogButtonBox::Ok);
+    const QString trimmed = text.trimmed();
+
+    if(!DbgIsDebugging())
+    {
+        mStatusLabel->setText(tr("<font color='#FF5555'><b>Not debugging...</b></font>"));
+        okButton->setEnabled(false);
+        return;
+    }
+
+    if(trimmed.isEmpty())
+    {
+        mStatusLabel->setText(tr("Enter a hex address or register expression (e.g. <code>rip</code>, <code>rsp+8</code>)."));
+        okButton->setEnabled(false);
+        return;
+    }
+
+    duint value = 0;
+    bool validExpr = false;
+    bool validPtr = false;
+    evaluate(trimmed, value, validExpr, validPtr);
+
+    if(!validExpr)
+    {
+        mStatusLabel->setText(tr("<font color='#FF5555'><b>Invalid expression...</b></font>"));
+        okButton->setEnabled(false);
+        return;
+    }
+
+    const QString addrStr = ToPtrString(value);
+    if(!validPtr)
+    {
+        mStatusLabel->setText(tr("<font color='#FF5555'><b>Invalid memory address: </b></font>%1").arg(addrStr));
+        okButton->setEnabled(false);
+        return;
+    }
+
+    char modName[MAX_MODULE_SIZE] = "";
+    QString detail = addrStr;
+    if(DbgFunctions()->ModNameFromAddr(value, modName, true) && modName[0] != '\0')
+        detail += QStringLiteral(" (%1)").arg(QString::fromUtf8(modName).toHtmlEscaped());
+
+    mStatusLabel->setText(tr("<font color='#00DD00'><b>Correct expression! -&gt; </b></font>%1").arg(detail));
+    mAddress = value;
+    okButton->setEnabled(true);
+}

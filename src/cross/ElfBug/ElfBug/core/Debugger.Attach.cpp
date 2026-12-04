@@ -225,8 +225,9 @@ namespace ElfBug
         return true;
     }
 
-    WaitResult Debugger::restopForDetach(const pid_t tid, const pid_t tgid, const bool sendInterrupt,
-                                         std::vector<OwedSignal> & signals)
+    WaitResult Debugger::restopForDetach(const pid_t tid, const bool sendInterrupt,
+                                         std::vector<OwedSignal> & signals,
+                                         std::vector<pid_t> & clones)
     {
         if(sendInterrupt && ptrace(PTRACE_INTERRUPT, tid, nullptr, nullptr) == -1)
             return WaitResult::Gone;
@@ -238,33 +239,71 @@ namespace ElfBug
         if(WIFEXITED(status) || WIFSIGNALED(status) || !WIFSTOPPED(status))
             return WaitResult::Gone;
 
-        std::vector<pid_t> clones;
         collectClonedChild(tid, status, clones);
         keepReleaseSignal(tid, status, mProcess, signals);
-        for(const pid_t child : clones)
-            releaseForeignClone(child, tgid, false);
         return WaitResult::Stopped;
     }
 
-    void Debugger::releaseRunningThread(const pid_t tid, const pid_t tgid, bool sendInterrupt, std::vector<OwedSignal> signals)
+    void Debugger::releaseRunningThread(const pid_t tid, const pid_t tgid, const bool sendInterrupt, std::vector<OwedSignal> signals)
     {
-        bool reported = false;
-        for(;;)
+        struct PendingRelease
         {
-            const WaitResult result = restopForDetach(tid, tgid, sendInterrupt, signals);
-            if(result == WaitResult::Gone)
-                return;
-            if(result == WaitResult::Stopped)
-                break;
-            sendInterrupt = false;
-            if(!reported)
+            pid_t tid = 0;
+            bool sendInterrupt = false;
+            bool stopped = false;
+            std::vector<OwedSignal> signals;
+        };
+
+        std::vector<PendingRelease> pending;
+        pending.push_back({tid, sendInterrupt, false, std::move(signals)});
+
+        while(!pending.empty())
+        {
+            PendingRelease current = std::move(pending.back());
+            pending.pop_back();
+            if(current.stopped)
             {
-                cbDebugString("thread " + std::to_string(tid) + " has not stopped yet, "
-                              "it may be in uninterruptible I/O; waiting for it before releasing it");
-                reported = true;
+                releaseThread(current.tid, tgid, current.signals);
+                continue;
             }
+
+            bool sendInt = current.sendInterrupt;
+            bool reported = false;
+            std::vector<pid_t> clones;
+            for(;;)
+            {
+                const WaitResult result = restopForDetach(current.tid, sendInt, current.signals, clones);
+                if(result == WaitResult::Gone)
+                    break;
+                if(result == WaitResult::Stopped)
+                {
+                    current.stopped = true;
+                    break;
+                }
+                sendInt = false;
+                if(!reported)
+                {
+                    cbDebugString("thread " + std::to_string(current.tid) + " has not stopped yet, "
+                                  "it may be in uninterruptible I/O; waiting for it before releasing it");
+                    reported = true;
+                }
+            }
+
+            if(!current.stopped)
+                continue;
+
+            if(clones.empty())
+            {
+                releaseThread(current.tid, tgid, current.signals);
+                continue;
+            }
+
+            // Release newly cloned children before detaching the parent thread.
+            pending.push_back(std::move(current));
+            std::reverse(clones.begin(), clones.end());
+            for(const pid_t child : clones)
+                pending.push_back({child, false, false, {}});
         }
-        releaseThread(tid, tgid, signals);
     }
 
     void Debugger::releaseThread(const pid_t tid, const pid_t tgid, const std::vector<OwedSignal> & signals)

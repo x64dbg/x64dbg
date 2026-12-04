@@ -6,6 +6,8 @@
 #include <StringUtil.h>
 #include <algorithm>
 #include <cassert>
+#include <cctype>
+#include <cstring>
 #include <vector>
 
 namespace
@@ -171,6 +173,97 @@ bool DbgAdapter::isValidPtr(const duint addr)
     return ElfBugMemIsValidPtr(mDebugger, addr);
 }
 
+bool DbgAdapter::readRegister(const char* name, duint & value)
+{
+    if(!mDebugger || !name || name[0] == '\0')
+        return false;
+
+    char lower[16];
+    size_t len = 0;
+    while(name[len] != '\0')
+    {
+        if(len + 1 >= sizeof(lower))
+            return false;
+        lower[len] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[len])));
+        ++len;
+    }
+    lower[len] = '\0';
+
+    struct RegDesc
+    {
+        const char* name;
+        uint64_t (*extract)(const ElfBugRegisters &);
+    };
+    static constexpr RegDesc kRegs[] =
+    {
+        {"rip", [](const ElfBugRegisters & r) -> uint64_t { return r.rip; }},
+        {"cip", [](const ElfBugRegisters & r) -> uint64_t { return r.rip; }},
+        {"eip", [](const ElfBugRegisters & r) -> uint64_t { return r.rip & 0xffffffffu; }},
+        {"rsp", [](const ElfBugRegisters & r) -> uint64_t { return r.rsp; }},
+        {"csp", [](const ElfBugRegisters & r) -> uint64_t { return r.rsp; }},
+        {"esp", [](const ElfBugRegisters & r) -> uint64_t { return r.rsp & 0xffffffffu; }},
+        {"rbp", [](const ElfBugRegisters & r) -> uint64_t { return r.rbp; }},
+        {"cbp", [](const ElfBugRegisters & r) -> uint64_t { return r.rbp; }},
+        {"ebp", [](const ElfBugRegisters & r) -> uint64_t { return r.rbp & 0xffffffffu; }},
+        {"rax", [](const ElfBugRegisters & r) -> uint64_t { return r.rax; }},
+        {"cax", [](const ElfBugRegisters & r) -> uint64_t { return r.rax; }},
+        {"eax", [](const ElfBugRegisters & r) -> uint64_t { return r.rax & 0xffffffffu; }},
+        {"rbx", [](const ElfBugRegisters & r) -> uint64_t { return r.rbx; }},
+        {"cbx", [](const ElfBugRegisters & r) -> uint64_t { return r.rbx; }},
+        {"ebx", [](const ElfBugRegisters & r) -> uint64_t { return r.rbx & 0xffffffffu; }},
+        {"rcx", [](const ElfBugRegisters & r) -> uint64_t { return r.rcx; }},
+        {"ccx", [](const ElfBugRegisters & r) -> uint64_t { return r.rcx; }},
+        {"ecx", [](const ElfBugRegisters & r) -> uint64_t { return r.rcx & 0xffffffffu; }},
+        {"rdx", [](const ElfBugRegisters & r) -> uint64_t { return r.rdx; }},
+        {"cdx", [](const ElfBugRegisters & r) -> uint64_t { return r.rdx; }},
+        {"edx", [](const ElfBugRegisters & r) -> uint64_t { return r.rdx & 0xffffffffu; }},
+        {"rsi", [](const ElfBugRegisters & r) -> uint64_t { return r.rsi; }},
+        {"csi", [](const ElfBugRegisters & r) -> uint64_t { return r.rsi; }},
+        {"esi", [](const ElfBugRegisters & r) -> uint64_t { return r.rsi & 0xffffffffu; }},
+        {"rdi", [](const ElfBugRegisters & r) -> uint64_t { return r.rdi; }},
+        {"cdi", [](const ElfBugRegisters & r) -> uint64_t { return r.rdi; }},
+        {"edi", [](const ElfBugRegisters & r) -> uint64_t { return r.rdi & 0xffffffffu; }},
+        {"r8", [](const ElfBugRegisters & r) -> uint64_t { return r.r8; }},
+        {"r8d", [](const ElfBugRegisters & r) -> uint64_t { return r.r8 & 0xffffffffu; }},
+        {"r9", [](const ElfBugRegisters & r) -> uint64_t { return r.r9; }},
+        {"r9d", [](const ElfBugRegisters & r) -> uint64_t { return r.r9 & 0xffffffffu; }},
+        {"r10", [](const ElfBugRegisters & r) -> uint64_t { return r.r10; }},
+        {"r10d", [](const ElfBugRegisters & r) -> uint64_t { return r.r10 & 0xffffffffu; }},
+        {"r11", [](const ElfBugRegisters & r) -> uint64_t { return r.r11; }},
+        {"r11d", [](const ElfBugRegisters & r) -> uint64_t { return r.r11 & 0xffffffffu; }},
+        {"r12", [](const ElfBugRegisters & r) -> uint64_t { return r.r12; }},
+        {"r12d", [](const ElfBugRegisters & r) -> uint64_t { return r.r12 & 0xffffffffu; }},
+        {"r13", [](const ElfBugRegisters & r) -> uint64_t { return r.r13; }},
+        {"r13d", [](const ElfBugRegisters & r) -> uint64_t { return r.r13 & 0xffffffffu; }},
+        {"r14", [](const ElfBugRegisters & r) -> uint64_t { return r.r14; }},
+        {"r14d", [](const ElfBugRegisters & r) -> uint64_t { return r.r14 & 0xffffffffu; }},
+        {"r15", [](const ElfBugRegisters & r) -> uint64_t { return r.r15; }},
+        {"r15d", [](const ElfBugRegisters & r) -> uint64_t { return r.r15 & 0xffffffffu; }},
+        {"eflags", [](const ElfBugRegisters & r) -> uint64_t { return r.eflags; }},
+        {"rflags", [](const ElfBugRegisters & r) -> uint64_t { return r.eflags; }},
+        {"fs_base", [](const ElfBugRegisters & r) -> uint64_t { return r.fs_base; }},
+        {"gs_base", [](const ElfBugRegisters & r) -> uint64_t { return r.gs_base; }},
+        {"cs", [](const ElfBugRegisters & r) -> uint64_t { return r.cs; }},
+        {"ds", [](const ElfBugRegisters & r) -> uint64_t { return r.ds; }},
+        {"es", [](const ElfBugRegisters & r) -> uint64_t { return r.es; }},
+        {"fs", [](const ElfBugRegisters & r) -> uint64_t { return r.fs; }},
+        {"gs", [](const ElfBugRegisters & r) -> uint64_t { return r.gs; }},
+        {"ss", [](const ElfBugRegisters & r) -> uint64_t { return r.ss; }},
+    };
+    for(const auto & entry : kRegs)
+    {
+        if(std::strcmp(lower, entry.name) == 0)
+        {
+            ElfBugRegisters regs = {};
+            if(!ElfBugGetRegisters(mDebugger, &regs))
+                return false;
+            value = entry.extract(regs);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool DbgAdapter::writeRegister(const char* name, const duint value)
 {
     if(!ElfBugSetRegister(mDebugger, name, value))
@@ -198,10 +291,35 @@ bool DbgAdapter::modNameFromAddr(const duint addr, char* buf, const duint bufSiz
 }
 
 
-bool DbgAdapter::launch(const char* path)
+bool DbgAdapter::launch(const char* path, const QStringList & args)
 {
-    if(!ElfBugInit(mDebugger, path))
+    if(!path || path[0] == '\0')
         return false;
+
+    bool ok = false;
+    if(args.isEmpty())
+    {
+        ok = ElfBugInit(mDebugger, path);
+    }
+    else
+    {
+        std::vector<QByteArray> utf8Args;
+        utf8Args.reserve(static_cast<size_t>(args.size()) + 1);
+        utf8Args.emplace_back(path);
+        for(const QString & arg : args)
+            utf8Args.push_back(arg.toUtf8());
+
+        std::vector<const char*> argv;
+        argv.reserve(utf8Args.size() + 1);
+        for(const QByteArray & arg : utf8Args)
+            argv.push_back(arg.constData());
+        argv.push_back(nullptr);
+
+        ok = ElfBugInitEx(mDebugger, path, argv.data(), nullptr);
+    }
+    if(!ok)
+        return false;
+
     mLastSignal.store(0, std::memory_order_relaxed);
     clearBreakpointNames();
     mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -233,19 +351,19 @@ void DbgAdapter::start()
     ElfBugStart(mDebugger);
 }
 
-void DbgAdapter::run()
+bool DbgAdapter::run()
 {
-    ElfBugContinue(mDebugger);
+    return ElfBugContinue(mDebugger);
 }
 
-void DbgAdapter::stepInto()
+bool DbgAdapter::stepInto()
 {
-    ElfBugStepInto(mDebugger);
+    return ElfBugStepInto(mDebugger);
 }
 
-void DbgAdapter::stepOver()
+bool DbgAdapter::stepOver()
 {
-    ElfBugStepOver(mDebugger);
+    return ElfBugStepOver(mDebugger);
 }
 
 void DbgAdapter::pause()
