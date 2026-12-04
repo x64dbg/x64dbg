@@ -77,7 +77,7 @@ void GotoDialog::accept()
     QDialog::accept();
 }
 
-bool GotoDialog::evaluate(const QString & text, duint & outAddr, bool & validExpr, bool & validPtr) const
+bool GotoDialog::evaluate(const QString & text, duint & outAddr, bool & validExpr, bool & validPtr)
 {
     outAddr = 0;
     validExpr = false;

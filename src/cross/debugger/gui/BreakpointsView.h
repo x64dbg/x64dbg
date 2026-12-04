@@ -72,14 +72,14 @@ private:
     void setupContextMenu();
     QString disassembleAt(duint address, RichTextPainter::List & rich);
     void refreshDisassembly();
-    bool hasRowEntry(duint row) const;
-    size_t rowEntryIndex(duint row) const;
-    const RowEntry & rowEntry(duint row) const;
-    bool isValidBp(duint row) const;
-    bool isValidBp() const;
-    QVector<duint> selectedBpRows() const;
-    duint primarySelectedBpRow() const;
-    bool hasSelectedWithHits() const;
+    [[nodiscard]] bool hasRowEntry(duint row) const;
+    [[nodiscard]] size_t rowEntryIndex(duint row) const;
+    [[nodiscard]] const RowEntry & rowEntry(duint row) const;
+    [[nodiscard]] bool isValidBp(duint row) const;
+    [[nodiscard]] bool isValidBp() const;
+    [[nodiscard]] QVector<duint> selectedBpRows() const;
+    [[nodiscard]] duint primarySelectedBpRow() const;
+    [[nodiscard]] bool hasSelectedWithHits() const;
     bool selectedGroupType(ElfBugBreakpointType & type) const;
     static QString bpTypeName(ElfBugBreakpointType type);
 

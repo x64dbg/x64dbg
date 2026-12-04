@@ -257,7 +257,7 @@ bool DbgAdapter::readRegister(const char* name, duint & value)
             ElfBugRegisters regs = {};
             if(!ElfBugGetRegisters(mDebugger, &regs))
                 return false;
-            value = static_cast<duint>(entry.extract(regs));
+            value = entry.extract(regs);
             return true;
         }
     }

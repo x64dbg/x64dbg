@@ -22,6 +22,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
+#include <utility>
 
 namespace
 {
@@ -54,10 +55,10 @@ namespace
     }
 }
 
-SettingsDialog::SettingsDialog(DbgAdapter* adapter, const QString & settingsPath, QWidget* parent)
+SettingsDialog::SettingsDialog(DbgAdapter* adapter, QString settingsPath, QWidget* parent)
     : QDialog(parent),
       mAdapter(adapter),
-      mSettingsPath(settingsPath)
+      mSettingsPath(std::move(settingsPath))
 {
     setWindowTitle(tr("Preferences"));
     setWindowIcon(DIcon("settings"));

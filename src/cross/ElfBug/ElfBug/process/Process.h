@@ -23,7 +23,7 @@ namespace ElfBug
         Arch arch = Arch::Unknown;
         std::unordered_map<pid_t, std::unique_ptr<Thread>> threads;
 
-        explicit Process(pid_t pid);
+        explicit Process(pid_t processPid);
         ~Process();
 
         Process(const Process &) = delete;

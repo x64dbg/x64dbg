@@ -142,65 +142,65 @@ DBGFUNCTIONS* DbgFunctions()
 {
     static DBGFUNCTIONS f = []
     {
-        DBGFUNCTIONS f{};
-        f.GetTraceRecordHitCount = [](duint addr) -> duint
+        DBGFUNCTIONS funcs{};
+        funcs.GetTraceRecordHitCount = [](duint addr) -> duint
         {
             return 0;
         };
-        f.GetTraceRecordByteType = [](duint addr)
+        funcs.GetTraceRecordByteType = [](duint addr)
         {
             return TRACERECORDBYTETYPE::TraceRecordByteTypeUnknown;
         };
-        f.ModBaseFromAddr = [](duint addr) -> duint
+        funcs.ModBaseFromAddr = [](duint addr) -> duint
         {
             duint base = 0;
             if(!gMemory.load()->modBaseFromAddr(addr, base))
                 return 0;
             return base;
         };
-        f.ModNameFromAddr = [](duint addr, char* name, bool extension)
+        funcs.ModNameFromAddr = [](duint addr, char* name, bool extension)
         {
             return gMemory.load()->modNameFromAddr(addr, name, MAX_MODULE_SIZE, extension);
         };
-        f.StringFormatInline = [](const char* format, size_t size, char* dest)
+        funcs.StringFormatInline = [](const char* format, size_t size, char* dest)
         {
             return false;
         };
-        f.MemIsCodePage = [](duint addr, bool refresh)
+        funcs.MemIsCodePage = [](duint addr, bool refresh)
         {
             return gMemory.load()->isCodePtr(addr);
         };
-        f.GetMnemonicBrief = [](const char* mnem, size_t resultSize, char* result)
+        funcs.GetMnemonicBrief = [](const char* mnem, size_t resultSize, char* result)
         {
             *result = '\0';
         };
-        f.ModRelocationAtAddr = [](duint addr, DBGRELOCATIONINFO * relocation)
+        funcs.ModRelocationAtAddr = [](duint addr, DBGRELOCATIONINFO * relocation)
         {
             return false;
         };
-        f.PatchGetEx = [](duint addr, DBGPATCHINFO * info)
+        funcs.PatchGetEx = [](duint addr, DBGPATCHINFO * info)
         {
             return false;
         };
-        f.ValFromString = [](const char* expr, duint * value)
+        funcs.ValFromString = [](const char* expr, duint * value)
         {
             bool success = false;
             *value = DbgEval(expr, &success);
             return success;
         };
-        f.ModGetParty = [](duint addr)
+        funcs.ModGetParty = [](duint addr)
         {
             return 0;
         };
-        f.PatchInRange = [](duint start, duint end)
+        funcs.PatchInRange = [](duint start, duint end)
         {
             return false;
         };
-        f.MemPatch = [](duint start, const unsigned char* data, duint size)
+        funcs.MemPatch = [](duint start, const unsigned char* data, duint size)
         {
             return gMemory.load()->write(start, data, size);
         };
-        return f;
+        return funcs;
     }();
     return &f;
 }
@@ -281,10 +281,10 @@ static bool evalTerm(const char* begin, const char* end, duint & value)
     {
         char regName[33];
         bool validIdent = true;
-        const size_t len = static_cast<size_t>(end - begin);
+        const auto len = static_cast<size_t>(end - begin);
         for(size_t i = 0; i < len; ++i)
         {
-            const unsigned char ch = static_cast<unsigned char>(begin[i]);
+            const auto ch = static_cast<unsigned char>(begin[i]);
             if(!std::isalnum(ch) && ch != '_')
             {
                 validIdent = false;

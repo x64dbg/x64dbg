@@ -27,7 +27,7 @@ private slots:
     void onTextChanged(const QString & text);
 
 private:
-    bool evaluate(const QString & text, duint & outAddr, bool & validExpr, bool & validPtr) const;
+    static bool evaluate(const QString & text, duint & outAddr, bool & validExpr, bool & validPtr);
 
     HistoryLineEdit* mEdit = nullptr;
     QLabel* mStatusLabel = nullptr;

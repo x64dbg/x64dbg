@@ -9,7 +9,7 @@
 class SettingsStore final : public SettingsProvider
 {
 public:
-    explicit SettingsStore(const QString & filePath = defaultFilePath());
+    explicit SettingsStore(QString filePath = defaultFilePath());
     ~SettingsStore() override;
 
     [[nodiscard]] static QString defaultFilePath();

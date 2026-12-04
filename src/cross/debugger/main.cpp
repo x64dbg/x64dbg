@@ -91,7 +91,7 @@ int main(int argc, char* argv[])
                 w.openTarget(targetPath, targetArgs);
             });
         }
-        result = app.exec();
+        result = QDarkApplication::exec();
     }
     BridgeSettingFlush();
     BridgeSetSettingsProvider(nullptr);

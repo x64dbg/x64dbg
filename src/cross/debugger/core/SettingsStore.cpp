@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cstring>
 #include <string_view>
+#include <utility>
 
 namespace
 {
@@ -125,8 +126,8 @@ namespace
     }
 }
 
-SettingsStore::SettingsStore(const QString & filePath)
-    : mFilePath(filePath)
+SettingsStore::SettingsStore(QString filePath)
+    : mFilePath(std::move(filePath))
 {
     loadFromDisk();
 }

@@ -17,7 +17,7 @@ class SettingsDialog : public QDialog
     Q_OBJECT
 
 public:
-    explicit SettingsDialog(DbgAdapter* adapter, const QString & settingsPath, QWidget* parent = nullptr);
+    explicit SettingsDialog(DbgAdapter* adapter, QString settingsPath, QWidget* parent = nullptr);
     ~SettingsDialog() override;
 
 private slots:
