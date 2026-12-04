@@ -303,6 +303,12 @@ extern "C" {
         return dbg && dbg->Init(path);
     }
 
+    bool ElfBugInitEx(ElfBugDebugger* dbg, const char* path,
+                      const char* const* argv, const char* workingDirectory)
+    {
+        return dbg && dbg->Init(path, argv, workingDirectory);
+    }
+
     bool ElfBugAttach(ElfBugDebugger* dbg, const pid_t pid)
     {
         return dbg && dbg->Attach(pid);

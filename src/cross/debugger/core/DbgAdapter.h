@@ -3,6 +3,7 @@
 #include <Bridge.h>
 #include <ElfBug/api/elfbug_api.h>
 #include <QHash>
+#include <QStringList>
 #include <QThread>
 #include <QVector>
 #include <RegisterContext.h>
@@ -75,6 +76,7 @@ public:
     bool getRange(duint addr, duint & base, duint & size) override;
     bool isCodePtr(duint addr) override;
     bool isValidPtr(duint addr) override;
+    bool readRegister(const char* name, duint & value) override;
     bool writeRegister(const char* name, duint value) override;
     bool modBaseFromAddr(duint addr, duint & base) override;
     bool modNameFromAddr(duint addr, char* buf, duint bufSize, bool extension) override;
@@ -82,7 +84,7 @@ public:
     bool loadEngine();
     // Re-reads [Signals] Filters; a missing key restores the defaults.
     void reloadSignalFilters();
-    bool launch(const char* path);
+    bool launch(const char* path, const QStringList & args = {});
     bool attach(pid_t pid);
     bool detach();
     [[nodiscard]] static std::vector<ElfBugProcessInfo> enumProcesses();

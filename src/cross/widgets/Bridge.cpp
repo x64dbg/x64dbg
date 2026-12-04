@@ -1,5 +1,6 @@
 
 #include <atomic>
+#include <cctype>
 #include <charconv>
 #include <cstdio>
 #include <cstring>
@@ -266,35 +267,101 @@ bool DbgGetStringAt(duint addr, char* str)
     return false;
 }
 
+static bool evalTerm(const char* begin, const char* end, duint & value)
+{
+    while(begin < end && std::isspace(static_cast<unsigned char>(*begin)))
+        ++begin;
+    while(end > begin && std::isspace(static_cast<unsigned char>(end[-1])))
+        --end;
+    if(begin == end)
+        return false;
+
+    const bool hasHexPrefix = (end - begin >= 2) && begin[0] == '0' && (begin[1] == 'x' || begin[1] == 'X');
+    if(!hasHexPrefix && static_cast<size_t>(end - begin) <= 32)
+    {
+        char regName[33];
+        bool validIdent = true;
+        const size_t len = static_cast<size_t>(end - begin);
+        for(size_t i = 0; i < len; ++i)
+        {
+            const unsigned char ch = static_cast<unsigned char>(begin[i]);
+            if(!std::isalnum(ch) && ch != '_')
+            {
+                validIdent = false;
+                break;
+            }
+            regName[i] = static_cast<char>(std::tolower(ch));
+        }
+        if(validIdent)
+        {
+            regName[len] = '\0';
+            if(gMemory.load()->readRegister(regName, value))
+                return true;
+        }
+    }
+
+    const char* hexBegin = hasHexPrefix ? begin + 2 : begin;
+    if(hexBegin == end)
+        return false;
+    duint parsed = 0;
+    const auto [ptr, ec] = std::from_chars(hexBegin, end, parsed, 16);
+    if(ec != std::errc{} || ptr != end)
+        return false;
+    value = parsed;
+    return true;
+}
+
 duint DbgEval(const char* expr, bool* success)
 {
-    // TODO: replace this hex-only stub with a real cross expression evaluator (breaks rsp+8, symbols, mod.main(), etc.).
+    // TODO: replace with a full cross expression evaluator (symbols, dereference, mod.main(), etc.).
     if(success)
         *success = false;
     if(!expr)
         return 0;
 
-    QString str = QString::fromUtf8(expr).trimmed();
-    if(str.isEmpty())
+    const char* p = expr;
+    const char* end = expr + std::strlen(expr);
+    while(p < end && std::isspace(static_cast<unsigned char>(*p)))
+        ++p;
+    while(end > p && std::isspace(static_cast<unsigned char>(end[-1])))
+        --end;
+    if(p == end)
         return 0;
 
-    bool negative = false;
-    if(str.startsWith('-'))
+    duint total = 0;
+    bool first = true;
+    while(p < end)
     {
-        negative = true;
-        str = str.mid(1).trimmed();
-    }
-    if(str.startsWith("0x", Qt::CaseInsensitive))
-        str = str.mid(2);
+        bool negative = false;
+        if(*p == '+' || *p == '-')
+        {
+            negative = (*p == '-');
+            ++p;
+            while(p < end && std::isspace(static_cast<unsigned char>(*p)))
+                ++p;
+            if(p == end)
+                return 0;
+        }
+        else if(!first)
+        {
+            return 0;
+        }
 
-    bool ok = false;
-    const duint value = str.toULongLong(&ok, 16);
-    if(!ok)
-        return 0;
+        const char* termStart = p;
+        while(p < end && *p != '+' && *p != '-')
+            ++p;
+
+        duint termValue = 0;
+        if(!evalTerm(termStart, p, termValue))
+            return 0;
+
+        total = negative ? total - termValue : total + termValue;
+        first = false;
+    }
 
     if(success)
         *success = true;
-    return negative ? static_cast<duint>(0) - value : value;
+    return total;
 }
 
 duint DbgValFromString(const char* expr)
@@ -449,4 +516,24 @@ void Bridge::CopyToClipboard(const QString & str)
 void Bridge::addMsgToLog(const QByteArray & bytes)
 {
     printf("addMsgToLog: %s\n", bytes.data());
+}
+
+void Bridge::setDebugState(DBGSTATE state, duint cip)
+{
+    switch(state)
+    {
+    case paused:
+        mIsRunning = false;
+        mLastCip = cip;
+        break;
+    case running:
+        mIsRunning = true;
+        break;
+    case stopped:
+    case initialized:
+        mIsRunning = false;
+        mLastCip = 0;
+        break;
+    }
+    emit dbgStateChanged(state);
 }

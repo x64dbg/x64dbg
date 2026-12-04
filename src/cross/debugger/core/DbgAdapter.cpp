@@ -6,6 +6,8 @@
 #include <StringUtil.h>
 #include <algorithm>
 #include <cassert>
+#include <cctype>
+#include <cstring>
 #include <vector>
 
 namespace
@@ -171,6 +173,66 @@ bool DbgAdapter::isValidPtr(const duint addr)
     return ElfBugMemIsValidPtr(mDebugger, addr);
 }
 
+bool DbgAdapter::readRegister(const char* name, duint & value)
+{
+    if(!mDebugger || !name || name[0] == '\0')
+        return false;
+
+    ElfBugRegisters regs = {};
+    if(!ElfBugGetRegisters(mDebugger, &regs))
+        return false;
+
+    char lower[16];
+    size_t len = 0;
+    while(name[len] != '\0')
+    {
+        if(len + 1 >= sizeof(lower))
+            return false;
+        lower[len] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[len])));
+        ++len;
+    }
+    lower[len] = '\0';
+
+    struct RegEntry
+    {
+        const char* name;
+        uint64_t value;
+    };
+    const RegEntry entries[] =
+    {
+        {"rip", regs.rip},       {"cip", regs.rip},       {"eip", regs.rip & 0xffffffffu},
+        {"rsp", regs.rsp},       {"csp", regs.rsp},       {"esp", regs.rsp & 0xffffffffu},
+        {"rbp", regs.rbp},       {"cbp", regs.rbp},       {"ebp", regs.rbp & 0xffffffffu},
+        {"rax", regs.rax},       {"cax", regs.rax},       {"eax", regs.rax & 0xffffffffu},
+        {"rbx", regs.rbx},       {"cbx", regs.rbx},       {"ebx", regs.rbx & 0xffffffffu},
+        {"rcx", regs.rcx},       {"ccx", regs.rcx},       {"ecx", regs.rcx & 0xffffffffu},
+        {"rdx", regs.rdx},       {"cdx", regs.rdx},       {"edx", regs.rdx & 0xffffffffu},
+        {"rsi", regs.rsi},       {"csi", regs.rsi},       {"esi", regs.rsi & 0xffffffffu},
+        {"rdi", regs.rdi},       {"cdi", regs.rdi},       {"edi", regs.rdi & 0xffffffffu},
+        {"r8",  regs.r8},        {"r8d",  regs.r8  & 0xffffffffu},
+        {"r9",  regs.r9},        {"r9d",  regs.r9  & 0xffffffffu},
+        {"r10", regs.r10},       {"r10d", regs.r10 & 0xffffffffu},
+        {"r11", regs.r11},       {"r11d", regs.r11 & 0xffffffffu},
+        {"r12", regs.r12},       {"r12d", regs.r12 & 0xffffffffu},
+        {"r13", regs.r13},       {"r13d", regs.r13 & 0xffffffffu},
+        {"r14", regs.r14},       {"r14d", regs.r14 & 0xffffffffu},
+        {"r15", regs.r15},       {"r15d", regs.r15 & 0xffffffffu},
+        {"eflags", regs.eflags}, {"rflags", regs.eflags},
+        {"fs_base", regs.fs_base}, {"gs_base", regs.gs_base},
+        {"cs", regs.cs}, {"ds", regs.ds}, {"es", regs.es},
+        {"fs", regs.fs}, {"gs", regs.gs}, {"ss", regs.ss},
+    };
+    for(const auto & entry : entries)
+    {
+        if(std::strcmp(lower, entry.name) == 0)
+        {
+            value = static_cast<duint>(entry.value);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool DbgAdapter::writeRegister(const char* name, const duint value)
 {
     if(!ElfBugSetRegister(mDebugger, name, value))
@@ -198,10 +260,35 @@ bool DbgAdapter::modNameFromAddr(const duint addr, char* buf, const duint bufSiz
 }
 
 
-bool DbgAdapter::launch(const char* path)
+bool DbgAdapter::launch(const char* path, const QStringList & args)
 {
-    if(!ElfBugInit(mDebugger, path))
+    if(!path || path[0] == '\0')
         return false;
+
+    bool ok = false;
+    if(args.isEmpty())
+    {
+        ok = ElfBugInit(mDebugger, path);
+    }
+    else
+    {
+        std::vector<QByteArray> utf8Args;
+        utf8Args.reserve(static_cast<size_t>(args.size()) + 1);
+        utf8Args.emplace_back(path);
+        for(const QString & arg : args)
+            utf8Args.push_back(arg.toUtf8());
+
+        std::vector<const char*> argv;
+        argv.reserve(utf8Args.size() + 1);
+        for(const QByteArray & arg : utf8Args)
+            argv.push_back(arg.constData());
+        argv.push_back(nullptr);
+
+        ok = ElfBugInitEx(mDebugger, path, argv.data(), nullptr);
+    }
+    if(!ok)
+        return false;
+
     mLastSignal.store(0, std::memory_order_relaxed);
     clearBreakpointNames();
     mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);

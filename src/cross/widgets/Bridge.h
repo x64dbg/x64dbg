@@ -129,6 +129,7 @@ struct MemoryProvider
     virtual bool isCodePtr(duint addr) = 0;
     virtual bool isValidPtr(duint addr) = 0;
     virtual bool write(duint addr, const void* src, duint size) { return false; }
+    virtual bool readRegister(const char* name, duint & value) { return false; }
     virtual bool writeRegister(const char* name, duint value) { return false; }
     virtual bool modBaseFromAddr(duint addr, duint & base) { return false; }
     virtual bool modNameFromAddr(duint addr, char* buf, duint bufSize, bool extension) { return false; }
@@ -224,6 +225,7 @@ public:
     static void CopyToClipboard(const QString & str);
 
     void addMsgToLog(const QByteArray & bytes);
+    void setDebugState(DBGSTATE state, duint cip = 0);
 
     duint mLastCip = 0;
     bool mIsRunning = true;
