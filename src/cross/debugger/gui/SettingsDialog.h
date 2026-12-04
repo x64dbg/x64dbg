@@ -92,4 +92,5 @@ private:
     QCheckBox* mChkShowAttachConfirmation = nullptr;
     QCheckBox* mChkDetachOnAttach = nullptr;
     QCheckBox* mChkListAllPages = nullptr;
+    QCheckBox* mChkUndecorateSymbols = nullptr;
 };

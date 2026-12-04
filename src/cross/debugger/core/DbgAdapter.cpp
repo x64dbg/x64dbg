@@ -1,6 +1,7 @@
 #include "core/DbgAdapter.h"
 
 #include "core/SignalInfo.h"
+#include <Configuration.h>
 #include <QFile>
 #include <QTimer>
 #include <StringUtil.h>
@@ -70,6 +71,12 @@ DbgAdapter::DbgAdapter(QObject* parent)
     assert(!sInstance.load() && "Only one DbgAdapter instance is allowed");
     sInstance.store(this);
     DbgSetBreakpointQuery(&DbgAdapter::queryBreakpoint);
+    auto updateSymbolSettings = [this]
+    {
+        mUndecorateSymbols.store(ConfigBool("Engine", "UndecorateSymbolNames"), std::memory_order_relaxed);
+    };
+    updateSymbolSettings();
+    connect(Config(), &Configuration::guiOptionsUpdated, this, updateSymbolSettings);
     mWorker.moveToThread(&mWorkerThread);
     mWorkerThread.start();
 
@@ -141,7 +148,6 @@ void DbgAdapter::reloadSignalFilters()
             ElfBugSetSignalFilter(mDebugger, sig, &filters[sig]);
     }
 }
-
 
 bool DbgAdapter::read(const duint addr, void* dest, const duint size)
 {
@@ -288,6 +294,61 @@ bool DbgAdapter::modBaseFromAddr(const duint addr, duint & base)
 bool DbgAdapter::modNameFromAddr(const duint addr, char* buf, const duint bufSize, const bool extension)
 {
     return ElfBugModNameFromAddr(mDebugger, addr, buf, bufSize, extension);
+}
+
+bool DbgAdapter::modBaseFromName(const char* name, duint & base)
+{
+    uint64_t b = 0;
+    if(!ElfBugModBaseFromName(mDebugger, name, &b))
+        return false;
+    base = b;
+    return true;
+}
+
+int DbgAdapter::modPartyFromAddr(const duint addr)
+{
+    ElfBugParty party = ElfBugParty_User;
+    if(!ElfBugModPartyFromAddr(mDebugger, addr, &party))
+        return 0;
+    return party == ElfBugParty_System ? 1 : 0;
+}
+
+bool DbgAdapter::labelFromAddr(const duint addr, char* buf, const duint bufSize)
+{
+    if(!mDebugger || !buf || bufSize == 0)
+        return false;
+    ElfBugSymbolInfo info = {};
+    const bool undecorate = mUndecorateSymbols.load(std::memory_order_relaxed);
+    if(!ElfBugResolveAddress(mDebugger, addr, true, undecorate, &info) || info.name[0] == '\0')
+        return false;
+    const size_t len = std::min<size_t>(std::strlen(info.name), static_cast<size_t>(bufSize - 1));
+    std::memcpy(buf, info.name, len);
+    buf[len] = '\0';
+    return len > 0;
+}
+
+bool DbgAdapter::symbolFromAddr(const duint addr, DbgSymbolInfo & out)
+{
+    if(!mDebugger)
+        return false;
+    ElfBugSymbolInfo info = {};
+    const bool undecorate = mUndecorateSymbols.load(std::memory_order_relaxed);
+    if(!ElfBugResolveAddress(mDebugger, addr, false, undecorate, &info) || info.name[0] == '\0')
+        return false;
+    out.offset = info.offset;
+    out.isPltStub = info.kind == ElfBugSymbol_PltStub;
+    out.name = QString::fromUtf8(info.name);
+    out.moduleName = QString::fromUtf8(info.module_name);
+    return true;
+}
+
+bool DbgAdapter::symbolFromName(const char* expr, duint & addr)
+{
+    uint64_t resolved = 0;
+    if(!ElfBugResolveSymbol(mDebugger, expr, &resolved))
+        return false;
+    addr = resolved;
+    return true;
 }
 
 
@@ -645,6 +706,7 @@ void DbgAdapter::emitStoppedState(const QString & reason, const REGDUMP & dump)
 {
     emit registersUpdated(dump);
     emit stopped(dump.regcontext.cip, reason + threadSuffix());
+    scheduleSymbolResolve();
     scheduleThreadRefresh();
     scheduleMemoryMapRefresh();
     scheduleBreakpointRefresh();
@@ -750,6 +812,7 @@ void DbgAdapter::scheduleMemoryMapRefresh()
 
 void DbgAdapter::refreshMemoryMap()
 {
+    const bool hadPending = mDebugger && ElfBugHasPendingImages(mDebugger, false);
     const auto rows = ElfBugMemoryMap(mDebugger, mMemoryMapSectionView);
     QVector<DbgMemoryPage> pages;
     pages.reserve(static_cast<int>(rows.size()));
@@ -768,6 +831,28 @@ void DbgAdapter::refreshMemoryMap()
         pages.push_back(page);
     }
     emit memoryMapUpdated(pages);
+    if(hadPending && isActive() && !ElfBugHasPendingImages(mDebugger, false))
+        emit symbolsUpdated();
+}
+
+void DbgAdapter::scheduleSymbolResolve()
+{
+    if(!mDebugger || !isActive() || !ElfBugHasPendingImages(mDebugger, false))
+        return;
+    if(mSymbolResolveQueued.exchange(true, std::memory_order_acq_rel))
+        return;
+    QMetaObject::invokeMethod(&mWorker, [this] { resolveSymbols(); }, Qt::QueuedConnection);
+}
+
+void DbgAdapter::resolveSymbols()
+{
+    mSymbolResolveQueued.store(false, std::memory_order_release);
+    if(!mDebugger || !isActive())
+        return;
+    if(ElfBugResolveImages(mDebugger, true))
+        emit symbolsUpdated();
+    if(isActive() && ElfBugResolveImages(mDebugger, false))
+        emit symbolsUpdated();
 }
 
 struct DbgAdapter::DumpJob
@@ -948,6 +1033,7 @@ void DbgAdapter::onExec(void* userdata)
     self->mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
     emit self->logMessage(QStringLiteral("[x64dbg] %1").arg(tr("The debuggee replaced its image with execve")));
     emit self->breakpointsChanged();
+    self->scheduleSymbolResolve();
     self->scheduleThreadRefresh();
     self->scheduleMemoryMapRefresh();
     self->scheduleBreakpointRefresh();

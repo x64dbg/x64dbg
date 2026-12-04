@@ -32,6 +32,7 @@ public slots:
     void onRegistersUpdated(const REGDUMP & regs);
     void onProcessStarted();
     void onSessionEnded();
+    void onSymbolsUpdated();
     void onGotoCsp();
     void onGotoCbp();
     void onFollowDisasm();

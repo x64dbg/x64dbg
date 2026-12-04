@@ -12,6 +12,34 @@
 #include <StringUtil.h>
 #include <vector>
 
+namespace
+{
+    QString formatStackTarget(DbgAdapter* adapter, const duint addr)
+    {
+        if(addr == 0)
+            return QStringLiteral("???");
+
+        DbgSymbolInfo sym;
+        if(adapter && adapter->symbolFromAddr(addr, sym))
+        {
+            QString label = sym.offset == 0
+                            ? sym.name
+                            : QStringLiteral("%1+%2").arg(sym.name, ToHexString(sym.offset));
+            if(sym.isPltStub)
+                return QStringLiteral("<%1>").arg(label);
+            if(!sym.moduleName.isEmpty())
+                return QStringLiteral("%1.%2").arg(sym.moduleName, label);
+            return label;
+        }
+
+        QString addrStr = ToPtrString(addr);
+        char modName[MAX_MODULE_SIZE] = {};
+        if(adapter && adapter->modNameFromAddr(addr, modName, sizeof(modName), false))
+            return QStringLiteral("%1.%2").arg(QString::fromUtf8(modName), addrStr);
+        return addrStr;
+    }
+}
+
 CPUStack::CPUStack(Architecture* architecture, DbgAdapter* adapter, QWidget* parent)
     : HexDump(architecture, parent)
     , mDisasm(std::make_unique<QZydis>(MAX_MODULE_SIZE, architecture))
@@ -170,6 +198,12 @@ void CPUStack::onSessionEnded()
     mStackFrozen = false;
     if(mFreezeAction)
         mFreezeAction->setChecked(false);
+    reloadData();
+}
+
+void CPUStack::onSymbolsUpdated()
+{
+    mCommentCache.clear();
     reloadData();
 }
 
@@ -420,26 +454,11 @@ bool CPUStack::resolveSlotComment(const duint rva, QString & out, bool & isRetur
         comment.valid = true;
         comment.isReturnTo = resolveReturnTo(ptr, fromAddr);
 
-        const QString mod = QString::fromUtf8(modName);
-        const QString addr = ToPtrString(ptr);
-
+        const QString target = formatStackTarget(mAdapter, ptr);
         if(!comment.isReturnTo)
-        {
-            comment.text = QStringLiteral("%1.%2").arg(mod, addr);
-        }
+            comment.text = target;
         else
-        {
-            QString fromPart = QStringLiteral("???");
-            if(fromAddr != 0)
-            {
-                const QString fromAddrStr = ToPtrString(fromAddr);
-                fromPart = fromAddrStr;
-                char fromModName[MAX_MODULE_SIZE] = {};
-                if(mAdapter->modNameFromAddr(fromAddr, fromModName, sizeof(fromModName), false))
-                    fromPart = QStringLiteral("%1.%2").arg(QString::fromUtf8(fromModName), fromAddrStr);
-            }
-            comment.text = QStringLiteral("return to %1.%2 from %3").arg(mod, addr, fromPart);
-        }
+            comment.text = QStringLiteral("return to %1 from %2").arg(target, formatStackTarget(mAdapter, fromAddr));
     }
 
     constexpr int kMaxCommentCache = 4096;

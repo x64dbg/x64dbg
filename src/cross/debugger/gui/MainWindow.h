@@ -59,6 +59,7 @@ private slots:
     void onLogMessage(const QString & msg);
     void onEngineError(const QString & error);
     void onSessionEnded();
+    void onSymbolsUpdated();
 
 private:
     bool endCurrentSession();

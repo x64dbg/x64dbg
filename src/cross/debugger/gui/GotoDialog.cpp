@@ -23,7 +23,7 @@ GotoDialog::GotoDialog(QWidget* parent)
 
     mEdit = new HistoryLineEdit(this);
     mEdit->setFont(ConfigFont("AbstractTableView"));
-    mEdit->setPlaceholderText(tr("Hex address or register expression (e.g. rip, rsp+8, 0x401000)"));
+    mEdit->setPlaceholderText(tr("Symbol, register, or hex expression (e.g. main, libc:printf, rip, rsp+8, 0x401000)"));
     mEdit->loadSettings(QStringLiteral("GotoHistory"));
     layout->addWidget(mEdit);
 
@@ -116,7 +116,7 @@ void GotoDialog::onTextChanged(const QString & text)
 
     if(trimmed.isEmpty())
     {
-        mStatusLabel->setText(tr("Enter a hex address or register expression (e.g. <code>rip</code>, <code>rsp+8</code>)."));
+        mStatusLabel->setText(tr("Enter a symbol, register, or hex expression (e.g. <code>main</code>, <code>libc:printf</code>, <code>rip</code>, <code>rsp+8</code>)."));
         okButton->setEnabled(false);
         return;
     }
@@ -141,10 +141,23 @@ void GotoDialog::onTextChanged(const QString & text)
         return;
     }
 
-    char modName[MAX_MODULE_SIZE] = "";
     QString detail = addrStr;
-    if(DbgFunctions()->ModNameFromAddr(value, modName, true) && modName[0] != '\0')
-        detail += QStringLiteral(" (%1)").arg(QString::fromUtf8(modName).toHtmlEscaped());
+    DbgSymbolInfo sym;
+    if(DbgGetSymbolAt(value, sym))
+    {
+        QString label = sym.offset == 0
+                        ? sym.name
+                        : QStringLiteral("%1+0x%2").arg(sym.name, ToHexString(sym.offset));
+        if(!sym.isPltStub && !sym.moduleName.isEmpty())
+            label = QStringLiteral("%1.%2").arg(sym.moduleName, label);
+        detail += QStringLiteral(" (%1)").arg(label.toHtmlEscaped());
+    }
+    else
+    {
+        char modName[MAX_MODULE_SIZE] = "";
+        if(DbgFunctions()->ModNameFromAddr(value, modName, true) && modName[0] != '\0')
+            detail += QStringLiteral(" (%1)").arg(QString::fromUtf8(modName).toHtmlEscaped());
+    }
 
     mStatusLabel->setText(tr("<font color='#00DD00'><b>Correct expression! -&gt; </b></font>%1").arg(detail));
     mAddress = value;

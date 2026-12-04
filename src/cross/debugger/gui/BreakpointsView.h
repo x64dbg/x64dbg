@@ -35,6 +35,7 @@ protected:
 public slots:
     void onBreakpointsUpdated(const QVector<DbgBreakpointInfo> & breakpoints);
     void onSessionEnded();
+    void refreshDisassembly();
 
 private slots:
     void onTokenizerConfigUpdated();
@@ -71,7 +72,6 @@ private:
 
     void setupContextMenu();
     QString disassembleAt(duint address, RichTextPainter::List & rich);
-    void refreshDisassembly();
     [[nodiscard]] bool hasRowEntry(duint row) const;
     [[nodiscard]] size_t rowEntryIndex(duint row) const;
     [[nodiscard]] const RowEntry & rowEntry(duint row) const;

@@ -253,6 +253,13 @@ QWidget* SettingsDialog::createGeneralTab()
     const auto memMapLayout = new QVBoxLayout(memMapGroup);
     memMapLayout->addWidget(mChkListAllPages);
 
+    const auto symbolsGroup = new QGroupBox(tr("Symbols"), tab);
+    mChkUndecorateSymbols = new QCheckBox(tr("Undecorate C++ symbol names"), symbolsGroup);
+    connect(mChkUndecorateSymbols, &QCheckBox::toggled, this, &SettingsDialog::updateDirtyState);
+
+    const auto symbolsLayout = new QVBoxLayout(symbolsGroup);
+    symbolsLayout->addWidget(mChkUndecorateSymbols);
+
     const auto storageGroup = new QGroupBox(tr("Settings File"), tab);
     const auto pathEdit = new QLineEdit(mSettingsPath, storageGroup);
     pathEdit->setReadOnly(true);
@@ -262,6 +269,7 @@ QWidget* SettingsDialog::createGeneralTab()
     const auto layout = new QVBoxLayout(tab);
     layout->addWidget(sessionGroup);
     layout->addWidget(memMapGroup);
+    layout->addWidget(symbolsGroup);
     layout->addWidget(storageGroup);
     layout->addStretch(1);
     return tab;
@@ -295,6 +303,7 @@ void SettingsDialog::loadSettings()
     mChkDetachOnAttach->setChecked(ConfigBool("Engine", "DetachOnAttach"));
     mChkDetachOnAttach->setEnabled(!showAttachConfirm);
     mChkListAllPages->setChecked(ConfigBool("Engine", "ListAllPages"));
+    mChkUndecorateSymbols->setChecked(ConfigBool("Engine", "UndecorateSymbolNames"));
 
     updateDirtyState();
 }
@@ -329,7 +338,8 @@ bool SettingsDialog::hasUnsavedChanges() const
            mChkNoBranchPreview->isChecked() != ConfigBool("Disassembler", "NoBranchDisasmPreview") ||
            mChkShowAttachConfirmation->isChecked() != ConfigBool("Gui", "ShowAttachConfirmation") ||
            mChkDetachOnAttach->isChecked() != ConfigBool("Engine", "DetachOnAttach") ||
-           mChkListAllPages->isChecked() != ConfigBool("Engine", "ListAllPages");
+           mChkListAllPages->isChecked() != ConfigBool("Engine", "ListAllPages") ||
+           mChkUndecorateSymbols->isChecked() != ConfigBool("Engine", "UndecorateSymbolNames");
 }
 
 void SettingsDialog::updateDirtyState()
@@ -359,6 +369,7 @@ bool SettingsDialog::saveSettings()
     saveBoolSetting("Gui", "ShowAttachConfirmation", mChkShowAttachConfirmation->isChecked(), guiOptionsChanged);
     saveBoolSetting("Engine", "DetachOnAttach", mChkDetachOnAttach->isChecked(), guiOptionsChanged);
     saveBoolSetting("Engine", "ListAllPages", mChkListAllPages->isChecked(), guiOptionsChanged);
+    saveBoolSetting("Engine", "UndecorateSymbolNames", mChkUndecorateSymbols->isChecked(), guiOptionsChanged);
 
     if(signalsChanged)
     {

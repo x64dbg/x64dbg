@@ -87,6 +87,8 @@ MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
     connect(mAdapter, &DbgAdapter::errorMessage, this, &MainWindow::onEngineError, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::stopped, this, &MainWindow::onStopped, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::breakpointsChanged, mDisassembly, &Disassembly::reloadData, Qt::QueuedConnection);
+    connect(mAdapter, &DbgAdapter::symbolsUpdated, this, &MainWindow::onSymbolsUpdated, Qt::QueuedConnection);
+    connect(Config(), &Configuration::guiOptionsUpdated, this, &MainWindow::onSymbolsUpdated);
 
     updateWindowTitle();
     updateSessionActions();
@@ -985,6 +987,18 @@ void MainWindow::showInCpu(QWidget* focus)
 {
     mTabWidget->setCurrentWidget(mCpuTab);
     focus->setFocus();
+}
+
+void MainWindow::onSymbolsUpdated()
+{
+    if(!mAdapter || !mAdapter->isActive())
+        return;
+
+    mDisassembly->reloadData();
+    mHexDump->reloadData();
+    mStack->onSymbolsUpdated();
+    mRegisters->reload();
+    mBreakpointsView->refreshDisassembly();
 }
 
 void MainWindow::onStopped(const duint rip, const QString & reason)

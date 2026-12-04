@@ -80,6 +80,11 @@ public:
     bool writeRegister(const char* name, duint value) override;
     bool modBaseFromAddr(duint addr, duint & base) override;
     bool modNameFromAddr(duint addr, char* buf, duint bufSize, bool extension) override;
+    bool modBaseFromName(const char* name, duint & base) override;
+    int modPartyFromAddr(duint addr) override;
+    bool labelFromAddr(duint addr, char* buf, duint bufSize) override;
+    bool symbolFromAddr(duint addr, DbgSymbolInfo & out) override;
+    bool symbolFromName(const char* expr, duint & addr) override;
 
     bool loadEngine();
     // Re-reads [Signals] Filters; a missing key restores the defaults.
@@ -141,6 +146,8 @@ signals:
     void breakpointsUpdated(const QVector<DbgBreakpointInfo> & breakpoints);
     // Raised when breakpoints are added, removed, or toggled so Disassembly can repaint.
     void breakpointsChanged();
+    // Raised when newly resolved ELF images/symbols become available for loaded modules.
+    void symbolsUpdated();
     void dumpProgress(duint done, duint total);
     void dumpFinished();
 
@@ -186,14 +193,18 @@ private:
     struct DumpJob;
 
     void refreshMemoryMap();
+    void scheduleSymbolResolve();
+    void resolveSymbols();
     void dumpChunk(const std::shared_ptr<DumpJob> & job);
 
     ElfBugDebugger* mDebugger = nullptr;
     std::atomic<int> mLastSignal{0};
+    std::atomic<bool> mUndecorateSymbols{true};
     RefreshGate mThreadListGate;
     RefreshGate mMemoryMapGate;
     RefreshGate mBreakpointGate;
     std::atomic<uint64_t> mBreakpointGeneration{0};
+    std::atomic<bool> mSymbolResolveQueued{false};
     std::atomic<bool> mMemoryMapSectionView{false};
     QTimer* mRunningMemoryMapTimer = nullptr;
     std::atomic<bool> mDumpCancelled{false};
