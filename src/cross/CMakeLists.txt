@@ -352,6 +352,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
 		"debugger/gui/MemoryMapView.h"
 		"debugger/gui/SettingsDialog.cpp"
 		"debugger/gui/SettingsDialog.h"
+		"debugger/gui/SymbolView.cpp"
+		"debugger/gui/SymbolView.h"
 		"debugger/gui/ThreadView.cpp"
 		"debugger/gui/ThreadView.h"
 		"debugger/main.cpp"

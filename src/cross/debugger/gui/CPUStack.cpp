@@ -14,7 +14,7 @@
 
 namespace
 {
-    QString formatStackTarget(DbgAdapter* adapter, const duint addr)
+    QString formatStackTarget(DbgAdapter* adapter, const duint addr, const char* knownModule = nullptr)
     {
         if(addr == 0)
             return QStringLiteral("???");
@@ -33,6 +33,8 @@ namespace
         }
 
         QString addrStr = ToPtrString(addr);
+        if(knownModule && knownModule[0] != '\0')
+            return QStringLiteral("%1.%2").arg(QString::fromUtf8(knownModule), addrStr);
         char modName[MAX_MODULE_SIZE] = {};
         if(adapter && adapter->modNameFromAddr(addr, modName, sizeof(modName), false))
             return QStringLiteral("%1.%2").arg(QString::fromUtf8(modName), addrStr);
@@ -454,7 +456,7 @@ bool CPUStack::resolveSlotComment(const duint rva, QString & out, bool & isRetur
         comment.valid = true;
         comment.isReturnTo = resolveReturnTo(ptr, fromAddr);
 
-        const QString target = formatStackTarget(mAdapter, ptr);
+        const QString target = formatStackTarget(mAdapter, ptr, modName);
         if(!comment.isReturnTo)
             comment.text = target;
         else

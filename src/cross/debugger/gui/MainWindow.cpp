@@ -37,6 +37,7 @@
 #include "gui/GotoDialog.h"
 #include "gui/MemoryMapView.h"
 #include "gui/SettingsDialog.h"
+#include "gui/SymbolView.h"
 #include "gui/ThreadView.h"
 
 namespace
@@ -88,7 +89,6 @@ MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
     connect(mAdapter, &DbgAdapter::stopped, this, &MainWindow::onStopped, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::breakpointsChanged, mDisassembly, &Disassembly::reloadData, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::symbolsUpdated, this, &MainWindow::onSymbolsUpdated, Qt::QueuedConnection);
-    connect(Config(), &Configuration::guiOptionsUpdated, this, &MainWindow::onSymbolsUpdated);
 
     updateWindowTitle();
     updateSessionActions();
@@ -257,6 +257,7 @@ void MainWindow::finishDebugThread()
     QCoreApplication::sendPostedEvents(mStack, QEvent::MetaCall);
     QCoreApplication::sendPostedEvents(mBreakpointsView, QEvent::MetaCall);
     QCoreApplication::sendPostedEvents(mMemoryMapView, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(mSymbolView, QEvent::MetaCall);
     QCoreApplication::sendPostedEvents(mThreadView, QEvent::MetaCall);
 
     DbgSetMemoryProvider(nullptr);
@@ -376,6 +377,11 @@ void MainWindow::setupMenus()
         mTabWidget->setCurrentWidget(mMemoryMapView);
     });
     actionMemoryMap->setShortcut(ConfigShortcut("ViewMemoryMap"));
+    const auto actionSymbols = menuView->addAction(DIcon("pdb"), tr("&Symbols"), this, [this]
+    {
+        mTabWidget->setCurrentWidget(mSymbolView);
+    });
+    actionSymbols->setShortcut(ConfigShortcut("ViewModules"));
     const auto actionThreads = menuView->addAction(DIcon("arrow-threads"), tr("&Threads"), this, [this]
     {
         mTabWidget->setCurrentWidget(mThreadView);
@@ -466,6 +472,24 @@ void MainWindow::setupTabs()
     {
         mHexDump->printDumpAt(address);
         showInCpu(mHexDump);
+    });
+    mSymbolView = new SymbolView(&gArch, mAdapter, this);
+    mSymbolView->setAccessibleName(tr("Symbols"));
+    mTabWidget->addTab(mSymbolView, DIcon("pdb"), tr("Symbols"));
+    connect(mSymbolView, &SymbolView::followDisasmRequested, this, [this](const duint address)
+    {
+        mDisassembly->gotoAddress(address);
+        showInCpu(mDisassembly);
+    });
+    connect(mSymbolView, &SymbolView::followDumpRequested, this, [this](const duint address)
+    {
+        mHexDump->printDumpAt(address);
+        showInCpu(mHexDump);
+    });
+    connect(mSymbolView, &SymbolView::followMemoryMapRequested, this, [this](const duint address)
+    {
+        mTabWidget->setCurrentWidget(mMemoryMapView);
+        mMemoryMapView->selectAddress(address);
     });
     mThreadView = new ThreadView(mAdapter, this);
     mThreadView->setAccessibleName(tr("Threads"));
@@ -736,6 +760,7 @@ void MainWindow::clearDebuggeeViews()
     mBreakpointsView->onSessionEnded();
     mThreadView->onSessionEnded();
     mMemoryMapView->onSessionEnded();
+    mSymbolView->onSessionEnded();
     updateWindowTitle();
     updateSessionActions();
 }
@@ -999,6 +1024,7 @@ void MainWindow::onSymbolsUpdated()
     mStack->onSymbolsUpdated();
     mRegisters->reload();
     mBreakpointsView->refreshDisassembly();
+    mSymbolView->onSymbolsUpdated();
 }
 
 void MainWindow::onStopped(const duint rip, const QString & reason)
@@ -1016,5 +1042,6 @@ void MainWindow::onStopped(const duint rip, const QString & reason)
         mDisassembly->reloadData();
     statusBar()->showMessage(QString("%1 - 0x%2").arg(reason).arg(rip, 0, 16));
     mTabWidget->setCurrentWidget(mCpuTab);
+    mSymbolView->onSymbolsUpdated();
     updateSessionActions();
 }

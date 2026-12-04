@@ -102,6 +102,8 @@ public:
 
     [[nodiscard]] bool isActive() const;
     [[nodiscard]] bool isPaused() const;
+    [[nodiscard]] std::vector<ElfBugModuleInfo> moduleList() const;
+    [[nodiscard]] std::vector<ElfBugModuleSymbol> moduleSymbols(duint modBase) const;
     [[nodiscard]] bool isEngineLoaded() const { return mDebugger != nullptr; }
     [[nodiscard]] int lastSignal() const { return mLastSignal.load(std::memory_order_relaxed); }
 

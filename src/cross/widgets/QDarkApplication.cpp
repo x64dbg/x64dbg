@@ -185,6 +185,9 @@ QDarkApplication::QDarkApplication(int & argc, char** argv)
     Config()->Colors["MemoryMapCipColor"] = cip;
     Config()->Colors["MemoryMapSectionTextColor"] = accent;
 
+    Config()->Colors["SymbolLoadingTextColor"] = accent;
+    Config()->Colors["SymbolLoadedTextColor"] = jump;
+
     // Instruction colors shared by all cross-platform data views.
     const QColor& comment = disabled;
 

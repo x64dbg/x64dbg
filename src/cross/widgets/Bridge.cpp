@@ -185,6 +185,8 @@ DBGFUNCTIONS* DbgFunctions()
         };
         funcs.ValFromString = [](const char* expr, duint * value)
         {
+            if(!value)
+                return false;
             bool success = false;
             *value = DbgEval(expr, &success);
             return success;
@@ -278,7 +280,7 @@ bool DbgGetStringAt(duint addr, char* str)
     return false;
 }
 
-static bool evalTerm(const char* begin, const char* end, duint & value)
+static bool evalTerm(const char* begin, const char* end, duint & value, bool allowSymbol = true)
 {
     while(begin < end && std::isspace(static_cast<unsigned char>(*begin)))
         ++begin;
@@ -343,7 +345,7 @@ static bool evalTerm(const char* begin, const char* end, duint & value)
     {
         const std::string term(begin, len);
         auto* mem = gMemory.load();
-        if(mem->symbolFromName(term.c_str(), value))
+        if(allowSymbol && mem->symbolFromName(term.c_str(), value))
             return true;
         if(mem->modBaseFromName(term.c_str(), value))
             return true;
@@ -365,8 +367,10 @@ static bool evalExpr(const char* begin, const char* end, duint & value)
         if(begin == end)
             return false;
 
+        // Try fast terms first (0x hex, registers, bare hex, module names like libstdc++ / ld-linux-x86-64)
+        // before attempting '+' / '-' splits, avoiding expensive full-symbol demangle scans on "rsp+8" / "main+10".
         duint whole = 0;
-        if(evalTerm(begin, end, whole))
+        if(evalTerm(begin, end, whole, false))
         {
             value = whole + rhsAcc;
             return true;
@@ -374,7 +378,7 @@ static bool evalExpr(const char* begin, const char* end, duint & value)
         if(*begin == '+' || *begin == '-')
         {
             duint rhs = 0;
-            if(evalTerm(begin + 1, end, rhs))
+            if(evalTerm(begin + 1, end, rhs, false))
             {
                 const duint signedVal = (*begin == '-') ? (static_cast<duint>(0) - rhs) : rhs;
                 value = signedVal + rhsAcc;
@@ -395,7 +399,7 @@ static bool evalExpr(const char* begin, const char* end, duint & value)
                 ++parenDepth;
             else if(ch == '(' && parenDepth > 0)
                 --parenDepth;
-            else if(ch == '>')
+            else if(ch == '>' && !(p > begin && p[-1] == '-'))
                 ++angleDepth;
             else if(ch == '<' && angleDepth > 0)
                 --angleDepth;
@@ -403,18 +407,44 @@ static bool evalExpr(const char* begin, const char* end, duint & value)
                 ++bracketDepth;
             else if(ch == '[' && bracketDepth > 0)
                 --bracketDepth;
-            else if(parenDepth == 0 && angleDepth == 0 && bracketDepth == 0 &&
-                    (ch == '+' || ch == '-') && evalTerm(p + 1, end, rhs))
+            else if(parenDepth == 0 && angleDepth == 0 && bracketDepth == 0 && (ch == '+' || ch == '-'))
             {
-                split = p;
-                break;
+                const char* rhsBegin = p + 1;
+                while(rhsBegin < end && std::isspace(static_cast<unsigned char>(*rhsBegin)))
+                    ++rhsBegin;
+                if(rhsBegin < end && *rhsBegin != '(' && *rhsBegin != ')' && *rhsBegin != '>' && *rhsBegin != ']' &&
+                        evalTerm(rhsBegin, end, rhs, true))
+                {
+                    split = p;
+                    break;
+                }
             }
         }
-        if(!split)
-            return false;
+        if(split)
+        {
+            rhsAcc = (*split == '-') ? (rhsAcc - rhs) : (rhsAcc + rhs);
+            end = split;
+            continue;
+        }
 
-        rhsAcc = (*split == '-') ? (rhsAcc - rhs) : (rhsAcc + rhs);
-        end = split;
+        // No binary '+' / '-' split matched: try full symbol lookup on the remaining expression
+        // (covers bare symbols, mod:sym, C++ templates, and operator+ / operator-).
+        if(evalTerm(begin, end, whole, true))
+        {
+            value = whole + rhsAcc;
+            return true;
+        }
+        if(*begin == '+' || *begin == '-')
+        {
+            duint unaryVal = 0;
+            if(evalTerm(begin + 1, end, unaryVal, true))
+            {
+                const duint signedVal = (*begin == '-') ? (static_cast<duint>(0) - unaryVal) : unaryVal;
+                value = signedVal + rhsAcc;
+                return true;
+            }
+        }
+        return false;
     }
 }
 

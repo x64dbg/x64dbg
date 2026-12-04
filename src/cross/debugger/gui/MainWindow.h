@@ -20,6 +20,7 @@ class BreakpointsView;
 class CPUStack;
 class GotoDialog;
 class MemoryMapView;
+class SymbolView;
 class ThreadView;
 
 class MainWindow : public QMainWindow
@@ -112,6 +113,7 @@ private:
     BreakpointsView* mBreakpointsView = nullptr;
     ThreadView* mThreadView = nullptr;
     MemoryMapView* mMemoryMapView = nullptr;
+    SymbolView* mSymbolView = nullptr;
     RegistersView* mRegisters = nullptr;
     QTextBrowser* mLog = nullptr;
     bool mSessionStartPending = false;

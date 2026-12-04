@@ -71,12 +71,13 @@ DbgAdapter::DbgAdapter(QObject* parent)
     assert(!sInstance.load() && "Only one DbgAdapter instance is allowed");
     sInstance.store(this);
     DbgSetBreakpointQuery(&DbgAdapter::queryBreakpoint);
-    auto updateSymbolSettings = [this]
+    mUndecorateSymbols.store(ConfigBool("Engine", "UndecorateSymbolNames"), std::memory_order_relaxed);
+    connect(Config(), &Configuration::guiOptionsUpdated, this, [this]
     {
-        mUndecorateSymbols.store(ConfigBool("Engine", "UndecorateSymbolNames"), std::memory_order_relaxed);
-    };
-    updateSymbolSettings();
-    connect(Config(), &Configuration::guiOptionsUpdated, this, updateSymbolSettings);
+        const bool undecorate = ConfigBool("Engine", "UndecorateSymbolNames");
+        if(mUndecorateSymbols.exchange(undecorate, std::memory_order_relaxed) != undecorate)
+            emit symbolsUpdated();
+    });
     mWorker.moveToThread(&mWorkerThread);
     mWorkerThread.start();
 
@@ -447,6 +448,20 @@ bool DbgAdapter::isPaused() const
     return ElfBugIsPaused(mDebugger);
 }
 
+std::vector<ElfBugModuleInfo> DbgAdapter::moduleList() const
+{
+    if(!mDebugger || !isActive())
+        return {};
+    return ElfBugModuleList(mDebugger);
+}
+
+std::vector<ElfBugModuleSymbol> DbgAdapter::moduleSymbols(const duint modBase) const
+{
+    if(!mDebugger || !isActive())
+        return {};
+    return ElfBugModuleSymbolList(mDebugger, modBase, mUndecorateSymbols.load(std::memory_order_relaxed));
+}
+
 bool DbgAdapter::toggleBreakpoint(const duint addr)
 {
     if(!isActive())
@@ -812,7 +827,7 @@ void DbgAdapter::scheduleMemoryMapRefresh()
 
 void DbgAdapter::refreshMemoryMap()
 {
-    const bool hadPending = mDebugger && ElfBugHasPendingImages(mDebugger, false);
+    const auto prevModules = isActive() ? ElfBugModuleList(mDebugger) : std::vector<ElfBugModuleInfo> {};
     const auto rows = ElfBugMemoryMap(mDebugger, mMemoryMapSectionView);
     QVector<DbgMemoryPage> pages;
     pages.reserve(static_cast<int>(rows.size()));
@@ -831,8 +846,18 @@ void DbgAdapter::refreshMemoryMap()
         pages.push_back(page);
     }
     emit memoryMapUpdated(pages);
-    if(hadPending && isActive() && !ElfBugHasPendingImages(mDebugger, false))
-        emit symbolsUpdated();
+    if(isActive())
+    {
+        const auto curModules = ElfBugModuleList(mDebugger);
+        const bool modulesChanged = curModules.size() != prevModules.size() ||
+                                    !std::equal(curModules.begin(), curModules.end(), prevModules.begin(),
+                                                [](const ElfBugModuleInfo & a, const ElfBugModuleInfo & b)
+        {
+            return a.base == b.base && a.symbol_count == b.symbol_count && std::strcmp(a.path, b.path) == 0;
+        });
+        if(modulesChanged)
+            emit symbolsUpdated();
+    }
 }
 
 void DbgAdapter::scheduleSymbolResolve()
@@ -1033,6 +1058,7 @@ void DbgAdapter::onExec(void* userdata)
     self->mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
     emit self->logMessage(QStringLiteral("[x64dbg] %1").arg(tr("The debuggee replaced its image with execve")));
     emit self->breakpointsChanged();
+    emit self->symbolsUpdated();
     self->scheduleSymbolResolve();
     self->scheduleThreadRefresh();
     self->scheduleMemoryMapRefresh();

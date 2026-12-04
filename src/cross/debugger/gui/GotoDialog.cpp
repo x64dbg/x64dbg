@@ -29,6 +29,7 @@ GotoDialog::GotoDialog(QWidget* parent)
 
     mStatusLabel = new QLabel(this);
     mStatusLabel->setTextFormat(Qt::RichText);
+    mStatusLabel->setWordWrap(true);
     layout->addWidget(mStatusLabel);
 
     mButtons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
@@ -106,6 +107,7 @@ void GotoDialog::onTextChanged(const QString & text)
 {
     QPushButton* okButton = mButtons->button(QDialogButtonBox::Ok);
     const QString trimmed = text.trimmed();
+    mStatusLabel->setToolTip(QString());
 
     if(!DbgIsDebugging())
     {
@@ -150,6 +152,12 @@ void GotoDialog::onTextChanged(const QString & text)
                         : QStringLiteral("%1+0x%2").arg(sym.name, ToHexString(sym.offset));
         if(!sym.isPltStub && !sym.moduleName.isEmpty())
             label = QStringLiteral("%1.%2").arg(sym.moduleName, label);
+        constexpr int kMaxStatusLabelChars = 96;
+        if(label.size() > kMaxStatusLabelChars)
+        {
+            mStatusLabel->setToolTip(label);
+            label = label.left(kMaxStatusLabelChars - 3) + QStringLiteral("...");
+        }
         detail += QStringLiteral(" (%1)").arg(label.toHtmlEscaped());
     }
     else
