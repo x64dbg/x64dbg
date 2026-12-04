@@ -189,6 +189,7 @@ QDarkApplication::QDarkApplication(int & argc, char** argv)
     Config()->Colors["MemoryMapSectionTextColor"] = accent;
 
     Config()->Colors["SymbolLoadedTextColor"] = jump;
+    Config()->Colors["SearchListViewHighlightColor"] = ret;
 
     // Instruction colors shared by all cross-platform data views.
     const QColor& comment = disabled;

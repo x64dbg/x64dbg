@@ -270,6 +270,7 @@ void CPUStack::onModify()
     const duint newValue = editDialog.getVal();
     mMemPage->write(&newValue, static_cast<dsint>(alignedRva), sizeof(duint));
     mCommentCache.clear();
+    reloadData();
     GuiUpdateAllViews();
 }
 

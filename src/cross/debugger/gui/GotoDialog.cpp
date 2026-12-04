@@ -52,6 +52,11 @@ void GotoDialog::setInitialExpression(const QString & expression)
     mEdit->setText(expression);
 }
 
+void GotoDialog::refresh()
+{
+    onTextChanged(mEdit->text());
+}
+
 void GotoDialog::showEvent(QShowEvent* event)
 {
     QDialog::showEvent(event);
@@ -155,7 +160,7 @@ void GotoDialog::onTextChanged(const QString & text)
         constexpr int kMaxStatusLabelChars = 96;
         if(label.size() > kMaxStatusLabelChars)
         {
-            mStatusLabel->setToolTip(label);
+            mStatusLabel->setToolTip(QStringLiteral("<p>%1</p>").arg(label.toHtmlEscaped()));
             label = label.left(kMaxStatusLabelChars - 3) + QStringLiteral("...");
         }
         detail += QStringLiteral(" (%1)").arg(label.toHtmlEscaped());

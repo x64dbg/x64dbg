@@ -1126,10 +1126,18 @@ TEST_CASE("Canonical aliases prefer public weak names over __libc_* globals and 
     //    - "Foo::operator()(int)" -> _ZN3FooclEi
     //    - "Signal<void (int)>::Emit(int)" -> _ZN6SignalIFviEE4EmitEi
     //    - "transaction clone for foo()" -> _ZGTt3foov
+    //    - "decltype(auto) decl_auto<int>(int)" -> _Z9decl_autoIiEDcT_
+    //    - "decltype(nullptr) decl_null<int>(int)" -> _Z9decl_nullIiEDnT_
+    //    - "decltype ({parm#1}+{parm#2}) decl_add<int, long>(int, long)" -> _Z8decl_addIilEDtplfp_fp0_ET_T0_
+    //    - "Foo::operator<<(int)" -> _ZN3FoolsEi
     addSym("_Z3barIiEN12_GLOBAL__N_11SET_", 0x1200, 0x10, STB_GLOBAL);
     addSym("_ZN3FooclEi", 0x1220, 0x10, STB_GLOBAL);
     addSym("_ZN6SignalIFviEE4EmitEi", 0x1240, 0x10, STB_GLOBAL);
     addSym("_ZGTt3foov", 0x1260, 0x10, STB_GLOBAL);
+    addSym("_Z9decl_autoIiEDcT_", 0x1280, 0x10, STB_GLOBAL);
+    addSym("_Z9decl_nullIiEDnT_", 0x12A0, 0x10, STB_GLOBAL);
+    addSym("_Z8decl_addIilEDtplfp_fp0_ET_T0_", 0x12C0, 0x10, STB_GLOBAL);
+    addSym("_ZN3FoolsEi", 0x12E0, 0x10, STB_GLOBAL);
 
     std::vector<std::byte> bytes(sizeof(Elf64_Ehdr) + sizeof(Elf64_Phdr));
     Elf64_Phdr load{};
@@ -1230,6 +1238,25 @@ TEST_CASE("Canonical aliases prefer public weak names over __libc_* globals and 
     // Special libiberty prefix ("transaction clone for ") must not falsely match "foo()".
     REQUIRE(table.FindByName("foo()") == nullptr);
     REQUIRE(table.FindByName("transaction clone for foo()") != nullptr);
+
+    // decltype(auto) and decltype(nullptr) return types round-trip cleanly via exact demangled match.
+    const ElfSymbol* declAutoSym = table.FindByName(DemangleSymbol("_Z9decl_autoIiEDcT_"));
+    REQUIRE(declAutoSym != nullptr);
+    REQUIRE(declAutoSym->vaddr == 0x1280);
+
+    const ElfSymbol* declNullSym = table.FindByName(DemangleSymbol("_Z9decl_nullIiEDnT_"));
+    REQUIRE(declNullSym != nullptr);
+    REQUIRE(declNullSym->vaddr == 0x12A0);
+
+    const ElfSymbol* declAddSym = table.FindByName(DemangleSymbol("_Z8decl_addIilEDtplfp_fp0_ET_T0_"));
+    REQUIRE(declAddSym != nullptr);
+    REQUIRE(declAddSym->vaddr == 0x12C0);
+
+    // Comparison/shift operator stem and full signature matching.
+    const ElfSymbol* opShiftSym = table.FindByName("Foo::operator<<(int)");
+    REQUIRE(opShiftSym != nullptr);
+    REQUIRE(opShiftSym->vaddr == 0x12E0);
+    REQUIRE(table.FindByName("Foo::operator<<") == opShiftSym);
 
     // Also verify real targets: "(anonymous namespace)::sym_static_local" and "sym_ns::AbiTaggedFunc" stem lookups.
     const auto targetImg = ParseBytes(ReadFileBytes(FIXTURE("symbols_target")), ElfImage::Parts::HeadersSectionsAndSymbols);
@@ -1964,9 +1991,6 @@ TEST_CASE("ElfImageCache loads separate debuginfo via build-id, debuginfod cache
         REQUIRE(loaded[0].image->Symbols().FindByName("(anonymous namespace)::sym_static_local(int)") != nullptr);
         REQUIRE(loaded[0].image->Symbols().FindByName("puts", ElfSymbolKind::PltStub) != nullptr);
         REQUIRE(loaded[0].image->Symbols().FindByName("puts", ElfSymbolKind::Import) != nullptr);
-        // Unresolved R_X86_64_IRELATIVE IFUNC GOT/IPLT entries are restored after separate .symtab merge.
-        REQUIRE(loaded[0].image->Symbols().FindByName("sym_ifunc_call", ElfSymbolKind::Import) != nullptr);
-        REQUIRE(loaded[0].image->Symbols().FindByName("sym_ifunc_call", ElfSymbolKind::PltStub) != nullptr);
 
         // Cache hit preserves enriched image even after the separate .debug file is deleted from disk.
         fs::remove(targetCopy);

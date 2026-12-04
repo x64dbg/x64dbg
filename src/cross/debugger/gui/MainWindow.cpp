@@ -21,6 +21,7 @@
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStyle>
+#include <QTextCursor>
 #include <QThread>
 #include <QTime>
 #include <QTimeZone>
@@ -61,13 +62,15 @@ MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
     setWindowIcon(DIcon("bug"));
     resize(1200, 800);
 
-    mAdapter = new DbgAdapter(this);
+    // Reparent mAdapter after child views are created so Qt destroys views before mAdapter.
+    mAdapter = new DbgAdapter();
     Bridge::getBridge()->setDebugState(stopped);
 
     setupActions();
     setupToolBar();
     setupTabs();
     setupMenus();
+    mAdapter->setParent(this);
 
     connect(mAdapter, &DbgAdapter::processCreated, this, &MainWindow::onProcessCreated, Qt::QueuedConnection);
     connect(mAdapter, &DbgAdapter::processExited, this, &MainWindow::onProcessExited, Qt::QueuedConnection);
@@ -804,7 +807,13 @@ void MainWindow::onEngineError(const QString & error)
 
 void MainWindow::onLogMessage(const QString & msg)
 {
-    mLog->append(msg);
+    QTextCursor cursor = mLog->textCursor();
+    cursor.movePosition(QTextCursor::End);
+    if(!mLog->document()->isEmpty())
+        cursor.insertBlock();
+    cursor.insertText(msg);
+    mLog->setTextCursor(cursor);
+    mLog->ensureCursorVisible();
 }
 
 void MainWindow::onPause()
@@ -1026,6 +1035,8 @@ void MainWindow::onSymbolsUpdated()
     mRegisters->reload();
     mBreakpointsView->refreshDisassembly();
     mSymbolView->onSymbolsUpdated();
+    if(mGotoDialog && mGotoDialog->isVisible())
+        mGotoDialog->refresh();
 }
 
 void MainWindow::onStopped(const duint rip, const QString & reason)

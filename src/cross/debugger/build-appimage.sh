@@ -63,15 +63,21 @@ linuxdeploy --appdir "$APPDIR" \
     --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/x64dbg.png" \
     --executable "$APPDIR/usr/bin/debugger"
 
-# Step 2: Bundle wayland-graphics-integration-client (not deployed by linuxdeploy-plugin-qt)
-if [ -n "$WAYLAND_PLATFORMS" ] && [ -d "$QT_PLUGINS_DIR/wayland-graphics-integration-client" ]; then
-    mkdir -p "$APPDIR/usr/plugins/wayland-graphics-integration-client"
-    for so in "$QT_PLUGINS_DIR/wayland-graphics-integration-client/"*.so; do
-        [ -f "$so" ] || continue
-        dst="$APPDIR/usr/plugins/wayland-graphics-integration-client/$(basename "$so")"
-        cp -a "$so" "$dst"
-        if command -v patchelf >/dev/null 2>&1; then
-            patchelf --set-rpath '$ORIGIN/../../lib:$ORIGIN' "$dst"
+# Step 2: Bundle Wayland graphics integration and any extra decoration plugins (e.g. QAdwaitaDecorations)
+if [ -n "$WAYLAND_PLATFORMS" ]; then
+    for subdir in wayland-graphics-integration-client wayland-decoration-client; do
+        if [ -d "$QT_PLUGINS_DIR/$subdir" ]; then
+            mkdir -p "$APPDIR/usr/plugins/$subdir"
+            for so in "$QT_PLUGINS_DIR/$subdir/"*.so; do
+                [ -f "$so" ] || continue
+                dst="$APPDIR/usr/plugins/$subdir/$(basename "$so")"
+                if [ ! -f "$dst" ]; then
+                    cp -a "$so" "$dst"
+                fi
+                if command -v patchelf >/dev/null 2>&1; then
+                    patchelf --set-rpath '$ORIGIN/../../lib:$ORIGIN' "$dst"
+                fi
+            done
         fi
     done
 fi
@@ -79,7 +85,7 @@ fi
 # Step 3: Exclude libwayland-* so Wayland sessions use one consistent host Wayland stack
 rm -f "$APPDIR"/usr/lib/libwayland-*.so*
 
-# Step 4: Wrap AppRun to isolate host Qt plugin env vars and default GNOME Wayland to XWayland
+# Step 4: Wrap AppRun to isolate host Qt plugin env vars and select bundled Wayland decorations
 rm -f "$APPDIR/AppRun"
 cat > "$APPDIR/AppRun" << 'EOF'
 #!/bin/sh
@@ -96,19 +102,40 @@ if [ -d "$HERE/apprun-hooks" ]; then
     done
 fi
 
-# Distro-set QT_WAYLAND_DECORATION (e.g. "adwaita"/"gnome") points to host plugins
-# not present inside the AppImage, causing Qt to fall back to no decorations.
-if [ -n "$QT_WAYLAND_DECORATION" ] && [ "$QT_WAYLAND_DECORATION" != "bradient" ]; then
-    export QT_WAYLAND_DECORATION=bradient
+# Use bundled QAdwaitaDecorations on GNOME Wayland when available (crisp native
+# Wayland HiDPI + GNOME titlebar/shadows), and sanitize distro-set QT_WAYLAND_DECORATION
+# values that point to host plugins not present inside the AppImage.
+HAS_ADWAITA=0
+if [ -f "$HERE/usr/plugins/wayland-decoration-client/libqadwaitadecorations.so" ]; then
+    HAS_ADWAITA=1
 fi
 
-# GNOME Wayland (Mutter) refuses server-side decorations. Default to XWayland (xcb)
-# when available so Ubuntu/Fedora GNOME users get native titlebars, borders, and
-# shadows automatically, while KDE/Hyprland/Sway stay on native Wayland.
-if [ -z "$QT_QPA_PLATFORM" ] && [ "$XDG_SESSION_TYPE" = "wayland" ] && [ -n "$DISPLAY" ]; then
-    case "${XDG_CURRENT_DESKTOP}:${XDG_SESSION_DESKTOP}" in
-        *GNOME*|*gnome*) export QT_QPA_PLATFORM=xcb ;;
-    esac
+if [ "$XDG_SESSION_TYPE" = "wayland" ] || [ -n "$WAYLAND_DISPLAY" ]; then
+    if [ -z "$QT_WAYLAND_DECORATION" ]; then
+        case "${XDG_CURRENT_DESKTOP}:${XDG_SESSION_DESKTOP}" in
+            *GNOME*|*gnome*)
+                if [ "$HAS_ADWAITA" = "1" ]; then
+                    export QT_WAYLAND_DECORATION=adwaita
+                fi
+                ;;
+        esac
+    else
+        case "$QT_WAYLAND_DECORATION" in
+            bradient) ;;
+            adwaita|gnome)
+                if [ "$HAS_ADWAITA" != "1" ]; then
+                    export QT_WAYLAND_DECORATION=bradient
+                fi
+                ;;
+            *)
+                if [ "$HAS_ADWAITA" = "1" ]; then
+                    export QT_WAYLAND_DECORATION=adwaita
+                else
+                    export QT_WAYLAND_DECORATION=bradient
+                fi
+                ;;
+        esac
+    fi
 fi
 
 exec "$HERE/usr/bin/debugger" "$@"

@@ -3,7 +3,6 @@
 #include <ElfBug/process/TraceeMemory.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 #include <algorithm>
 #include <array>
@@ -15,13 +14,6 @@
 #include <optional>
 #include <string_view>
 #include <utility>
-
-#if defined(__linux__) && defined(SYS_openat2) && __has_include(<linux/openat2.h>)
-#include <linux/openat2.h>
-#define ELFBUG_HAVE_OPENAT2 1
-#else
-#define ELFBUG_HAVE_OPENAT2 0
-#endif
 
 namespace ElfBug
 {
@@ -146,78 +138,32 @@ namespace ElfBug
             return {};
         }
 
-        bool isTraceeRootDistinct(const pid_t pid)
-        {
-            if(pid <= 0 || pid == getpid())
-                return false;
-            struct stat traceeRoot = {};
-            struct stat hostRoot = {};
-            if(stat(procfs::Path(pid, "root").c_str(), &traceeRoot) != 0 || stat("/", &hostRoot) != 0)
-                return false;
-            if(traceeRoot.st_dev != hostRoot.st_dev || traceeRoot.st_ino != hostRoot.st_ino)
-                return true;
-            struct stat traceeMnt = {};
-            struct stat hostMnt = {};
-            if(stat(procfs::Path(pid, "ns/mnt").c_str(), &traceeMnt) == 0 &&
-                    stat("/proc/self/ns/mnt", &hostMnt) == 0 &&
-                    (traceeMnt.st_dev != hostMnt.st_dev || traceeMnt.st_ino != hostMnt.st_ino))
-                return true;
-            return false;
-        }
-
-        int openInTraceeRoot(const pid_t pid, const std::string & path)
-        {
-            if(pid <= 0 || !path.starts_with('/'))
-                return -1;
-#if ELFBUG_HAVE_OPENAT2
-            const ScopedFd rootFd(open(procfs::Path(pid, "root").c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
-            if(rootFd.fd != -1)
-            {
-                const char* rel = path.c_str();
-                while(*rel == '/')
-                    ++rel;
-                if(*rel == '\0')
-                    return -1;
-                struct open_how how {};
-                how.flags = static_cast<uint64_t>(kOpenFlags);
-                how.resolve = RESOLVE_IN_ROOT;
-                const long fd = syscall(SYS_openat2, rootFd.fd, rel, &how, sizeof(how));
-                if(fd >= 0)
-                    return static_cast<int>(fd);
-                if(errno != ENOSYS && errno != EPERM)
-                    return -1;
-            }
-#endif
-            return open((procfs::Path(pid, "root") + path).c_str(), kOpenFlags);
-        }
-
         struct DebugCandidate
         {
             std::string path;
-            bool inTraceeRoot = false;
+            bool tryTraceeRoot = false;
         };
 
-        void addCandidate(std::vector<DebugCandidate> & out, const std::string & path,
-                          const bool tryTraceeRoot, const bool distinctRoot)
+        void addCandidate(std::vector<DebugCandidate> & out, std::string path, const bool tryTraceeRoot)
         {
-            auto pushUnique = [&](const bool inRoot)
+            const bool duplicate = std::any_of(out.begin(), out.end(), [&](const DebugCandidate & item)
             {
-                const bool duplicate = std::any_of(out.begin(), out.end(), [&](const DebugCandidate & item)
-                {
-                    return item.path == path && item.inTraceeRoot == inRoot;
-                });
-                if(!duplicate)
-                    out.push_back({path, inRoot});
-            };
-            if(tryTraceeRoot && distinctRoot)
-                pushUnique(true);
-            pushUnique(false);
+                return item.path == path && item.tryTraceeRoot == tryTraceeRoot;
+            });
+            if(!duplicate)
+                out.push_back({std::move(path), tryTraceeRoot});
         }
 
         int openCandidateFd(const pid_t pid, const DebugCandidate & candidate)
         {
-            if(candidate.inTraceeRoot)
-                return openInTraceeRoot(pid, candidate.path);
+            if(candidate.tryTraceeRoot && pid > 0 && pid != getpid() && candidate.path.starts_with('/'))
+            {
+                const int fd = open((procfs::Path(pid, "root") + candidate.path).c_str(), kOpenFlags);
+                if(fd != -1)
+                    return fd;
+                if(errno != ENOENT && errno != EACCES && errno != EPERM && errno != ENOTDIR && errno != ENAMETOOLONG)
+                    return -1;
+            }
             return open(candidate.path.c_str(), kOpenFlags);
         }
 
@@ -241,8 +187,6 @@ namespace ElfBug
                                    const struct stat* mainStat,
                                    ElfImage & image)
         {
-            const bool distinctRoot = isTraceeRootDistinct(pid);
-
             // 1. Build-ID lookup: /usr/lib/debug/.build-id/<xx>/<rest>.debug and local debuginfod cache.
             const std::string & buildId = image.BuildId();
             if(buildId.size() >= 4)
@@ -252,10 +196,10 @@ namespace ElfBug
                 {
                     const std::string_view prefix(buildId.data(), 2);
                     const std::string rest = buildId.substr(2) + ".debug";
-                    addCandidate(candidates, joinPath(joinPath(joinPath(debugRoot, ".build-id"), prefix), rest), true, distinctRoot);
+                    addCandidate(candidates, joinPath(joinPath(joinPath(debugRoot, ".build-id"), prefix), rest), true);
                 }
                 if(!debuginfodCacheDir.empty())
-                    addCandidate(candidates, joinPath(joinPath(debuginfodCacheDir, buildId), "debuginfo"), false, distinctRoot);
+                    addCandidate(candidates, joinPath(joinPath(debuginfodCacheDir, buildId), "debuginfo"), false);
 
                 for(const auto & candidate : candidates)
                 {
@@ -283,13 +227,13 @@ namespace ElfBug
                                              : std::string_view(request.path.data(), slash);
 
                 std::vector<DebugCandidate> candidates;
-                addCandidate(candidates, joinPath(dir, link.filename), true, distinctRoot);
-                addCandidate(candidates, joinPath(joinPath(dir, ".debug"), link.filename), true, distinctRoot);
+                addCandidate(candidates, joinPath(dir, link.filename), true);
+                addCandidate(candidates, joinPath(joinPath(dir, ".debug"), link.filename), true);
                 if(!debugRoot.empty())
                 {
                     const std::string_view relDir = dir.size() > 1 ? dir.substr(1) : std::string_view{};
                     const std::string dbgDir = relDir.empty() ? debugRoot : joinPath(debugRoot, relDir);
-                    addCandidate(candidates, joinPath(dbgDir, link.filename), true, distinctRoot);
+                    addCandidate(candidates, joinPath(dbgDir, link.filename), true);
                 }
 
                 for(const auto & candidate : candidates)

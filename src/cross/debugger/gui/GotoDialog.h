@@ -17,6 +17,7 @@ public:
     ~GotoDialog() override;
 
     void setInitialExpression(const QString & expression);
+    void refresh();
     [[nodiscard]] duint address() const { return mAddress; }
 
 protected:

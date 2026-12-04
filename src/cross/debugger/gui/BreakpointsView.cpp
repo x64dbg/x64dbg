@@ -18,6 +18,19 @@ namespace
             return BreakpointsView::tr("Disabled");
         return bp.singleshot ? BreakpointsView::tr("One-time") : BreakpointsView::tr("Enabled");
     }
+
+    QString formatModuleLabel(const duint address, const QString & module)
+    {
+        char label[MAX_LABEL_SIZE] = "";
+        if(DbgGetLabelAt(address, SEG_DEFAULT, label) && label[0] != '\0')
+        {
+            const QString labelStr = QString::fromUtf8(label);
+            if(!module.isEmpty() && !labelStr.startsWith(QLatin1String("JMP.&")))
+                return QStringLiteral("<%1.%2>").arg(module, labelStr);
+            return QStringLiteral("<%1>").arg(labelStr);
+        }
+        return module;
+    }
 }
 
 BreakpointsView::BreakpointsView(Architecture* architecture, DbgAdapter* adapter, QWidget* parent)
@@ -343,7 +356,7 @@ void BreakpointsView::onBreakpointsUpdated(const QVector<DbgBreakpointInfo> & br
             const QString disasmText = disassembleAt(entry.bp.address, mRichDisasm[i]);
             setCellContent(row, ColType, QString(), static_cast<duint>(entry.type));
             setCellContent(row, ColAddress, ToPtrString(entry.bp.address), row);
-            setCellContent(row, ColModule, entry.bp.module);
+            setCellContent(row, ColModule, formatModuleLabel(entry.bp.address, entry.bp.module));
             setCellContent(row, ColState, stateText(entry.bp));
             setCellContent(row, ColDisasm, disasmText);
             setCellContent(row, ColHits, QString::number(entry.bp.hitCount));
@@ -625,13 +638,15 @@ void BreakpointsView::refreshDisassembly()
         if(!isValidBp(r))
             continue;
         const size_t idx = rowEntryIndex(r);
+        const DbgBreakpointInfo & bp = mRows.at(idx).bp;
         RichTextPainter::List rich;
-        const QString text = disassembleAt(mRows.at(idx).bp.address, rich);
+        const QString text = disassembleAt(bp.address, rich);
         mRichDisasm[idx] = std::move(rich);
+        setCellContent(r, ColModule, formatModuleLabel(bp.address, bp.module));
         setCellContent(r, ColDisasm, text);
     }
     reloadData();
-    if(mSort.column == ColDisasm)
+    if(mSort.column == ColDisasm || mSort.column == ColModule)
     {
         if(mHasSelectedBp)
             onSortChanged();

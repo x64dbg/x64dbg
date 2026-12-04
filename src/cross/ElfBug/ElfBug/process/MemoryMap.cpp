@@ -718,6 +718,8 @@ namespace ElfBug
                         {
                             if(moduleSearchRank(mod) != rank || !moduleMatchesName(mod, modPart, caseInsensitive))
                                 continue;
+                            if(caseInsensitive && moduleMatchesName(mod, modPart, false))
+                                continue;
                             if(const auto resolved = lookupSymbolInModule(mod, query))
                                 return resolved;
                         }
@@ -771,7 +773,19 @@ namespace ElfBug
                 return a.rank < b.rank;
             });
 
+            std::vector<PrefixMatch> uniqueCandidates;
+            uniqueCandidates.reserve(candidates.size());
             for(const auto & match : candidates)
+            {
+                const bool seen = std::any_of(uniqueCandidates.begin(), uniqueCandidates.end(), [&](const PrefixMatch & prev)
+                {
+                    return prev.mod == match.mod && prev.len == match.len;
+                });
+                if(!seen)
+                    uniqueCandidates.push_back(match);
+            }
+
+            for(const auto & match : uniqueCandidates)
             {
                 const std::string_view symPart = trimWhitespace(trimmed.substr(match.len + 1));
                 if(const auto resolved = lookupSymbolInModule(*match.mod, parseSymbolQuery(symPart)))

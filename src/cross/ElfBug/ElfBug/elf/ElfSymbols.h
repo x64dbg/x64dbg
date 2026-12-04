@@ -96,14 +96,6 @@ namespace ElfBug
                 std::optional<ElfSymbolKind> requiredKind = std::nullopt) const;
 
     private:
-        struct PendingIrelative
-        {
-            uint64_t gotVaddr = 0;
-            uint64_t resolverVaddr = 0;
-            uint64_t pltVaddr = 0;
-            uint64_t pltSize = 0;
-        };
-
         struct Builder;
         void finalize();
 
@@ -111,7 +103,6 @@ namespace ElfBug
         // One canonical index into mSymbols per unique vaddr, strictly sorted by vaddr.
         std::vector<uint32_t> mCanonical;
         std::string mNames;
-        std::vector<PendingIrelative> mPendingIrelatives;
         bool mHasSymtab = false;
     };
 }

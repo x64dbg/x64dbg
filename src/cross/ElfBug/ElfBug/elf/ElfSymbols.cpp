@@ -216,6 +216,30 @@ namespace ElfBug
             });
         }
 
+        bool isTokenBoundary(const std::string_view text, const size_t pos)
+        {
+            return pos == 0 || text[pos - 1] == ' ' ||
+                   (pos >= 2 && text[pos - 2] == ':' && text[pos - 1] == ':');
+        }
+
+        // If text[pos..] begins with "operator" followed by a non-identifier char, returns the index
+        // after any immediately following '<', '>', '=' comparison punctuation (or npos if not an operator).
+        size_t skipOperatorPunctuation(const std::string_view text, const size_t pos)
+        {
+            if(!isTokenBoundary(text, pos) || !text.substr(pos).starts_with("operator"))
+                return std::string_view::npos;
+            const size_t afterOp = pos + 8;
+            if(afterOp >= text.size())
+                return std::string_view::npos;
+            const char next = text[afterOp];
+            if(std::isalnum(static_cast<unsigned char>(next)) || next == '_')
+                return std::string_view::npos;
+            size_t skip = afterOp;
+            while(skip < text.size() && (text[skip] == '<' || text[skip] == '>' || text[skip] == '='))
+                ++skip;
+            return skip;
+        }
+
         // Strips a leading return type from a demangled template function signature, e.g.
         // "long ns::Fn<int>(int)" -> "ns::Fn<int>(int)", while preserving thunks and operators.
         std::string_view stripReturnType(const std::string_view demangled)
@@ -239,25 +263,11 @@ namespace ElfBug
                 }
                 if(angleDepth == 0 && !inOperatorName)
                 {
-                    const bool atTokenBoundary = i == 0 || demangled[i - 1] == ' ' ||
-                                                 (i >= 2 && demangled[i - 2] == ':' && demangled[i - 1] == ':');
-                    if(atTokenBoundary && demangled.substr(i).starts_with("operator"))
+                    if(const size_t skip = skipOperatorPunctuation(demangled, i); skip != std::string_view::npos)
                     {
-                        const size_t afterOp = i + 8;
-                        if(afterOp < demangled.size())
-                        {
-                            const char next = demangled[afterOp];
-                            if(!std::isalnum(static_cast<unsigned char>(next)) && next != '_')
-                            {
-                                inOperatorName = true;
-                                // Skip comparison operator punctuation so operator< / operator<< does not skew angleDepth.
-                                size_t skip = afterOp;
-                                while(skip < demangled.size() && (demangled[skip] == '<' || demangled[skip] == '>' || demangled[skip] == '='))
-                                    ++skip;
-                                i = skip - 1;
-                                continue;
-                            }
-                        }
+                        inOperatorName = true;
+                        i = skip - 1;
+                        continue;
                     }
                 }
 
@@ -298,7 +308,7 @@ namespace ElfBug
                 stem = stem.substr(colons + 2);
             if(stem.starts_with('~'))
                 stem.remove_prefix(1);
-            if(stem.empty() || stem.starts_with("operator"))
+            if(stem.empty() || stem.starts_with("operator") || stem == "decltype" || stem == "typeof")
                 return {};
             const bool pureIdent = std::all_of(stem.begin(), stem.end(), [](const char c)
             {
@@ -668,8 +678,6 @@ namespace ElfBug
 
         // Collect GOT slots from allocated SHT_RELA sections (.rela.plt, .rela.dyn, .rela.iplt).
         std::unordered_map<uint64_t, std::string> gotMap;
-        std::vector<PendingIrelative> pendingIrelatives;
-        std::unordered_map<uint64_t, size_t> pendingIrelByGot;
         for(const auto & shdr : shdrs)
         {
             if(shdr.sh_type != SHT_RELA || !(shdr.sh_flags & SHF_ALLOC) ||
@@ -705,16 +713,7 @@ namespace ElfBug
                 {
                     ownedName = builder.findCanonicalDefinedName(static_cast<uint64_t>(rela.r_addend));
                     if(ownedName.empty())
-                    {
-                        // Save unresolved IFUNC relocations so separate .debug .symtab merge can name them later.
-                        if(!builder.table.mHasSymtab)
-                        {
-                            const auto [it, inserted] = pendingIrelByGot.try_emplace(rela.r_offset, pendingIrelatives.size());
-                            if(inserted)
-                                pendingIrelatives.push_back({rela.r_offset, static_cast<uint64_t>(rela.r_addend), 0, 0});
-                        }
                         continue;
-                    }
                     symName = ownedName;
                 }
                 else
@@ -726,7 +725,7 @@ namespace ElfBug
         }
 
         // Synthesize PLT stubs by decoding RIP-relative indirect jumps in allocated .plt / .plt.sec / .plt.got / .iplt.
-        if(!gotMap.empty() || !pendingIrelByGot.empty())
+        if(!gotMap.empty())
         {
             ZydisDecoder decoder;
             ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
@@ -734,7 +733,8 @@ namespace ElfBug
             for(const auto & shdr : shdrs)
             {
                 if(shdr.sh_type == SHT_NOBITS || !(shdr.sh_flags & SHF_ALLOC) || !(shdr.sh_flags & SHF_EXECINSTR) ||
-                        shdr.sh_size == 0 || shdr.sh_size > kMaxPltBytes)
+                        shdr.sh_size == 0 || shdr.sh_size > kMaxPltBytes ||
+                        shdr.sh_addr > std::numeric_limits<uint64_t>::max() - shdr.sh_size)
                     continue;
                 const std::string_view name = sectionName(shdr, shstrtab);
                 if(name != ".plt" && name != ".plt.sec" && name != ".plt.got" && name != ".iplt")
@@ -773,8 +773,7 @@ namespace ElfBug
                     {
                         const uint64_t target = pc + instr.length + static_cast<uint64_t>(operands[0].mem.disp.value);
                         const auto gotIt = gotMap.find(target);
-                        const auto pendingIt = gotIt == gotMap.end() ? pendingIrelByGot.find(target) : pendingIrelByGot.end();
-                        if(gotIt != gotMap.end() || pendingIt != pendingIrelByGot.end())
+                        if(gotIt != gotMap.end())
                         {
                             const bool hasEndbr = prevWasEndbr64 && prevEnd == pc;
                             const uint64_t stubAddr = hasEndbr ? prevAddr : pc;
@@ -804,13 +803,7 @@ namespace ElfBug
                                 }
                             }
 
-                            if(gotIt != gotMap.end())
-                                builder.add(stubAddr, stubEnd - stubAddr, gotIt->second, ElfSymbolKind::PltStub, STB_GLOBAL, false, std::nullopt);
-                            else if(pendingIrelatives[pendingIt->second].pltSize == 0)
-                            {
-                                pendingIrelatives[pendingIt->second].pltVaddr = stubAddr;
-                                pendingIrelatives[pendingIt->second].pltSize = stubEnd - stubAddr;
-                            }
+                            builder.add(stubAddr, stubEnd - stubAddr, gotIt->second, ElfSymbolKind::PltStub, STB_GLOBAL, false, std::nullopt);
                         }
                     }
 
@@ -822,7 +815,6 @@ namespace ElfBug
             }
         }
 
-        builder.table.mPendingIrelatives = std::move(pendingIrelatives);
         builder.table.finalize();
         return std::move(builder.table);
     }
@@ -857,16 +849,6 @@ namespace ElfBug
         if(builder.ingestRawSymtab(raw, shdrs, true) == 0)
             return false;
 
-        for(const auto & pending : mPendingIrelatives)
-        {
-            const std::string name = builder.findCanonicalDefinedName(pending.resolverVaddr);
-            if(name.empty())
-                continue;
-            builder.add(pending.gotVaddr, sizeof(uint64_t), name, ElfSymbolKind::Import, STB_GLOBAL, false, std::nullopt);
-            if(pending.pltSize > 0)
-                builder.add(pending.pltVaddr, pending.pltSize, name, ElfSymbolKind::PltStub, STB_GLOBAL, false, std::nullopt);
-        }
-
         builder.table.mHasSymtab = true;
         builder.table.finalize();
         *this = std::move(builder.table);
@@ -883,9 +865,22 @@ namespace ElfBug
         if(dynamicSize < sizeof(Elf64_Dyn) || dynamicSize > kMaxDynamicBytes)
             return {};
 
-        const auto dynLoc = inMemory
-                            ? std::optional<uint64_t>(bias + dynamicVaddr)
-                            : vaddrToFileOffset(dynamicVaddr, segments);
+        std::optional<uint64_t> dynLoc;
+        if(inMemory)
+        {
+            if(dynamicVaddr > std::numeric_limits<uint64_t>::max() - dynamicSize)
+                return {};
+            const uint64_t dynEnd = dynamicVaddr + dynamicSize;
+            const bool mapped = std::any_of(segments.begin(), segments.end(), [&](const ElfSegment & seg)
+            {
+                return dynamicVaddr >= seg.vaddr && dynEnd <= seg.End();
+            });
+            if(!mapped)
+                return {};
+            dynLoc = bias + dynamicVaddr;
+        }
+        else
+            dynLoc = vaddrToFileOffset(dynamicVaddr, segments);
         if(!dynLoc)
             return {};
 
@@ -1174,10 +1169,7 @@ namespace ElfBug
             {
                 ownedName = builder.findCanonicalDefinedName(static_cast<uint64_t>(rela.r_addend));
                 if(ownedName.empty())
-                {
-                    builder.table.mPendingIrelatives.push_back({rela.r_offset, static_cast<uint64_t>(rela.r_addend), 0, 0});
                     continue;
-                }
                 symName = ownedName;
             }
             else
@@ -1291,6 +1283,14 @@ namespace ElfBug
                 {
                     i += kAnonNs.size() - 1;
                     continue;
+                }
+                if(angleDepth == 0)
+                {
+                    if(const size_t skip = skipOperatorPunctuation(query, i); skip != std::string_view::npos)
+                    {
+                        i = skip - 1;
+                        continue;
+                    }
                 }
                 const char c = query[i];
                 if(c == '<')

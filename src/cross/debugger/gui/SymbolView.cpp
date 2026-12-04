@@ -63,7 +63,7 @@ namespace
 
     void stopSearchTimers(SearchListView* view)
     {
-        for(auto* timer : view->findChildren<QTimer*>())
+        for(auto* timer : view->findChildren<QTimer*>(QString(), Qt::FindDirectChildrenOnly))
             timer->stop();
     }
 
@@ -595,8 +595,9 @@ void SymbolView::refreshModules()
     std::vector<ElfBugModuleInfo> modules = mAdapter->moduleList();
     if(modulesEqual(modules, mModules))
     {
-        if(undecorateChanged)
-            loadSymbolsForSelection(false);
+        const bool selectionChanged = selectedModuleBases() != mLoadedBases;
+        if(undecorateChanged || selectionChanged)
+            loadSymbolsForSelection(selectionChanged);
         else
         {
             mModuleList->mCurList->reloadData();
@@ -734,14 +735,23 @@ void SymbolView::loadSymbolsForSelection(const bool clearUnlockedFilter)
         symTable->setCellContent(i, ColSymName, name);
         symTable->setCellContent(i, ColSymDecorated, decorated);
     }
+    symTable->reloadData();
     symTable->setSingleSelection(0);
     symTable->setTableOffset(0);
-    symTable->reloadData();
+    symTable->updateViewport();
 
+    auto* searchBox = mSymbolList->findChild<QLineEdit*>();
+    const bool hasFilterText = searchBox && !searchBox->text().isEmpty();
     if(clearUnlockedFilter && !mSymbolList->isSearchBoxLocked())
         mSymbolList->clearFilter();
-    else if(mSymbolList->mCurList == mSymbolList->stdSearchList())
+    else if(mSymbolList->mCurList == mSymbolList->stdSearchList() || hasFilterText)
+    {
         mSymbolList->refreshSearchList();
+        StdTable* searchTable = mSymbolList->stdSearchList();
+        searchTable->setSingleSelection(0);
+        searchTable->setTableOffset(0);
+        searchTable->updateViewport();
+    }
 
     setUpdatesEnabled(true);
 }
