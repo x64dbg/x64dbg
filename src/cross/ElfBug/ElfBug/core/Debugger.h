@@ -106,9 +106,9 @@ namespace ElfBug
 
         bool Attach(pid_t processId);
         void Start();
-        void Continue();
-        void StepInto();
-        void StepOver();
+        bool Continue();
+        bool StepInto();
+        bool StepOver();
         void Pause();
         bool Stop();
         bool Detach();

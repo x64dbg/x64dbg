@@ -681,11 +681,12 @@ void MainWindow::onContinue()
     }
     if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
     {
+        if(!mAdapter->run())
+            return;
         onLogMessage("[x64dbg] Resuming...");
         mRunning = true;
         Bridge::getBridge()->setDebugState(running);
         mDisassembly->reloadData();
-        mAdapter->run();
         statusBar()->showMessage(tr("Running"));
         updateSessionActions();
     }
@@ -788,10 +789,11 @@ void MainWindow::onStepInto()
 {
     if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
     {
+        if(!mAdapter->stepInto())
+            return;
         mRunning = true;
         Bridge::getBridge()->setDebugState(running);
         mDisassembly->reloadData();
-        mAdapter->stepInto();
         statusBar()->showMessage(tr("Running"));
         updateSessionActions();
     }
@@ -801,10 +803,11 @@ void MainWindow::onStepOver()
 {
     if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
     {
+        if(!mAdapter->stepOver())
+            return;
         mRunning = true;
         Bridge::getBridge()->setDebugState(running);
         mDisassembly->reloadData();
-        mAdapter->stepOver();
         statusBar()->showMessage(tr("Running"));
         updateSessionActions();
     }

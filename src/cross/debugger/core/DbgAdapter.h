@@ -89,9 +89,9 @@ public:
     bool detach();
     [[nodiscard]] static std::vector<ElfBugProcessInfo> enumProcesses();
     void start();
-    void run();
-    void stepInto();
-    void stepOver();
+    bool run();
+    bool stepInto();
+    bool stepOver();
     void pause();
     bool stop();
 

@@ -351,19 +351,19 @@ void DbgAdapter::start()
     ElfBugStart(mDebugger);
 }
 
-void DbgAdapter::run()
+bool DbgAdapter::run()
 {
-    ElfBugContinue(mDebugger);
+    return ElfBugContinue(mDebugger);
 }
 
-void DbgAdapter::stepInto()
+bool DbgAdapter::stepInto()
 {
-    ElfBugStepInto(mDebugger);
+    return ElfBugStepInto(mDebugger);
 }
 
-void DbgAdapter::stepOver()
+bool DbgAdapter::stepOver()
 {
-    ElfBugStepOver(mDebugger);
+    return ElfBugStepOver(mDebugger);
 }
 
 void DbgAdapter::pause()

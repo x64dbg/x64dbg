@@ -40,10 +40,20 @@ int main(int argc, char* argv[])
     QAccessible::installFactory(crossAccessibleInterfaceFactory);
 #endif
 
-    QCoreApplication::setApplicationName(QStringLiteral("x64dbg"));
-    QDarkApplication app(argc, argv);
+    char fallbackArg0[] = "x64dbg";
+    int qtArgc = 1;
+    char* qtArgv[] = {(argc > 0 && argv[0]) ? argv[0] : fallbackArg0, nullptr};
 
-    QStringList cliArgs = QCoreApplication::arguments().mid(1);
+    QCoreApplication::setApplicationName(QStringLiteral("x64dbg"));
+    QDarkApplication app(qtArgc, qtArgv);
+
+    QStringList cliArgs;
+    cliArgs.reserve(argc > 1 ? argc - 1 : 0);
+    for(int i = 1; i < argc; ++i)
+    {
+        if(argv[i])
+            cliArgs.append(QString::fromLocal8Bit(argv[i]));
+    }
     QString targetPath;
     QStringList targetArgs;
     if(!cliArgs.isEmpty())
