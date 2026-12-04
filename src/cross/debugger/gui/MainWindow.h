@@ -33,6 +33,7 @@ public:
     void openTarget(const QString & path, const QStringList & args = {});
 
 protected:
+    void showEvent(QShowEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 private slots:
@@ -49,6 +50,8 @@ private slots:
     void onToggleBreakpoint();
     void onGotoExpression();
     void onGotoOrigin();
+    void onReleaseNotes();
+    void onAbout();
     void onProcessCreated(duint entryPoint);
     void onProcessExited(int exitCode);
     void onProcessDetached();
@@ -76,6 +79,7 @@ private:
     void clearDebuggeeViews();
     void updateWindowTitle();
     void updateSessionActions();
+    void showReleaseNotes(duint cutoffEpoch);
     void showInCpu(QWidget* focus);
 
     DbgAdapter* mAdapter = nullptr;
@@ -113,4 +117,5 @@ private:
     // Terminating a process we only attached to is not ours to do by default.
     bool mAttachedSession = false;
     bool mRunning = false;
+    bool mFirstShow = true;
 };

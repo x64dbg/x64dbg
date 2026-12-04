@@ -6,6 +6,7 @@
 #include <QIcon>
 #include <QStandardPaths>
 #include <QTimer>
+#include <StringUtil.h>
 #include <cstdio>
 
 #include "core/SettingsStore.h"
@@ -32,7 +33,14 @@ int main(int argc, char* argv[])
     {
         if(cliArgs.first() == QLatin1String("-h") || cliArgs.first() == QLatin1String("--help"))
         {
-            std::printf("Usage: %s [--] [binary [args...]]\n", argc > 0 && argv[0] ? argv[0] : "x64dbg");
+            std::printf("Usage: %s [--help | --version] [--] [binary [args...]]\n",
+                        argc > 0 && argv[0] ? argv[0] : "x64dbg");
+            return 0;
+        }
+        if(cliArgs.first() == QLatin1String("-v") || cliArgs.first() == QLatin1String("--version"))
+        {
+            const QByteArray version = (ToDateString(GetCompileDate()) + ", " __TIME__).toUtf8();
+            std::printf("x64dbg (%s)\n", version.constData());
             return 0;
         }
         if(cliArgs.first() == QLatin1String("--"))

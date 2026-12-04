@@ -1,21 +1,31 @@
 #include "gui/MainWindow.h"
 
 #include <Bridge.h>
+#include <Gui/ReleaseNotesDialog.h>
 #include <Memory/MemoryPage.h>
 #include <MiscUtil.h>
 #include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QRegularExpression>
+#include <QShowEvent>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStyle>
 #include <QThread>
+#include <QTime>
+#include <QTimeZone>
 #include <QToolBar>
+#include <StringUtil.h>
 
 #include "core/LinuxArchitecture.h"
 #include "core/SettingsStore.h"
@@ -34,6 +44,11 @@ namespace
     constexpr int kRequestRetryMs = 10;
 
     LinuxArchitecture gArch;
+
+    qint64 utcStartOfDayEpoch(const QDate & date)
+    {
+        return QDateTime(date, QTime(0, 0), QTimeZone::utc()).toSecsSinceEpoch();
+    }
 }
 
 MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
@@ -86,6 +101,26 @@ MainWindow::~MainWindow()
 
     if(mRetiringThread && !mRetiringThread->wait(kDetachWaitMs))
         mAdapter->setParent(nullptr);
+}
+
+void MainWindow::showEvent(QShowEvent* event)
+{
+    QMainWindow::showEvent(event);
+    if(!mFirstShow)
+        return;
+    mFirstShow = false;
+#ifdef X64DBG_RELEASE
+    const qint64 compileEpoch = utcStartOfDayEpoch(GetCompileDate());
+    duint releaseNotesEpoch = 0;
+    BridgeSettingGetUint("Gui", "ReleaseNotesEpoch", &releaseNotesEpoch);
+    if(compileEpoch > 0 && releaseNotesEpoch < static_cast<duint>(compileEpoch))
+    {
+        showReleaseNotes(releaseNotesEpoch);
+        BridgeSettingSetUint("Gui", "ReleaseNotesPrevEpoch", releaseNotesEpoch);
+        BridgeSettingSetUint("Gui", "ReleaseNotesEpoch", static_cast<duint>(compileEpoch));
+        BridgeSettingFlush();
+    }
+#endif // X64DBG_RELEASE
 }
 
 void MainWindow::closeEvent(QCloseEvent* event)
@@ -352,15 +387,19 @@ void MainWindow::setupMenus()
     menuDebug->addSeparator();
     menuDebug->addAction(mActionToggleBp);
     mCpuTab->addAction(mActionToggleBp);
-    menuDebug->addSeparator();
-    menuDebug->addAction(mActionGotoExpression);
     mCpuTab->addAction(mActionGotoExpression);
-    menuDebug->addAction(mActionGotoOrigin);
     mDisassembly->addAction(mActionGotoOrigin);
 
     const auto menuOptions = menuBar()->addMenu(tr("&Options"));
     const auto actionPreferences = menuOptions->addAction(DIcon("settings"), tr("&Preferences"), this, &MainWindow::onPreferences);
     actionPreferences->setShortcut(ConfigShortcut("OptionsPreferences"));
+
+    const auto menuHelp = menuBar()->addMenu(tr("&Help"));
+    const auto actionAbout = menuHelp->addAction(DIcon("information"), tr("&About"), this, &MainWindow::onAbout);
+    actionAbout->setShortcut(ConfigShortcut("HelpAbout"));
+    menuHelp->addAction(DIcon("bug"), tr("&Release Notes"), this, &MainWindow::onReleaseNotes);
+    menuHelp->addAction(QApplication::style()->standardIcon(QStyle::SP_TitleBarMenuButton),
+                        tr("About &Qt"), this, [this] { QMessageBox::aboutQt(this); });
 }
 
 void MainWindow::setupToolBar()
@@ -641,6 +680,11 @@ void MainWindow::onPreferences()
 
 void MainWindow::onContinue()
 {
+    if(!mDebugThread && !mLastTargetPath.isEmpty())
+    {
+        onRestart();
+        return;
+    }
     if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
     {
         onLogMessage("[x64dbg] Resuming...");
@@ -713,11 +757,12 @@ void MainWindow::updateSessionActions()
     const bool active = hasSession && mAdapter && mAdapter->isActive();
     const bool paused = active && !mRunning;
     const bool running = active && mRunning;
+    const bool canRestart = !mLastTargetPath.isEmpty() && !mRetiringThread;
 
-    mActionRestart->setEnabled(!mLastTargetPath.isEmpty() && !mRetiringThread);
+    mActionRestart->setEnabled(canRestart);
     mActionClose->setEnabled(hasSession);
     mActionDetach->setEnabled(active);
-    mActionRun->setEnabled(paused);
+    mActionRun->setEnabled(paused || (!hasSession && canRestart));
     mActionPause->setEnabled(running);
     mActionStepInto->setEnabled(paused);
     mActionStepOver->setEnabled(paused);
@@ -793,12 +838,24 @@ void MainWindow::onGotoExpression()
     if(!mGotoDialog)
         mGotoDialog = new GotoDialog(this);
 
+    duint initialVa = 0;
     if(targetDump)
-        mGotoDialog->setWindowTitle(tr("Go to Expression - Dump"));
+    {
+        mGotoDialog->setWindowTitle(tr("Enter expression to follow in Dump..."));
+        initialVa = mHexDump->rvaToVa(mHexDump->getInitialSelection());
+    }
     else if(targetStack)
-        mGotoDialog->setWindowTitle(tr("Go to Expression - Stack"));
+    {
+        mGotoDialog->setWindowTitle(tr("Enter expression to follow in Stack..."));
+        initialVa = mStack->rvaToVa(mStack->getInitialSelection());
+    }
     else
-        mGotoDialog->setWindowTitle(tr("Go to Expression - Disassembly"));
+    {
+        mGotoDialog->setWindowTitle(tr("Enter expression to follow..."));
+        initialVa = mDisassembly->rvaToVa(mDisassembly->getInitialSelection());
+    }
+    if(initialVa != 0)
+        mGotoDialog->setInitialExpression(ToPtrString(initialVa));
 
     if(mGotoDialog->exec() != QDialog::Accepted || !mAdapter->isActive())
         return;
@@ -832,6 +889,94 @@ void MainWindow::onGotoOrigin()
 
     mDisassembly->gotoAddress(rip);
     showInCpu(mDisassembly);
+}
+
+void MainWindow::onReleaseNotes()
+{
+    duint cutoffEpoch = 0;
+    BridgeSettingGetUint("Gui", "ReleaseNotesPrevEpoch", &cutoffEpoch);
+    showReleaseNotes(cutoffEpoch);
+}
+
+void MainWindow::showReleaseNotes(const duint cutoffEpoch)
+{
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QStringList candidates =
+    {
+        QStringLiteral("%1/../release-notes.md").arg(appDir),
+        QStringLiteral("%1/../share/x64dbg/release-notes.md").arg(appDir),
+        QStringLiteral("%1/release-notes.md").arg(appDir),
+    };
+
+    QFile file;
+    for(const QString & path : candidates)
+    {
+        file.setFileName(path);
+        if(file.open(QIODevice::ReadOnly))
+            break;
+    }
+    if(!file.isOpen())
+    {
+        SimpleErrorBox(
+            this,
+            tr("Error"),
+            tr("Release notes are not available, see <a href=\"%1\">%2</a> for the latest updates.")
+            .arg(QStringLiteral("https://update.x64dbg.com"), QStringLiteral("update.x64dbg.com"))
+        );
+        return;
+    }
+
+    QString markdown = QString::fromUtf8(file.readAll());
+    file.close();
+
+    if(cutoffEpoch != 0)
+    {
+        static const QRegularExpression re(QStringLiteral(R"(<!-- *(\d\d\d\d.\d\d.\d\d) *-->)"));
+        auto it = re.globalMatch(markdown);
+        bool seenCutoff = false;
+        while(it.hasNext())
+        {
+            const QRegularExpressionMatch match = it.next();
+            const QDate matchDate = QDate::fromString(match.captured(1), QStringLiteral("yyyy.MM.dd"));
+            const qint64 matchEpoch = matchDate.isValid() ? utcStartOfDayEpoch(matchDate) : 0;
+            if(matchEpoch > 0 && static_cast<duint>(matchEpoch) <= cutoffEpoch && seenCutoff)
+            {
+                markdown = markdown.left(match.capturedStart(0));
+                break;
+            }
+            seenCutoff = true;
+        }
+    }
+
+    ReleaseNotesDialog dialog({}, this);
+    const int titleBarHeight = frameGeometry().height() - geometry().height();
+    QPoint position = frameGeometry().center() - dialog.frameGeometry().center();
+    position.setY(position.y() - titleBarHeight / 2);
+    dialog.move(position);
+    dialog.setMarkdown(markdown, QStringLiteral("https://github.com/x64dbg/x64dbg/issues/"));
+    dialog.setWindowIcon(DIcon("bug"));
+    dialog.exec();
+}
+
+void MainWindow::onAbout()
+{
+    const QString version = ToDateString(GetCompileDate()) + QStringLiteral(", " __TIME__);
+    const QString body = tr(
+                             "<p><b>Website:</b><br><a href=\"https://x64dbg.com\">https://x64dbg.com</a></p>"
+                             "<p><b>Version:</b><br>%1</p>"
+                             "<p><b>Icons:</b><br>"
+                             "<a href=\"https://p.yusukekamiyamane.com\">Yusuke Kamiyamane</a><br>"
+                             "<a href=\"https://github.com/mrfearless\">mrfearless</a></p>")
+                         .arg(version.toHtmlEscaped());
+
+    QMessageBox box(this);
+    box.setWindowTitle(tr("About x64dbg"));
+    box.setWindowIcon(DIcon("information"));
+    box.setIconPixmap(DIcon("bug").pixmap(128, 128));
+    box.setTextFormat(Qt::RichText);
+    box.setText(body);
+    box.setStandardButtons(QMessageBox::Ok);
+    box.exec();
 }
 
 void MainWindow::showInCpu(QWidget* focus)
