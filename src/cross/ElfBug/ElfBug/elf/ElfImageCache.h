@@ -35,11 +35,15 @@ namespace ElfBug
     class ElfImageCache
     {
     public:
+        explicit ElfImageCache(std::string debugRoot = "/usr/lib/debug");
+
         std::vector<ResolvedImage> Load(pid_t pid, uint64_t generation, const std::vector<ImageRequest> & requests);
         void Clear();
         [[nodiscard]] uint64_t Generation() const;
 
     private:
+        const std::string mDebugRoot;
+        const std::string mDebuginfodCacheDir;
         mutable std::mutex mMutex;
         std::map<ImageId, ResolvedImage> mImages;
         uint64_t mGeneration = 0;

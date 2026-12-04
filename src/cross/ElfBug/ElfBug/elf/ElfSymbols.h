@@ -72,8 +72,14 @@ namespace ElfBug
                                                bool inMemory);
 
         [[nodiscard]] bool Empty() const { return mSymbols.empty(); }
+        [[nodiscard]] bool HasSymtab() const { return mHasSymtab; }
         [[nodiscard]] size_t Count() const { return mSymbols.size(); }
         [[nodiscard]] const std::vector<ElfSymbol> & All() const { return mSymbols; }
+
+        // Merges SHT_SYMTAB symbols from a separate .debug file while preserving existing
+        // .dynsym version flags and synthetic PLT/GOT entries from the main image.
+        bool MergeSymtabFromSections(const ElfReader & read,
+                                     const std::vector<Elf64_Shdr> & shdrs);
 
         [[nodiscard]] std::string_view NameOf(const ElfSymbol & sym) const
         {
@@ -90,6 +96,14 @@ namespace ElfBug
                 std::optional<ElfSymbolKind> requiredKind = std::nullopt) const;
 
     private:
+        struct PendingIrelative
+        {
+            uint64_t gotVaddr = 0;
+            uint64_t resolverVaddr = 0;
+            uint64_t pltVaddr = 0;
+            uint64_t pltSize = 0;
+        };
+
         struct Builder;
         void finalize();
 
@@ -97,5 +111,7 @@ namespace ElfBug
         // One canonical index into mSymbols per unique vaddr, strictly sorted by vaddr.
         std::vector<uint32_t> mCanonical;
         std::string mNames;
+        std::vector<PendingIrelative> mPendingIrelatives;
+        bool mHasSymtab = false;
     };
 }

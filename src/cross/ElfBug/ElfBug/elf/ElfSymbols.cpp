@@ -421,7 +421,7 @@ namespace ElfBug
             return offset;
         }
 
-        void add(const uint64_t vaddr,
+        bool add(const uint64_t vaddr,
                  const uint64_t size,
                  const std::string_view name,
                  const ElfSymbolKind kind,
@@ -429,8 +429,8 @@ namespace ElfBug
                  const bool fromSymtab,
                  const std::optional<bool> hiddenVersion)
         {
-            if(name.empty() || table.mNames.size() + name.size() + 1 > kMaxStrtabBytes)
-                return;
+            if(name.empty())
+                return false;
 
             // Deduplicate identical (vaddr, name) entries, preserving authoritative .dynsym version flags.
             auto & bucket = byVaddr[vaddr];
@@ -463,8 +463,11 @@ namespace ElfBug
                     existing = candidate;
                 else if(existing.size == 0 && size != 0)
                     existing.size = size;
-                return;
+                return true;
             }
+
+            if(table.mNames.size() + name.size() + 1 > kMaxStrtabBytes)
+                return false;
 
             ElfSymbol sym;
             sym.vaddr = vaddr;
@@ -479,6 +482,56 @@ namespace ElfBug
             table.mSymbols.push_back(sym);
             hasKnownVersion.push_back(hiddenVersion.has_value());
             bucket.push_back(idx);
+            return true;
+        }
+
+        size_t ingestRawSymtab(const RawSymtab & raw,
+                               const std::vector<Elf64_Shdr> & shdrs,
+                               const bool fromSymtab)
+        {
+            size_t added = 0;
+            for(size_t i = 1; i < raw.syms.size(); ++i)
+            {
+                const Elf64_Sym & sym = raw.syms[i];
+                const unsigned char type = ELF64_ST_TYPE(sym.st_info);
+                if(type == STT_FILE || type == STT_SECTION || type == STT_TLS)
+                    continue;
+
+                uint32_t shndx = sym.st_shndx;
+                if(shndx == SHN_UNDEF)
+                    continue;
+                if(shndx == SHN_XINDEX)
+                {
+                    if(i >= raw.shndxExt.size())
+                        continue;
+                    shndx = raw.shndxExt[i];
+                }
+                else if(shndx >= SHN_LORESERVE)
+                    continue;
+
+                if(shndx == SHN_UNDEF || shndx >= shdrs.size())
+                    continue;
+                const Elf64_Shdr & sec = shdrs[shndx];
+                if(!(sec.sh_flags & SHF_ALLOC) || (sec.sh_flags & SHF_TLS))
+                    continue;
+
+                std::string_view name;
+                if(!readStringFromTable(raw.strtab, sym.st_name, name))
+                    continue;
+
+                std::optional<bool> hidden;
+                if(!fromSymtab && i < raw.versym.size())
+                {
+                    const uint16_t ver = raw.versym[i];
+                    const uint16_t verIdx = ver & kVersymIndexMask;
+                    hidden = (verIdx >= 2 && (ver & kVersymHidden) != 0);
+                }
+
+                if(add(sym.st_value, sym.st_size, name, symbolKindFromType(type),
+                        ELF64_ST_BIND(sym.st_info), fromSymtab, hidden))
+                    ++added;
+            }
+            return added;
         }
 
         // Canonical defined name at an exact vaddr (used for R_X86_64_IRELATIVE resolver naming).
@@ -581,56 +634,18 @@ namespace ElfBug
 
         std::unordered_map<size_t, RawSymtab> loadedSymtabs;
 
-        auto ingestSymtab = [&](const size_t symIndex, const bool fromSymtab)
+        auto ingestSymtab = [&](const size_t symIndex, const bool fromSymtab) -> bool
         {
             RawSymtab raw;
             if(!loadSectionSymtab(read, shdrs, symIndex, raw))
-                return;
+                return false;
 
-            for(size_t i = 1; i < raw.syms.size(); ++i)
-            {
-                const Elf64_Sym & sym = raw.syms[i];
-                const unsigned char type = ELF64_ST_TYPE(sym.st_info);
-                if(type == STT_FILE || type == STT_SECTION || type == STT_TLS)
-                    continue;
-
-                uint32_t shndx = sym.st_shndx;
-                if(shndx == SHN_UNDEF)
-                    continue;
-                if(shndx == SHN_XINDEX)
-                {
-                    if(i >= raw.shndxExt.size())
-                        continue;
-                    shndx = raw.shndxExt[i];
-                }
-                else if(shndx >= SHN_LORESERVE)
-                    continue;
-
-                if(shndx == SHN_UNDEF || shndx >= shdrs.size())
-                    continue;
-                const Elf64_Shdr & sec = shdrs[shndx];
-                if(!(sec.sh_flags & SHF_ALLOC) || (sec.sh_flags & SHF_TLS))
-                    continue;
-
-                std::string_view name;
-                if(!readStringFromTable(raw.strtab, sym.st_name, name))
-                    continue;
-
-                std::optional<bool> hidden;
-                if(!fromSymtab && i < raw.versym.size())
-                {
-                    const uint16_t ver = raw.versym[i];
-                    const uint16_t verIdx = ver & kVersymIndexMask;
-                    hidden = (verIdx >= 2 && (ver & kVersymHidden) != 0);
-                }
-
-                builder.add(sym.st_value, sym.st_size, name, symbolKindFromType(type),
-                            ELF64_ST_BIND(sym.st_info), fromSymtab, hidden);
-            }
+            const size_t added = builder.ingestRawSymtab(raw, shdrs, fromSymtab);
 
             // Only retain symtabs needed by allocated SHT_RELA sections (avoids keeping huge .symtab in RAM).
             if(relaLinkedSymtabs.contains(symIndex))
                 loadedSymtabs.emplace(symIndex, std::move(raw));
+            return added > 0;
         };
 
         // Parse .symtab and .dynsym independently so an oversized/corrupt .symtab falls back cleanly to .dynsym.
@@ -640,7 +655,8 @@ namespace ElfBug
         {
             if(shdrs[i].sh_type == SHT_SYMTAB && !parsedSymtab)
             {
-                ingestSymtab(i, true);
+                if(ingestSymtab(i, true))
+                    builder.table.mHasSymtab = true;
                 parsedSymtab = true;
             }
             else if(shdrs[i].sh_type == SHT_DYNSYM && !parsedDynsym)
@@ -652,6 +668,8 @@ namespace ElfBug
 
         // Collect GOT slots from allocated SHT_RELA sections (.rela.plt, .rela.dyn, .rela.iplt).
         std::unordered_map<uint64_t, std::string> gotMap;
+        std::vector<PendingIrelative> pendingIrelatives;
+        std::unordered_map<uint64_t, size_t> pendingIrelByGot;
         for(const auto & shdr : shdrs)
         {
             if(shdr.sh_type != SHT_RELA || !(shdr.sh_flags & SHF_ALLOC) ||
@@ -687,7 +705,16 @@ namespace ElfBug
                 {
                     ownedName = builder.findCanonicalDefinedName(static_cast<uint64_t>(rela.r_addend));
                     if(ownedName.empty())
+                    {
+                        // Save unresolved IFUNC relocations so separate .debug .symtab merge can name them later.
+                        if(!builder.table.mHasSymtab)
+                        {
+                            const auto [it, inserted] = pendingIrelByGot.try_emplace(rela.r_offset, pendingIrelatives.size());
+                            if(inserted)
+                                pendingIrelatives.push_back({rela.r_offset, static_cast<uint64_t>(rela.r_addend), 0, 0});
+                        }
                         continue;
+                    }
                     symName = ownedName;
                 }
                 else
@@ -699,7 +726,7 @@ namespace ElfBug
         }
 
         // Synthesize PLT stubs by decoding RIP-relative indirect jumps in allocated .plt / .plt.sec / .plt.got / .iplt.
-        if(!gotMap.empty())
+        if(!gotMap.empty() || !pendingIrelByGot.empty())
         {
             ZydisDecoder decoder;
             ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
@@ -746,7 +773,8 @@ namespace ElfBug
                     {
                         const uint64_t target = pc + instr.length + static_cast<uint64_t>(operands[0].mem.disp.value);
                         const auto gotIt = gotMap.find(target);
-                        if(gotIt != gotMap.end())
+                        const auto pendingIt = gotIt == gotMap.end() ? pendingIrelByGot.find(target) : pendingIrelByGot.end();
+                        if(gotIt != gotMap.end() || pendingIt != pendingIrelByGot.end())
                         {
                             const bool hasEndbr = prevWasEndbr64 && prevEnd == pc;
                             const uint64_t stubAddr = hasEndbr ? prevAddr : pc;
@@ -776,7 +804,13 @@ namespace ElfBug
                                 }
                             }
 
-                            builder.add(stubAddr, stubEnd - stubAddr, gotIt->second, ElfSymbolKind::PltStub, STB_GLOBAL, false, std::nullopt);
+                            if(gotIt != gotMap.end())
+                                builder.add(stubAddr, stubEnd - stubAddr, gotIt->second, ElfSymbolKind::PltStub, STB_GLOBAL, false, std::nullopt);
+                            else if(pendingIrelatives[pendingIt->second].pltSize == 0)
+                            {
+                                pendingIrelatives[pendingIt->second].pltVaddr = stubAddr;
+                                pendingIrelatives[pendingIt->second].pltSize = stubEnd - stubAddr;
+                            }
                         }
                     }
 
@@ -788,8 +822,55 @@ namespace ElfBug
             }
         }
 
+        builder.table.mPendingIrelatives = std::move(pendingIrelatives);
         builder.table.finalize();
         return std::move(builder.table);
+    }
+
+    bool ElfSymbolTable::MergeSymtabFromSections(const ElfReader & read,
+            const std::vector<Elf64_Shdr> & shdrs)
+    {
+        RawSymtab raw;
+        bool loaded = false;
+        for(size_t i = 0; i < shdrs.size(); ++i)
+        {
+            if(shdrs[i].sh_type == SHT_SYMTAB)
+            {
+                loaded = loadSectionSymtab(read, shdrs, i, raw);
+                break;
+            }
+        }
+        if(!loaded)
+            return false;
+
+        Builder builder;
+        builder.table.mSymbols.reserve(mSymbols.size() + raw.syms.size());
+        builder.table.mNames.reserve(std::min<size_t>(kMaxStrtabBytes, mNames.size() + raw.strtab.size()));
+        for(const auto & sym : mSymbols)
+        {
+            const std::optional<bool> hidden = IsSyntheticSymbolKind(sym.kind)
+                                               ? std::nullopt
+                                               : std::optional<bool>(sym.hiddenVersion);
+            builder.add(sym.vaddr, sym.size, NameOf(sym), sym.kind, sym.binding, sym.fromSymtab, hidden);
+        }
+
+        if(builder.ingestRawSymtab(raw, shdrs, true) == 0)
+            return false;
+
+        for(const auto & pending : mPendingIrelatives)
+        {
+            const std::string name = builder.findCanonicalDefinedName(pending.resolverVaddr);
+            if(name.empty())
+                continue;
+            builder.add(pending.gotVaddr, sizeof(uint64_t), name, ElfSymbolKind::Import, STB_GLOBAL, false, std::nullopt);
+            if(pending.pltSize > 0)
+                builder.add(pending.pltVaddr, pending.pltSize, name, ElfSymbolKind::PltStub, STB_GLOBAL, false, std::nullopt);
+        }
+
+        builder.table.mHasSymtab = true;
+        builder.table.finalize();
+        *this = std::move(builder.table);
+        return true;
     }
 
     ElfSymbolTable ElfSymbolTable::ParseFromDynamic(const ElfReader & read,
@@ -1093,7 +1174,10 @@ namespace ElfBug
             {
                 ownedName = builder.findCanonicalDefinedName(static_cast<uint64_t>(rela.r_addend));
                 if(ownedName.empty())
+                {
+                    builder.table.mPendingIrelatives.push_back({rela.r_offset, static_cast<uint64_t>(rela.r_addend), 0, 0});
                     continue;
+                }
                 symName = ownedName;
             }
             else

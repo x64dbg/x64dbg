@@ -4,8 +4,12 @@
 #include <ElfBug/elf/ElfSymbols.h>
 #include <ElfBug/process/MemoryMap.h>
 #include <elf.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -965,6 +969,7 @@ TEST_CASE("C API resolves symbols from tracee memory for section-header-stripped
     REQUIRE(headers->HasDynamic());
     const auto memImg = ElfImage::ParseFromTraceeMemory(pid, exeBase, *headers);
     REQUIRE(memImg.has_value());
+    REQUIRE(memImg->BuildId() == origImg->BuildId());
     REQUIRE(memImg->Symbols().FindByName("puts", ElfSymbolKind::Import) != nullptr);
     REQUIRE(memImg->Symbols().FindByName("_Znwm", ElfSymbolKind::Import) != nullptr);
 }
@@ -1451,4 +1456,864 @@ TEST_CASE("C API symbol queries remain thread-safe under concurrent stepping and
     stop.store(true, std::memory_order_relaxed);
     t1.join();
     t2.join();
+}
+
+namespace
+{
+    bool RunTool(const std::vector<std::string> & args, const std::filesystem::path & cwd = {})
+    {
+        std::vector<char*> argv;
+        argv.reserve(args.size() + 1);
+        for(const auto & arg : args)
+            argv.push_back(const_cast<char*>(arg.c_str()));
+        argv.push_back(nullptr);
+
+        const pid_t child = fork();
+        if(child == 0)
+        {
+            if(!cwd.empty() && chdir(cwd.c_str()) != 0)
+                _exit(126);
+            execvp(argv[0], argv.data());
+            _exit(127);
+        }
+        if(child < 0)
+            return false;
+        int status = 0;
+        while(waitpid(child, &status, 0) == -1 && errno == EINTR) {}
+        return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+
+    struct ScopedEnvVar
+    {
+        std::string name;
+        std::optional<std::string> oldValue;
+
+        ScopedEnvVar(const char* envName, const char* newValue) : name(envName)
+        {
+            if(const char* existing = std::getenv(envName))
+                oldValue = existing;
+            if(newValue)
+                setenv(envName, newValue, 1);
+            else
+                unsetenv(envName);
+        }
+
+        ~ScopedEnvVar()
+        {
+            if(oldValue)
+                setenv(name.c_str(), oldValue->c_str(), 1);
+            else
+                unsetenv(name.c_str());
+        }
+    };
+
+    std::vector<std::byte> BuildSyntheticNoteAndDebugLinkElf(const std::vector<std::byte> & notePayload,
+            const uint64_t noteAlign,
+            const std::optional<std::vector<std::byte>> & debugLinkPayload,
+            const bool debugLinkNobits = false)
+    {
+        std::string shstrtab(1, '\0');
+        auto addShStr = [&](const char* s) -> uint32_t
+        {
+            const auto off = static_cast<uint32_t>(shstrtab.size());
+            shstrtab.append(s);
+            shstrtab.push_back('\0');
+            return off;
+        };
+        const uint32_t shShstr = addShStr(".shstrtab");
+        const uint32_t shNote = addShStr(".note.gnu.build-id");
+        const uint32_t shDebugLink = addShStr(".gnu_debuglink");
+
+        std::vector<std::byte> bytes(sizeof(Elf64_Ehdr) + 2 * sizeof(Elf64_Phdr));
+        auto append = [&](const void* data, const size_t n) -> uint64_t
+        {
+            while(bytes.size() % 8 != 0)
+                bytes.push_back(std::byte{0});
+            const uint64_t off = bytes.size();
+            bytes.resize(off + n);
+            if(n > 0)
+                std::memcpy(bytes.data() + off, data, n);
+            return off;
+        };
+
+        const uint64_t shstrOff = append(shstrtab.data(), shstrtab.size());
+        const uint64_t noteOff = notePayload.empty() ? 0 : append(notePayload.data(), notePayload.size());
+        const uint64_t linkOff = (debugLinkPayload && !debugLinkPayload->empty())
+                                 ? append(debugLinkPayload->data(), debugLinkPayload->size())
+                                 : 0;
+
+        Elf64_Phdr phdrs[2] {};
+        phdrs[0].p_type = PT_LOAD;
+        phdrs[0].p_flags = PF_R | PF_X;
+        phdrs[0].p_offset = 0;
+        phdrs[0].p_vaddr = 0;
+        phdrs[0].p_filesz = bytes.size();
+        phdrs[0].p_memsz = bytes.size();
+        phdrs[0].p_align = 0x1000;
+
+        uint16_t phCount = 1;
+        if(!notePayload.empty())
+        {
+            phdrs[1].p_type = PT_NOTE;
+            phdrs[1].p_flags = PF_R;
+            phdrs[1].p_offset = noteOff;
+            phdrs[1].p_vaddr = noteOff;
+            phdrs[1].p_filesz = notePayload.size();
+            phdrs[1].p_memsz = notePayload.size();
+            phdrs[1].p_align = noteAlign;
+            phCount = 2;
+        }
+        std::memcpy(bytes.data() + sizeof(Elf64_Ehdr), phdrs, phCount * sizeof(Elf64_Phdr));
+
+        std::vector<Elf64_Shdr> shdrs(2);
+        shdrs[1].sh_name = shShstr;
+        shdrs[1].sh_type = SHT_STRTAB;
+        shdrs[1].sh_offset = shstrOff;
+        shdrs[1].sh_size = shstrtab.size();
+
+        if(!notePayload.empty())
+        {
+            Elf64_Shdr noteSh{};
+            noteSh.sh_name = shNote;
+            noteSh.sh_type = SHT_NOTE;
+            noteSh.sh_flags = SHF_ALLOC;
+            noteSh.sh_addr = noteOff;
+            noteSh.sh_offset = noteOff;
+            noteSh.sh_size = notePayload.size();
+            noteSh.sh_addralign = noteAlign;
+            shdrs.push_back(noteSh);
+        }
+        if(debugLinkPayload.has_value())
+        {
+            Elf64_Shdr linkSh{};
+            linkSh.sh_name = shDebugLink;
+            linkSh.sh_type = debugLinkNobits ? SHT_NOBITS : SHT_PROGBITS;
+            linkSh.sh_offset = linkOff;
+            linkSh.sh_size = debugLinkPayload->size();
+            linkSh.sh_addralign = 4;
+            shdrs.push_back(linkSh);
+        }
+
+        const uint64_t shOff = append(shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
+        Elf64_Ehdr ehdr{};
+        std::memcpy(ehdr.e_ident, ELFMAG, SELFMAG);
+        ehdr.e_ident[EI_CLASS] = ELFCLASS64;
+        ehdr.e_ident[EI_DATA] = ELFDATA2LSB;
+        ehdr.e_ident[EI_VERSION] = EV_CURRENT;
+        ehdr.e_type = ET_DYN;
+        ehdr.e_machine = EM_X86_64;
+        ehdr.e_version = EV_CURRENT;
+        ehdr.e_ehsize = sizeof(Elf64_Ehdr);
+        ehdr.e_phoff = sizeof(Elf64_Ehdr);
+        ehdr.e_phentsize = sizeof(Elf64_Phdr);
+        ehdr.e_phnum = phCount;
+        ehdr.e_shoff = shOff;
+        ehdr.e_shentsize = sizeof(Elf64_Shdr);
+        ehdr.e_shnum = static_cast<uint16_t>(shdrs.size());
+        ehdr.e_shstrndx = 1;
+        WriteAt(bytes, 0, ehdr);
+        return bytes;
+    }
+
+    void AppendNote(std::vector<std::byte> & out,
+                    const uint32_t type,
+                    const std::string_view nameWithNul,
+                    const std::vector<uint8_t> & desc,
+                    const size_t align)
+    {
+        auto padTo = [&](const size_t alignment)
+        {
+            while(out.size() % alignment != 0)
+                out.push_back(std::byte{0});
+        };
+        Elf64_Nhdr nhdr{};
+        nhdr.n_namesz = static_cast<uint32_t>(nameWithNul.size());
+        nhdr.n_descsz = static_cast<uint32_t>(desc.size());
+        nhdr.n_type = type;
+        const size_t base = out.size();
+        out.resize(base + sizeof(nhdr));
+        std::memcpy(out.data() + base, &nhdr, sizeof(nhdr));
+        for(const char c : nameWithNul)
+            out.push_back(static_cast<std::byte>(c));
+        padTo(align);
+        for(const uint8_t b : desc)
+            out.push_back(static_cast<std::byte>(b));
+        padTo(align);
+    }
+
+    std::vector<std::byte> MakeDebugLinkSection(const std::string_view filename, const uint32_t crc)
+    {
+        std::vector<std::byte> out;
+        for(const char c : filename)
+            out.push_back(static_cast<std::byte>(c));
+        out.push_back(std::byte{0});
+        while(out.size() % 4 != 0)
+            out.push_back(std::byte{0});
+        const size_t off = out.size();
+        out.resize(off + sizeof(crc));
+        std::memcpy(out.data() + off, &crc, sizeof(crc));
+        return out;
+    }
+}
+
+TEST_CASE("ElfImage parses NT_GNU_BUILD_ID (SHT_NOTE and PT_NOTE) and validates .gnu_debuglink", "[symbols]")
+{
+    SECTION("real binary extracts lowercase hex build-id via both SHT_NOTE and PT_NOTE")
+    {
+        auto bytes = ReadFileBytes(FIXTURE("symbols_target"));
+        const auto full = ParseBytes(bytes, ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(full.has_value());
+        REQUIRE(full->HasSymtab());
+        REQUIRE(full->BuildId().size() >= 4);
+        REQUIRE(full->BuildId().size() % 2 == 0);
+        for(const char c : full->BuildId())
+            REQUIRE(((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')));
+
+        const ElfReader reader = [&bytes](const uint64_t off, void* out, const size_t size)
+        {
+            if(off > bytes.size() || size > bytes.size() - off)
+                return false;
+            std::memcpy(out, bytes.data() + off, size);
+            return true;
+        };
+        REQUIRE(ElfImage::ReadBuildId(reader) == full->BuildId());
+
+        // Section-header-stripped binary still extracts the identical build-id from PT_NOTE.
+        auto ehdr = ReadAt<Elf64_Ehdr>(bytes, 0);
+        ehdr.e_shoff = 0;
+        ehdr.e_shnum = 0;
+        ehdr.e_shstrndx = 0;
+        WriteAt(bytes, 0, ehdr);
+        const auto shless = ParseBytes(bytes, ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(shless.has_value());
+        REQUIRE_FALSE(shless->HasSymtab());
+        REQUIRE(shless->BuildId() == full->BuildId());
+        REQUIRE(ElfImage::ReadBuildId(reader) == full->BuildId());
+    }
+
+    SECTION("multi-note 4-byte and 8-byte aligned sections and build-id size limits")
+    {
+        const std::string_view gnuName("GNU\0", 4);
+        for(const uint64_t align : {uint64_t{4}, uint64_t{8}})
+        {
+            CAPTURE(align);
+            std::vector<std::byte> notes;
+            AppendNote(notes, NT_GNU_ABI_TAG, gnuName, {0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, align);
+            AppendNote(notes, NT_GNU_BUILD_ID, gnuName, {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x23}, align);
+            const auto elf = BuildSyntheticNoteAndDebugLinkElf(notes, align, std::nullopt);
+            const auto img = ParseBytes(elf, ElfImage::Parts::HeadersSectionsAndSymbols);
+            REQUIRE(img.has_value());
+            REQUIRE(img->BuildId() == "deadbeef0123");
+        }
+
+        // Mixed 4-byte-aligned note (n_descsz = 9, non-8-multiple) preceding NT_GNU_BUILD_ID in p_align == 8 section.
+        {
+            std::vector<std::byte> mixed;
+            AppendNote(mixed, 1, gnuName, {1, 2, 3, 4, 5, 6, 7, 8, 9}, 4);
+            AppendNote(mixed, NT_GNU_BUILD_ID, gnuName, {0xCA, 0xFE, 0xBA, 0xBE}, 4);
+            const auto img = ParseBytes(BuildSyntheticNoteAndDebugLinkElf(mixed, 8, std::nullopt),
+                                        ElfImage::Parts::HeadersSectionsAndSymbols);
+            REQUIRE(img.has_value());
+            REQUIRE(img->BuildId() == "cafebabe");
+        }
+
+        // align > 8 (e.g. ALIGN(16)) section containing 8-byte-aligned notes.
+        {
+            std::vector<std::byte> align16;
+            AppendNote(align16, 1, gnuName, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, 8);
+            AppendNote(align16, NT_GNU_BUILD_ID, gnuName, {0xFE, 0xED, 0xFA, 0xCE}, 8);
+            const auto img = ParseBytes(BuildSyntheticNoteAndDebugLinkElf(align16, 16, std::nullopt),
+                                        ElfImage::Parts::HeadersSectionsAndSymbols);
+            REQUIRE(img.has_value());
+            REQUIRE(img->BuildId() == "feedface");
+        }
+
+        // Undersized (1 byte) and oversized (65 bytes) build-IDs are rejected.
+        {
+            std::vector<std::byte> tooSmall;
+            AppendNote(tooSmall, NT_GNU_BUILD_ID, gnuName, {0xAB}, 4);
+            const auto img = ParseBytes(BuildSyntheticNoteAndDebugLinkElf(tooSmall, 4, std::nullopt),
+                                        ElfImage::Parts::HeadersSectionsAndSymbols);
+            REQUIRE(img.has_value());
+            REQUIRE(img->BuildId().empty());
+        }
+        {
+            std::vector<std::byte> tooLarge;
+            AppendNote(tooLarge, NT_GNU_BUILD_ID, gnuName, std::vector<uint8_t>(65, 0xCC), 4);
+            const auto img = ParseBytes(BuildSyntheticNoteAndDebugLinkElf(tooLarge, 4, std::nullopt),
+                                        ElfImage::Parts::HeadersSectionsAndSymbols);
+            REQUIRE(img.has_value());
+            REQUIRE(img->BuildId().empty());
+        }
+
+        // In-memory ParseFromTraceeMemory ignores PT_NOTE with p_memsz == 0 or outside PT_LOAD.
+        {
+            std::vector<std::byte> notes;
+            AppendNote(notes, NT_GNU_BUILD_ID, gnuName, {0x11, 0x22, 0x33, 0x44}, 4);
+
+            auto zeroMemsz = BuildSyntheticNoteAndDebugLinkElf(notes, 4, std::nullopt);
+            const size_t notePhOff = sizeof(Elf64_Ehdr) + sizeof(Elf64_Phdr);
+            auto notePh = ReadAt<Elf64_Phdr>(zeroMemsz, notePhOff);
+            notePh.p_memsz = 0;
+            WriteAt(zeroMemsz, notePhOff, notePh);
+            const auto hdrZero = ParseBytes(zeroMemsz, ElfImage::Parts::Headers);
+            REQUIRE(hdrZero.has_value());
+            REQUIRE_FALSE(ElfImage::ParseFromTraceeMemory(getpid(), 0, *hdrZero).has_value());
+
+            auto oobNote = BuildSyntheticNoteAndDebugLinkElf(notes, 4, std::nullopt);
+            auto oobPh = ReadAt<Elf64_Phdr>(oobNote, notePhOff);
+            oobPh.p_vaddr = 0x900000;
+            WriteAt(oobNote, notePhOff, oobPh);
+            const auto hdrOob = ParseBytes(oobNote, ElfImage::Parts::Headers);
+            REQUIRE(hdrOob.has_value());
+            REQUIRE_FALSE(ElfImage::ParseFromTraceeMemory(getpid(), 0, *hdrOob).has_value());
+        }
+    }
+
+    SECTION(".gnu_debuglink parses all padding remainders and rejects traversal, non-PROGBITS, and truncated payloads")
+    {
+        for(const std::string name : {"a", "ab", "abc", "abcd", "libc.so.6.debug"})
+        {
+            CAPTURE(name);
+            const auto link = MakeDebugLinkSection(name, 0x12345678u);
+            const auto img = ParseBytes(BuildSyntheticNoteAndDebugLinkElf({}, 4, link),
+                                        ElfImage::Parts::HeadersSectionsAndSymbols);
+            REQUIRE(img.has_value());
+            REQUIRE(img->DebugLink().has_value());
+            REQUIRE(img->DebugLink()->filename == name);
+            REQUIRE(img->DebugLink()->crc32 == 0x12345678u);
+        }
+
+        const auto validLink = MakeDebugLinkSection("libc.so.6.debug", 0x12345678u);
+        for(const std::string badName : {"../evil.debug", "sub/evil.debug", "sub\\evil.debug", "..", ".", ""})
+        {
+            CAPTURE(badName);
+            const auto badImg = ParseBytes(
+                                    BuildSyntheticNoteAndDebugLinkElf({}, 4, MakeDebugLinkSection(badName, 0xAABBCCDDu)),
+                                    ElfImage::Parts::HeadersSectionsAndSymbols);
+            REQUIRE(badImg.has_value());
+            REQUIRE_FALSE(badImg->DebugLink().has_value());
+        }
+
+        // Truncated CRC (missing final byte) is rejected.
+        auto truncated = validLink;
+        truncated.pop_back();
+        const auto truncImg = ParseBytes(BuildSyntheticNoteAndDebugLinkElf({}, 4, truncated),
+                                         ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(truncImg.has_value());
+        REQUIRE_FALSE(truncImg->DebugLink().has_value());
+
+        // SHT_NOBITS and SHT_NULL .gnu_debuglink are rejected.
+        const auto nobitsImg = ParseBytes(BuildSyntheticNoteAndDebugLinkElf({}, 4, validLink, true),
+                                          ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(nobitsImg.has_value());
+        REQUIRE_FALSE(nobitsImg->DebugLink().has_value());
+
+        auto nullTypeElf = BuildSyntheticNoteAndDebugLinkElf({}, 4, validLink, false);
+        const auto ehdr = ReadAt<Elf64_Ehdr>(nullTypeElf, 0);
+        const size_t linkShOff = ehdr.e_shoff + (ehdr.e_shnum - 1) * sizeof(Elf64_Shdr);
+        auto linkSh = ReadAt<Elf64_Shdr>(nullTypeElf, linkShOff);
+        linkSh.sh_type = SHT_NULL;
+        WriteAt(nullTypeElf, linkShOff, linkSh);
+        const auto nullTypeImg = ParseBytes(nullTypeElf, ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(nullTypeImg.has_value());
+        REQUIRE_FALSE(nullTypeImg->DebugLink().has_value());
+    }
+}
+
+TEST_CASE("MergeSeparateDebugSymbols merges SHT_NOBITS .debug symtab without clobbering VERSYM_HIDDEN or PLT/GOT", "[symbols]")
+{
+    // Main binary: BuildSyntheticElfWithSpecialSymbols with .symtab stripped out (only .dynsym + VERSYM_HIDDEN + .plt.got).
+    auto mainBytes = BuildSyntheticElfWithSpecialSymbols();
+    const auto mainEhdr = ReadAt<Elf64_Ehdr>(mainBytes, 0);
+    for(uint16_t i = 0; i < mainEhdr.e_shnum; ++i)
+    {
+        const size_t off = mainEhdr.e_shoff + i * sizeof(Elf64_Shdr);
+        auto shdr = ReadAt<Elf64_Shdr>(mainBytes, off);
+        if(shdr.sh_type == SHT_SYMTAB)
+        {
+            shdr.sh_type = SHT_NULL;
+            WriteAt(mainBytes, off, shdr);
+        }
+    }
+    auto mainImg = ParseBytes(mainBytes, ElfImage::Parts::HeadersSectionsAndSymbols);
+    REQUIRE(mainImg.has_value());
+    REQUIRE_FALSE(mainImg->HasSymtab());
+    REQUIRE(mainImg->Symbols().FindByName("sym_xindex_fn") == nullptr);
+    REQUIRE(mainImg->Symbols().FindByName("pltgot_target", ElfSymbolKind::PltStub) != nullptr);
+    REQUIRE(mainImg->Symbols().FindByName("pltgot_target", ElfSymbolKind::Import) != nullptr);
+
+    // Separate .debug file: copy of BuildSyntheticElfWithSpecialSymbols where allocated PROGBITS sections become SHT_NOBITS
+    // (exactly like objcopy --only-keep-debug) and .dynsym/.rela.dyn/.plt.got have no file bytes.
+    auto debugBytes = BuildSyntheticElfWithSpecialSymbols();
+    const auto debugEhdr = ReadAt<Elf64_Ehdr>(debugBytes, 0);
+    for(uint16_t i = 0; i < debugEhdr.e_shnum; ++i)
+    {
+        const size_t off = debugEhdr.e_shoff + i * sizeof(Elf64_Shdr);
+        auto shdr = ReadAt<Elf64_Shdr>(debugBytes, off);
+        if(shdr.sh_flags & SHF_ALLOC)
+            shdr.sh_type = SHT_NOBITS;
+        WriteAt(debugBytes, off, shdr);
+    }
+
+    auto makeReader = [](const std::vector<std::byte> & buf) -> ElfReader
+    {
+        return [&buf](const uint64_t off, void* out, const size_t size)
+        {
+            if(off > buf.size() || size > buf.size() - off)
+                return false;
+            std::memcpy(out, buf.data() + off, size);
+            return true;
+        };
+    };
+
+    // Mismatched e_type is rejected cleanly without mutating mainImg.
+    auto wrongTypeDebug = debugBytes;
+    auto wrongEhdr = ReadAt<Elf64_Ehdr>(wrongTypeDebug, 0);
+    wrongEhdr.e_type = ET_EXEC;
+    WriteAt(wrongTypeDebug, 0, wrongEhdr);
+    REQUIRE_FALSE(mainImg->MergeSeparateDebugSymbols(makeReader(wrongTypeDebug)));
+    REQUIRE_FALSE(mainImg->HasSymtab());
+
+    // Valid SHT_NOBITS .debug merges .symtab cleanly while keeping VERSYM_HIDDEN and PLT/GOT intact.
+    REQUIRE(mainImg->MergeSeparateDebugSymbols(makeReader(debugBytes)));
+    REQUIRE(mainImg->HasSymtab());
+
+    const ElfSymbolTable & syms = mainImg->Symbols();
+    REQUIRE(syms.FindByName("sym_xindex_fn") != nullptr);
+    REQUIRE(syms.FindByName("sym_xindex_fn")->fromSymtab);
+    REQUIRE(syms.FindByName("sym_abs_const") == nullptr);
+    REQUIRE(syms.FindByName("sym_tls_obj") == nullptr);
+    REQUIRE(syms.FindByName("sym_non_alloc") == nullptr);
+
+    // VERSYM_HIDDEN on "old" from main binary's .dynsym is preserved after merging .debug .symtab.
+    const auto ver = syms.FindByAddress(0x1080, true, mainImg->Sections(), mainImg->Segments());
+    REQUIRE(ver.has_value());
+    REQUIRE(syms.NameOf(*ver->symbol) == "default_versioned_fn");
+
+    // PLT stub and GOT import from main binary remain intact.
+    const ElfSymbol* pltStub = syms.FindByName("pltgot_target", ElfSymbolKind::PltStub);
+    const ElfSymbol* gotImport = syms.FindByName("pltgot_target", ElfSymbolKind::Import);
+    REQUIRE(pltStub != nullptr);
+    REQUIRE(pltStub->vaddr == 0x1100);
+    REQUIRE(gotImport != nullptr);
+    REQUIRE(gotImport->vaddr == 0x1180);
+}
+
+TEST_CASE("ElfImageCache loads separate debuginfo via build-id, debuginfod cache, and .gnu_debuglink", "[symbols][api]")
+{
+    namespace fs = std::filesystem;
+    const fs::path base = fs::path(ELFBUG_TESTS_TARGETS_DIR) / ("elfbug_sepdebug_" + std::to_string(getpid()));
+    const RemoveOnExit cleanup{base};
+    fs::create_directories(base);
+
+    const fs::path origBin = base / "symbols_target";
+    const fs::path debugFile = base / "symbols_target.debug";
+    const fs::path strippedNoLink = base / "stripped_no_link";
+    const fs::path strippedWithLink = base / "stripped_with_link";
+    fs::copy_file(FIXTURE("symbols_target"), origBin, fs::copy_options::overwrite_existing);
+
+    REQUIRE(RunTool({"objcopy", "--only-keep-debug", origBin.string(), debugFile.string()}));
+    fs::copy_file(origBin, strippedNoLink, fs::copy_options::overwrite_existing);
+    REQUIRE(RunTool({"objcopy", "--strip-all", strippedNoLink.string()}));
+    fs::copy_file(strippedNoLink, strippedWithLink, fs::copy_options::overwrite_existing);
+    REQUIRE(RunTool({"objcopy", "--add-gnu-debuglink=symbols_target.debug", strippedWithLink.string()}, base));
+
+    const auto bareStripped = ParseBytes(ReadFileBytes(strippedNoLink.string()), ElfImage::Parts::HeadersSectionsAndSymbols);
+    REQUIRE(bareStripped.has_value());
+    REQUIRE_FALSE(bareStripped->HasSymtab());
+    REQUIRE(bareStripped->Symbols().FindByName("(anonymous namespace)::sym_static_local(int)") == nullptr);
+    REQUIRE(bareStripped->Symbols().FindByName("puts", ElfSymbolKind::PltStub) != nullptr);
+    const std::string buildId = bareStripped->BuildId();
+    REQUIRE(buildId.size() >= 4);
+
+    const auto linkedParsed = ParseBytes(ReadFileBytes(strippedWithLink.string()), ElfImage::Parts::HeadersSectionsAndSymbols);
+    REQUIRE(linkedParsed.has_value());
+    REQUIRE(linkedParsed->DebugLink().has_value());
+    REQUIRE(linkedParsed->DebugLink()->filename == "symbols_target.debug");
+
+    auto makeReq = [](const fs::path & path, const ino_t syntheticIno) -> ImageRequest
+    {
+        auto hdrs = ParseBytes(ReadFileBytes(path.string()), ElfImage::Parts::Headers);
+        REQUIRE(hdrs.has_value());
+        return {{0, syntheticIno}, path.string(), 0, 0, false,
+                                           std::make_shared<const ElfImage>(std::move(*hdrs)), 0};
+    };
+
+    // Isolate debugger env caches for deterministic unit sub-tests.
+    const ScopedEnvVar clearDebuginfod("DEBUGINFOD_CACHE_PATH", nullptr);
+    const ScopedEnvVar clearXdg("XDG_CACHE_HOME", nullptr);
+    const ScopedEnvVar clearHome("HOME", (base / "empty_home").c_str());
+
+    SECTION("build-id lookup in <debugRoot>/.build-id/<xx>/<rest>.debug (via symlink) and mismatch rejection")
+    {
+        const fs::path debugRoot = base / "usr_lib_debug";
+        const fs::path buildDir = debugRoot / ".build-id" / buildId.substr(0, 2);
+        fs::create_directories(buildDir);
+        const fs::path targetCopy = debugRoot / "symbols_target.debug";
+        fs::copy_file(debugFile, targetCopy, fs::copy_options::overwrite_existing);
+        fs::create_symlink("../../symbols_target.debug", buildDir / (buildId.substr(2) + ".debug"));
+
+        ElfImageCache cache(debugRoot.string());
+        const auto req = makeReq(strippedNoLink, 1001);
+        const auto loaded = cache.Load(getpid(), cache.Generation(), {req});
+        REQUIRE(loaded.size() == 1);
+        REQUIRE(loaded[0].image);
+        REQUIRE(loaded[0].image->HasSymtab());
+        REQUIRE(loaded[0].image->Symbols().FindByName("main") != nullptr);
+        REQUIRE(loaded[0].image->Symbols().FindByName("(anonymous namespace)::sym_static_local(int)") != nullptr);
+        REQUIRE(loaded[0].image->Symbols().FindByName("puts", ElfSymbolKind::PltStub) != nullptr);
+        REQUIRE(loaded[0].image->Symbols().FindByName("puts", ElfSymbolKind::Import) != nullptr);
+        // Unresolved R_X86_64_IRELATIVE IFUNC GOT/IPLT entries are restored after separate .symtab merge.
+        REQUIRE(loaded[0].image->Symbols().FindByName("sym_ifunc_call", ElfSymbolKind::Import) != nullptr);
+        REQUIRE(loaded[0].image->Symbols().FindByName("sym_ifunc_call", ElfSymbolKind::PltStub) != nullptr);
+
+        // Cache hit preserves enriched image even after the separate .debug file is deleted from disk.
+        fs::remove(targetCopy);
+        const auto cached = cache.Load(getpid(), cache.Generation(), {req});
+        REQUIRE(cached.size() == 1);
+        REQUIRE(cached[0].image == loaded[0].image);
+        REQUIRE(cached[0].image->HasSymtab());
+
+        // Corrupt build-id byte inside .debug file -> rejected.
+        auto badDebug = ReadFileBytes(debugFile.string());
+        const auto dbgEhdr = ReadAt<Elf64_Ehdr>(badDebug, 0);
+        bool flipped = false;
+        for(uint16_t i = 0; i < dbgEhdr.e_shnum; ++i)
+        {
+            const auto shdr = ReadAt<Elf64_Shdr>(badDebug, dbgEhdr.e_shoff + i * sizeof(Elf64_Shdr));
+            if(shdr.sh_type == SHT_NOTE && shdr.sh_size >= sizeof(Elf64_Nhdr) + 8)
+            {
+                const auto nhdr = ReadAt<Elf64_Nhdr>(badDebug, shdr.sh_offset);
+                if(nhdr.n_type == NT_GNU_BUILD_ID && nhdr.n_descsz >= 2)
+                {
+                    const size_t descOff = shdr.sh_offset + sizeof(Elf64_Nhdr) + 4;
+                    badDebug[descOff] ^= std::byte{0xFF};
+                    flipped = true;
+                    break;
+                }
+            }
+        }
+        REQUIRE(flipped);
+        const fs::path badRoot = base / "usr_lib_debug_bad";
+        const fs::path badBuildDir = badRoot / ".build-id" / buildId.substr(0, 2);
+        fs::create_directories(badBuildDir);
+        {
+            std::ofstream out(badBuildDir / (buildId.substr(2) + ".debug"), std::ios::binary);
+            out.write(reinterpret_cast<const char*>(badDebug.data()), static_cast<std::streamsize>(badDebug.size()));
+        }
+        ElfImageCache badCache(badRoot.string());
+        const auto badLoaded = badCache.Load(getpid(), badCache.Generation(), {makeReq(strippedNoLink, 1002)});
+        REQUIRE(badLoaded.size() == 1);
+        REQUIRE(badLoaded[0].image);
+        REQUIRE_FALSE(badLoaded[0].image->HasSymtab());
+        REQUIRE(badLoaded[0].image->Symbols().FindByName("(anonymous namespace)::sym_static_local(int)") == nullptr);
+
+        // .gnu_debuglink with matching CRC32 but mismatched Build-ID is rejected.
+        const fs::path badLinkDir = base / "link_bad_buildid";
+        fs::create_directories(badLinkDir);
+        const fs::path badLinkDebug = badLinkDir / "mismatched.debug";
+        {
+            std::ofstream out(badLinkDebug, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(badDebug.data()), static_cast<std::streamsize>(badDebug.size()));
+        }
+        const fs::path badLinkBin = badLinkDir / "app";
+        fs::copy_file(strippedNoLink, badLinkBin);
+        REQUIRE(RunTool({"objcopy", "--add-gnu-debuglink=mismatched.debug", badLinkBin.string()}, badLinkDir));
+        ElfImageCache mismatchLinkCache((base / "empty_debug_root").string());
+        const auto mismatchLinkLoaded = mismatchLinkCache.Load(getpid(), mismatchLinkCache.Generation(), {makeReq(badLinkBin, 1003)});
+        REQUIRE(mismatchLinkLoaded[0].image);
+        REQUIRE_FALSE(mismatchLinkLoaded[0].image->HasSymtab());
+    }
+
+    SECTION(".gnu_debuglink resolves <dir>/<name>, <dir>/.debug/<name>, and <debugRoot><dir>/<name> and rejects bad CRC or FIFO")
+    {
+        // Use an empty debugRoot without .build-id so lookup goes strictly through .gnu_debuglink + CRC32.
+        const fs::path noBuildRoot = base / "debug_link_root";
+        fs::create_directories(noBuildRoot);
+
+        // 1. <dir>/<name>
+        const fs::path dir1 = base / "link_same_dir";
+        fs::create_directories(dir1);
+        fs::copy_file(strippedWithLink, dir1 / "app");
+        fs::copy_file(debugFile, dir1 / "symbols_target.debug");
+        {
+            ElfImageCache cache(noBuildRoot.string());
+            const auto loaded = cache.Load(getpid(), cache.Generation(), {makeReq(dir1 / "app", 2001)});
+            REQUIRE(loaded[0].image);
+            REQUIRE(loaded[0].image->HasSymtab());
+            REQUIRE(loaded[0].image->Symbols().FindByName("(anonymous namespace)::sym_static_local(int)") != nullptr);
+            REQUIRE(loaded[0].image->Symbols().FindByName("puts", ElfSymbolKind::PltStub) != nullptr);
+        }
+
+        // 2. <dir>/.debug/<name>
+        const fs::path dir2 = base / "link_dotdebug_dir";
+        fs::create_directories(dir2 / ".debug");
+        fs::copy_file(strippedWithLink, dir2 / "app");
+        fs::copy_file(debugFile, dir2 / ".debug" / "symbols_target.debug");
+        {
+            ElfImageCache cache(noBuildRoot.string());
+            const auto loaded = cache.Load(getpid(), cache.Generation(), {makeReq(dir2 / "app", 2002)});
+            REQUIRE(loaded[0].image);
+            REQUIRE(loaded[0].image->HasSymtab());
+            REQUIRE(loaded[0].image->Symbols().FindByName("(anonymous namespace)::sym_static_local(int)") != nullptr);
+        }
+
+        // 3. <debugRoot><dir>/<name>
+        const fs::path dir3 = base / "link_root_dir";
+        fs::create_directories(dir3);
+        fs::copy_file(strippedWithLink, dir3 / "app");
+        const fs::path mirroredDir = noBuildRoot / dir3.relative_path();
+        fs::create_directories(mirroredDir);
+        fs::copy_file(debugFile, mirroredDir / "symbols_target.debug");
+        {
+            ElfImageCache cache(noBuildRoot.string());
+            const auto loaded = cache.Load(getpid(), cache.Generation(), {makeReq(dir3 / "app", 2003)});
+            REQUIRE(loaded[0].image);
+            REQUIRE(loaded[0].image->HasSymtab());
+            REQUIRE(loaded[0].image->Symbols().FindByName("(anonymous namespace)::sym_static_local(int)") != nullptr);
+        }
+
+        // 4. 1-byte corruption fails CRC32 validation and is rejected.
+        const fs::path dirBadCrc = base / "link_bad_crc";
+        fs::create_directories(dirBadCrc);
+        fs::copy_file(strippedWithLink, dirBadCrc / "app");
+        auto corruptDebug = ReadFileBytes(debugFile.string());
+        REQUIRE_FALSE(corruptDebug.empty());
+        corruptDebug.back() ^= std::byte{0x01};
+        {
+            std::ofstream out(dirBadCrc / "symbols_target.debug", std::ios::binary);
+            out.write(reinterpret_cast<const char*>(corruptDebug.data()), static_cast<std::streamsize>(corruptDebug.size()));
+        }
+        {
+            ElfImageCache cache(noBuildRoot.string());
+            const auto loaded = cache.Load(getpid(), cache.Generation(), {makeReq(dirBadCrc / "app", 2004)});
+            REQUIRE(loaded[0].image);
+            REQUIRE_FALSE(loaded[0].image->HasSymtab());
+            REQUIRE(loaded[0].image->Symbols().FindByName("(anonymous namespace)::sym_static_local(int)") == nullptr);
+        }
+
+        // 5. FIFO at .debug path never blocks.
+        const fs::path dirFifo = base / "link_fifo";
+        fs::create_directories(dirFifo);
+        fs::copy_file(strippedWithLink, dirFifo / "app");
+        REQUIRE(mkfifo((dirFifo / "symbols_target.debug").c_str(), 0600) == 0);
+        {
+            ElfImageCache cache(noBuildRoot.string());
+            const auto started = std::chrono::steady_clock::now();
+            const auto loaded = cache.Load(getpid(), cache.Generation(), {makeReq(dirFifo / "app", 2005)});
+            REQUIRE(std::chrono::steady_clock::now() - started < std::chrono::seconds(1));
+            REQUIRE(loaded[0].image);
+            REQUIRE_FALSE(loaded[0].image->HasSymtab());
+        }
+
+        // 6. Self-referencing .gnu_debuglink (filename matches the binary itself) is safely skipped.
+        const fs::path dirSelf = base / "link_self";
+        fs::create_directories(dirSelf);
+        fs::copy_file(strippedWithLink, dirSelf / "symbols_target.debug");
+        {
+            ElfImageCache cache(noBuildRoot.string());
+            const auto loaded = cache.Load(getpid(), cache.Generation(), {makeReq(dirSelf / "symbols_target.debug", 2006)});
+            REQUIRE(loaded[0].image);
+            REQUIRE_FALSE(loaded[0].image->HasSymtab());
+        }
+    }
+
+    SECTION("XDG_CACHE_HOME precedence, 0-byte negative cache, and stripped build-id fallthrough")
+    {
+        const fs::path xdgDir = base / "xdg_cache";
+        const fs::path entryDir = xdgDir / "debuginfod_client" / buildId;
+        fs::create_directories(entryDir);
+        fs::copy_file(debugFile, entryDir / "debuginfo");
+        const ScopedEnvVar setXdg("XDG_CACHE_HOME", xdgDir.c_str());
+
+        {
+            ElfImageCache cache((base / "no_sys_debug").string());
+            const auto loaded = cache.Load(getpid(), cache.Generation(), {makeReq(strippedNoLink, 3001)});
+            REQUIRE(loaded[0].image);
+            REQUIRE(loaded[0].image->HasSymtab());
+            REQUIRE(loaded[0].image->Symbols().FindByName("(anonymous namespace)::sym_static_local(int)") != nullptr);
+        }
+
+        // Setting DEBUGINFOD_CACHE_PATH overrides XDG_CACHE_HOME (no leakage from XDG/HOME).
+        {
+            const ScopedEnvVar setOverride("DEBUGINFOD_CACHE_PATH", (base / "empty_override_cache").c_str());
+            ElfImageCache cache((base / "no_sys_debug").string());
+            const auto loaded = cache.Load(getpid(), cache.Generation(), {makeReq(strippedNoLink, 3002)});
+            REQUIRE(loaded[0].image);
+            REQUIRE_FALSE(loaded[0].image->HasSymtab());
+        }
+
+        // 0-byte debuginfod negative cache + stripped .build-id file both fall through cleanly to .gnu_debuglink.
+        {
+            const fs::path fallDir = base / "fallthrough";
+            fs::create_directories(fallDir);
+            fs::copy_file(strippedWithLink, fallDir / "app");
+            fs::copy_file(debugFile, fallDir / "symbols_target.debug");
+
+            const fs::path strippedBuildRoot = base / "stripped_build_root";
+            const fs::path strippedBuildDir = strippedBuildRoot / ".build-id" / buildId.substr(0, 2);
+            fs::create_directories(strippedBuildDir);
+            // Matching Build-ID but NO .symtab (stripped copy).
+            fs::copy_file(strippedNoLink, strippedBuildDir / (buildId.substr(2) + ".debug"));
+
+            const fs::path negCache = base / "neg_cache";
+            fs::create_directories(negCache / buildId);
+            {
+                std::ofstream emptyNeg(negCache / buildId / "debuginfo", std::ios::binary);
+            }
+            const ScopedEnvVar setNeg("DEBUGINFOD_CACHE_PATH", negCache.c_str());
+
+            ElfImageCache cache(strippedBuildRoot.string());
+            const auto loaded = cache.Load(getpid(), cache.Generation(), {makeReq(fallDir / "app", 3003)});
+            REQUIRE(loaded[0].image);
+            REQUIRE(loaded[0].image->HasSymtab());
+            REQUIRE(loaded[0].image->Symbols().FindByName("(anonymous namespace)::sym_static_local(int)") != nullptr);
+        }
+    }
+
+    SECTION("deleted static binary resolves .symtab via tracee-memory PT_NOTE build-id without PT_DYNAMIC")
+    {
+        const fs::path staticDir = base / "static_sepdebug";
+        fs::create_directories(staticDir);
+        const fs::path staticBin = staticDir / "static_stripped";
+        const fs::path staticDbg = staticDir / "static_target.debug";
+        fs::copy_file(FIXTURE("static_target"), staticBin);
+        REQUIRE(RunTool({"objcopy", "--only-keep-debug", staticBin.string(), staticDbg.string()}));
+        REQUIRE(RunTool({"objcopy", "--strip-all", staticBin.string()}));
+
+        const auto staticParsed = ParseBytes(ReadFileBytes(staticBin.string()), ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(staticParsed.has_value());
+        REQUIRE_FALSE(staticParsed->HasDynamic());
+        REQUIRE_FALSE(staticParsed->HasSymtab());
+        const std::string staticId = staticParsed->BuildId();
+        REQUIRE(staticId.size() >= 4);
+
+        const fs::path staticCache = base / "static_cache";
+        fs::create_directories(staticCache / staticId);
+        fs::copy_file(staticDbg, staticCache / staticId / "debuginfo");
+        const ScopedEnvVar setCache("DEBUGINFOD_CACHE_PATH", staticCache.c_str());
+
+        ApiSession s(staticBin.string());
+        REQUIRE(s.Started());
+        REQUIRE(s.WaitForSystemBreakpoint());
+        const pid_t pid = ElfBugGetPid(s.dbg);
+
+        // Locate the first mapped region of static_stripped and query ElfImageCache with a nonexistent path
+        // (and mainProgram = false, synthetic inode) so map_files/exe/path all miss and ParseFromTraceeMemory runs.
+        uint64_t modBase = 0;
+        REQUIRE(ElfBugModBaseFromName(s.dbg, "static_stripped", &modBase));
+        uint64_t firstEnd = 0;
+        const std::string maps = procfs::ReadFile(procfs::Path(pid, "maps"));
+        for(const std::string_view line : procfs::Split(maps, '\n'))
+        {
+            const auto entry = procfs::ParseMapsLine(line);
+            if(entry && entry->start == modBase)
+            {
+                firstEnd = entry->end;
+                break;
+            }
+        }
+        REQUIRE(firstEnd > modBase);
+
+        auto hdrs = ParseBytes(ReadFileBytes(staticBin.string()), ElfImage::Parts::Headers);
+        REQUIRE(hdrs.has_value());
+        const auto bias = hdrs->LoadBias(modBase, 0);
+        REQUIRE(bias.has_value());
+        const ImageRequest req{{0, 999999}, "/nonexistent/deleted_static", modBase, firstEnd, false,
+            std::make_shared<const ElfImage>(std::move(*hdrs)), *bias};
+
+        ElfImageCache cache((base / "no_sys_debug").string());
+        const auto loaded = cache.Load(pid, cache.Generation(), {req});
+        REQUIRE(loaded.size() == 1);
+        REQUIRE(loaded[0].image);
+        REQUIRE(loaded[0].image->HasSymtab());
+        REQUIRE(loaded[0].image->Symbols().FindByName("main") != nullptr);
+    }
+
+    SECTION("live ApiSession resolves stripped binary via DEBUGINFOD_CACHE_PATH and .gnu_debuglink")
+    {
+        // 1. Live stripped binary with build-id in DEBUGINFOD_CACHE_PATH.
+        const fs::path cacheDir = base / "debuginfod_cache";
+        fs::create_directories(cacheDir / buildId);
+        fs::copy_file(debugFile, cacheDir / buildId / "debuginfo");
+        {
+            const ScopedEnvVar setCache("DEBUGINFOD_CACHE_PATH", cacheDir.c_str());
+            ApiSession s(strippedNoLink.string());
+            REQUIRE(s.Started());
+            REQUIRE(s.WaitForSystemBreakpoint());
+            REQUIRE(ElfBugResolveImages(s.dbg, true));
+
+            uint64_t staticLocal = 0;
+            uint64_t mainAddr = 0;
+            uint64_t pltPuts = 0;
+            REQUIRE(ElfBugResolveSymbol(s.dbg, "(anonymous namespace)::sym_static_local(int)", &staticLocal));
+            REQUIRE(ElfBugResolveSymbol(s.dbg, "main", &mainAddr));
+            REQUIRE(ElfBugResolveSymbol(s.dbg, "JMP.&puts", &pltPuts));
+            REQUIRE(staticLocal != 0);
+            REQUIRE(mainAddr != 0);
+            REQUIRE(pltPuts != 0);
+        }
+
+        // 2. Live stripped binary with .gnu_debuglink in <dir>/.debug/<name>.
+        const fs::path liveDir = base / "live_debuglink";
+        fs::create_directories(liveDir / ".debug");
+        const fs::path liveBin = liveDir / "stripped_target";
+        fs::copy_file(strippedWithLink, liveBin);
+        fs::copy_file(debugFile, liveDir / ".debug" / "symbols_target.debug");
+        {
+            ApiSession s(liveBin.string());
+            REQUIRE(s.Started());
+            REQUIRE(s.WaitForSystemBreakpoint());
+            REQUIRE(ElfBugResolveImages(s.dbg, true));
+
+            uint64_t staticLocal = 0;
+            uint64_t pltPuts = 0;
+            REQUIRE(ElfBugResolveSymbol(s.dbg, "(anonymous namespace)::sym_static_local(int)", &staticLocal));
+            REQUIRE(ElfBugResolveSymbol(s.dbg, "JMP.&puts", &pltPuts));
+            REQUIRE(staticLocal != 0);
+            REQUIRE(pltPuts != 0);
+        }
+    }
+
+    SECTION("deleted stripped dlopen library resolves .symtab via tracee-memory PT_NOTE build-id")
+    {
+        const fs::path dlDir = base / "deleted_stripped_so";
+        fs::create_directories(dlDir);
+        const fs::path target = dlDir / "mem_map_target";
+        const fs::path lib = dlDir / "libmm_gap.so";
+        const fs::path libDebug = dlDir / "libmm_gap.so.debug";
+        fs::copy_file(FIXTURE("mem_map_target"), target);
+        fs::copy_file(FIXTURE("libmm_gap.so"), lib);
+        REQUIRE(RunTool({"objcopy", "--only-keep-debug", lib.string(), libDebug.string()}));
+        REQUIRE(RunTool({"objcopy", "--strip-all", lib.string()}));
+
+        const auto libImg = ParseBytes(ReadFileBytes(lib.string()), ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(libImg.has_value());
+        REQUIRE_FALSE(libImg->HasSymtab());
+        REQUIRE(libImg->Symbols().FindByName("deregister_tm_clones") == nullptr);
+        const std::string libBuildId = libImg->BuildId();
+        REQUIRE(libBuildId.size() >= 4);
+
+        const fs::path cacheDir = base / "deleted_so_cache";
+        fs::create_directories(cacheDir / libBuildId);
+        fs::copy_file(libDebug, cacheDir / libBuildId / "debuginfo");
+        const ScopedEnvVar setCache("DEBUGINFOD_CACHE_PATH", cacheDir.c_str());
+
+        ApiSession s(target.string());
+        RunMemMapToParked(s);
+        RequestMemMap(s, "mm_load_gap", 1);
+        REQUIRE(s.Pause());
+
+        // Delete the stripped library before symbol resolution so ElfImageCache uses ParseFromTraceeMemory + PT_NOTE build-id.
+        fs::remove(lib);
+
+        REQUIRE(ElfBugResolveImages(s.dbg, true));
+        uint64_t exported = 0;
+        uint64_t localSym = 0;
+        REQUIRE(ElfBugResolveSymbol(s.dbg, "libmm_gap:mm_gap_code", &exported));
+        REQUIRE(ElfBugResolveSymbol(s.dbg, "libmm_gap:deregister_tm_clones", &localSym));
+        REQUIRE(exported != 0);
+        REQUIRE(localSym != 0);
+    }
 }

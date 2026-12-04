@@ -43,6 +43,12 @@ namespace ElfBug
         uint64_t flags = 0;
     };
 
+    struct ElfDebugLink
+    {
+        std::string filename;
+        uint32_t crc32 = 0;
+    };
+
     class ElfImage
     {
     public:
@@ -55,10 +61,17 @@ namespace ElfBug
 
         static std::optional<ElfImage> Parse(const ElfReader & read, Parts parts);
         static std::optional<ElfImage> ParseFromTraceeMemory(pid_t pid, uint64_t bias, const ElfImage & headers);
+        static std::string ReadBuildId(const ElfReader & read);
+
+        [[nodiscard]] bool IsCompatibleDebugElf(const ElfReader & debugRead) const;
+        bool MergeSeparateDebugSymbols(const ElfReader & debugRead);
 
         [[nodiscard]] const std::vector<ElfSegment> & Segments() const { return mSegments; }
         [[nodiscard]] const std::vector<ElfSection> & Sections() const { return mSections; }
         [[nodiscard]] const ElfSymbolTable & Symbols() const { return mSymbols; }
+        [[nodiscard]] const std::string & BuildId() const { return mBuildId; }
+        [[nodiscard]] const std::optional<ElfDebugLink> & DebugLink() const { return mDebugLink; }
+        [[nodiscard]] bool HasSymtab() const { return mSymbols.HasSymtab(); }
         [[nodiscard]] bool HasDynamic() const { return mHasDynamic; }
         [[nodiscard]] std::span<const std::byte> HeaderBytes() const { return mHeaderBytes; }
         [[nodiscard]] bool SameHeaders(const ElfImage & other) const { return mHeaderBytes == other.mHeaderBytes; }
@@ -74,5 +87,7 @@ namespace ElfBug
         std::vector<ElfSection> mSections;
         std::vector<std::byte> mHeaderBytes;
         ElfSymbolTable mSymbols;
+        std::string mBuildId;
+        std::optional<ElfDebugLink> mDebugLink;
     };
 }
