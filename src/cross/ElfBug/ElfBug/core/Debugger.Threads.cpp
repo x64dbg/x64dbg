@@ -13,7 +13,33 @@
 
 namespace ElfBug
 {
-    bool Debugger::claimBreakpointTrap(Thread* thread, const StopInfo & stop)
+    bool Debugger::shouldDeferStepStop(Thread* thread, const StopInfo & stop)
+    {
+        if(!thread)
+            return false;
+        if(thread->IsSingleStepping())
+            return true;
+        if(stop.kind != StopKind::Trap || !mProcess || !readRegisters(thread))
+            return false;
+
+        const uint64_t rip = thread->registers.Rip();
+        if(rip == 0)
+            return false;
+        const uint64_t bpAddr = rip - 1;
+        if(mStepOver.active && thread->tid == mStepOver.tid && bpAddr == mStepOver.target)
+            return true;
+        if(mStepResume.active && thread->tid == mStepResume.tid && bpAddr == mStepResume.address)
+            return true;
+
+        const uint64_t rsp = thread->registers.Rsp();
+        return std::any_of(mSilentStepOffs.begin(), mSilentStepOffs.end(), [&](const SilentStepOff & silent)
+        {
+            return silent.stepOver && silent.tid == thread->tid && silent.address == bpAddr && silent.rsp == rsp;
+        });
+    }
+
+    bool Debugger::claimBreakpointTrap(Thread* thread, const StopInfo & stop,
+                                       std::vector<std::pair<pid_t, uint64_t>> & deferredSilentReleases)
     {
         if(!mProcess || !thread || stop.kind != StopKind::Trap)
             return false;
@@ -28,12 +54,20 @@ namespace ElfBug
         if(!setRip(thread, bpAddr))
             return errno == ESRCH;
         thread->SetAtBreakpoint(true);
-        if(!takeSilentStepOff(thread->tid, bpAddr, thread->registers.Rsp()))
+        if(const auto silent = takeSilentStepOff(thread->tid, bpAddr, thread->registers.Rsp()))
+        {
+            if(silent->ownsInternal)
+                deferredSilentReleases.emplace_back(thread->tid, bpAddr);
+        }
+        else
+        {
             thread->SetPendingBreakpoint(bpAddr);
+        }
         return true;
     }
 
-    void Debugger::repairStoppedThread(Thread* thread, const int status)
+    void Debugger::repairStoppedThread(Thread* thread, const int status,
+                                       std::vector<std::pair<pid_t, uint64_t>> & deferredSilentReleases)
     {
         if(!thread || !readRegisters(thread))
             return;
@@ -42,7 +76,7 @@ namespace ElfBug
         if(thread->IsSingleStepping() && thread->StepsPushf() && stop.kind == StopKind::Trap)
             maskPushedTrapFlag(thread);
 
-        const bool ours = claimBreakpointTrap(thread, stop);
+        const bool ours = claimBreakpointTrap(thread, stop, deferredSilentReleases);
 
         if(stop.ShouldQueueOnSweep())
             thread->SetPendingSignal(OwedSignal(stop.code, ParkedSignal::Unreported, stop.Info(), stop.faultAddress));
@@ -56,7 +90,7 @@ namespace ElfBug
         mIsRunning.store(false, std::memory_order_release);
     }
 
-    bool Debugger::stopAllThreads(const pid_t except)
+    bool Debugger::stopAllThreads(const pid_t except, const bool preserveStepTraps)
     {
         if(!mProcess)
             return true;
@@ -67,6 +101,7 @@ namespace ElfBug
 
         std::unordered_set<pid_t> timedOut;
         std::unordered_set<pid_t> drainedTraps;
+        std::vector<std::pair<pid_t, uint64_t>> deferredSilentReleases;
         bool rejectedExec = false;
 
         for(;;)
@@ -83,6 +118,16 @@ namespace ElfBug
 
             if(running.empty())
             {
+                for(const auto & [silentTid, bpAddr] : deferredSilentReleases)
+                {
+                    releaseInternalBreakpoint(bpAddr);
+                    if(mProcess && !mProcess->HasBreakpoint(bpAddr))
+                    {
+                        std::unique_lock lock(mProcessMutex);
+                        if(Thread* silentThread = mProcess->FindThread(silentTid))
+                            silentThread->SetAtBreakpoint(false);
+                    }
+                }
                 if(rejectedExec)
                 {
                     beginPause();
@@ -224,6 +269,7 @@ namespace ElfBug
                         registerClone(tid);
                     else if(stop.ptraceEvent == PTRACE_EVENT_EXEC && tid == tgid)
                     {
+                        deferredSilentReleases.clear();
                         if(!applyExec(tid))
                             rejectedExec = true;
                         std::unique_lock lock(mProcessMutex);
@@ -272,7 +318,12 @@ namespace ElfBug
                         thread->SetWaitReason({});
                 }
                 if(ownReason)
-                    repairStoppedThread(thread, status);
+                {
+                    if(preserveStepTraps && shouldDeferStepStop(thread, stop))
+                        mPendingStops.push_back({tid, status});
+                    else
+                        repairStoppedThread(thread, status, deferredSilentReleases);
+                }
             }
         }
     }

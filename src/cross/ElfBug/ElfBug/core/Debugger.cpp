@@ -368,30 +368,135 @@ namespace ElfBug
         if(!mProcess)
             return false;
 
-        const bool stopRunning = !mInStepWait && !mAllStopped &&
-                                 mProcess->WillDisarmOnUserDisable(address) &&
-                                 (anyThreadRunning() || !mUnregisteredRunning.empty());
-        if(stopRunning && !stopAllThreads(0))
+        const bool wasAllStopped = mAllStopped;
+        std::vector<pid_t> previouslyRunning;
+        const bool willDisarm = !mInStepWait && mProcess->WillDisarmOnUserDisable(address);
+        if(willDisarm)
+        {
+            std::shared_lock lock(mProcessMutex);
+            for(const auto & [tid, thread] : mProcess->threads)
+            {
+                if(thread->IsRunning())
+                    previouslyRunning.push_back(tid);
+            }
+        }
+        const bool stopRunning = !previouslyRunning.empty() ||
+                                 (willDisarm && !wasAllStopped && !mUnregisteredRunning.empty());
+        if(stopRunning && !stopAllThreads(0, true))
             return false;
 
         const bool ok = mutate();
 
         if(stopRunning && mProcess && mIsRunning.load(std::memory_order_acquire))
         {
+            auto findEnabledPendingBreakpoint = [&]() -> Thread*
+            {
+                while(Thread* queued = findPendingBreakpointThread())
+                {
+                    if(mProcess->IsUserBreakpointEnabled(queued->PendingBreakpoint()))
+                        return queued;
+                    queued->ClearPendingBreakpoint();
+                }
+                return nullptr;
+            };
+            auto findStoppingPendingSignal = [&]() -> Thread*
+            {
+                while(Thread* queued = findPendingSignalThread())
+                {
+                    const SignalDecision decision = decideParkedSignal(queued);
+                    if(decision.stop)
+                        return queued;
+                    const OwedSignal owed = queued->Owed();
+                    std::unique_lock lock(mProcessMutex);
+                    queued->SetPendingSignal(OwedSignal(decision.deliver, ParkedSignal::Filtered, owed.Info(), owed.Address()));
+                }
+                return nullptr;
+            };
+
             if(mStopRequested.load(std::memory_order_acquire) ||
                     mDetachRequested.load(std::memory_order_acquire) ||
                     mPauseRequested.load(std::memory_order_acquire) ||
                     !mPendingStops.empty())
             {
-                // Leave mAllStopped true so debugLoop / drainTracerRequests handles the pending stop or request.
+                // Leave threads stopped so debugLoop / drainTracerRequests handles the pending stop or request.
             }
-            else if(Thread* queued = findPendingBreakpointThread())
+            else if(Thread* queued = findEnabledPendingBreakpoint())
             {
                 requestPause(queued->tid);
             }
-            else if(Thread* queuedSig = findPendingSignalThread())
+            else if(Thread* queuedSig = findStoppingPendingSignal())
             {
                 requestPause(queuedSig->tid);
+            }
+            else if(wasAllStopped)
+            {
+                for(const pid_t tid : previouslyRunning)
+                {
+                    if(!mProcess || !mIsRunning.load(std::memory_order_acquire))
+                        break;
+
+                    bool isSingleStepping = false;
+                    {
+                        std::shared_lock lock(mProcessMutex);
+                        Thread* thread = mProcess->FindThread(tid);
+                        if(!thread || thread->IsRunning() || thread->IsSuspended())
+                            continue;
+                        isSingleStepping = thread->IsSingleStepping();
+                    }
+
+                    if(isSingleStepping)
+                    {
+                        int stepError = 0;
+                        {
+                            std::unique_lock lock(mProcessMutex);
+                            Thread* thread = mProcess ? mProcess->FindThread(tid) : nullptr;
+                            if(!thread || thread->IsRunning() || thread->IsSuspended())
+                                continue;
+                            const OwedSignal delivered = resolveForDelivery(thread->TakePendingSignal());
+                            restoreSignalInfo(tid, delivered);
+                            if(delivered.Signal() != 0)
+                                thread->SetStepsPushf(false);
+                            if(thread->StepInto(delivered.Signal()))
+                                thread->SetRunning(true);
+                            else
+                                stepError = errno;
+                        }
+                        reportPtraceError("PTRACE_SINGLESTEP", stepError);
+                    }
+                    else if(!resumeStoppedThread(tid))
+                    {
+                        break;
+                    }
+                }
+
+                if(mProcess && mIsRunning.load(std::memory_order_acquire) &&
+                        mPendingStops.empty() && mPendingPauseTid == 0 && !anyThreadRunning())
+                {
+                    pid_t pauseTid = 0;
+                    {
+                        std::unique_lock lock(mProcessMutex);
+                        if(mThread && mProcess->FindThread(mThread->tid) == mThread)
+                            pauseTid = mThread->tid;
+                        else if(!previouslyRunning.empty() && mProcess->FindThread(previouslyRunning.front()))
+                        {
+                            mThread = mProcess->FindThread(previouslyRunning.front());
+                            pauseTid = mThread->tid;
+                        }
+                        else if(!mProcess->threads.empty())
+                        {
+                            mThread = mProcess->threads.begin()->second.get();
+                            pauseTid = mThread->tid;
+                        }
+                    }
+                    if(pauseTid != 0)
+                    {
+                        cancelStepOverIfOwner(pauseTid);
+                        abandonSingleStep(pauseTid);
+                        beginPause();
+                        cbPaused();
+                        requestPause(pauseTid);
+                    }
+                }
             }
             else if(resumeAllThreads(0))
             {

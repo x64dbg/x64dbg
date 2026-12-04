@@ -25,6 +25,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace ElfBug
@@ -221,7 +222,8 @@ namespace ElfBug
         void replaceExecedThread(pid_t formerTid, pid_t tid);
 
         // Stops every running thread other than except. False if the session ended (leader exit or rejected exec).
-        bool stopAllThreads(pid_t except);
+        // When preserveStepTraps is true, active step completions are queued in mPendingStops instead of repaired.
+        bool stopAllThreads(pid_t except, bool preserveStepTraps = false);
         void reportLeaderExit(int exitCode);
         void drainPendingResumes();
         bool pendingResumeNeedsAllStop();
@@ -243,8 +245,11 @@ namespace ElfBug
         void abandonAllStop(pid_t except);
         Thread* findPendingBreakpointThread() const;
         Thread* findPendingSignalThread() const;
-        void repairStoppedThread(Thread* thread, int status);
-        bool claimBreakpointTrap(Thread* thread, const StopInfo & stop);
+        bool shouldDeferStepStop(Thread* thread, const StopInfo & stop);
+        void repairStoppedThread(Thread* thread, int status,
+                                 std::vector<std::pair<pid_t, uint64_t>> & deferredSilentReleases);
+        bool claimBreakpointTrap(Thread* thread, const StopInfo & stop,
+                                 std::vector<std::pair<pid_t, uint64_t>> & deferredSilentReleases);
         void reportSignal(pid_t tid, const StopInfo & stop, bool wasRunning);
         void resumeFilteredSignal(pid_t tid, const OwedSignal & owed, bool fault, bool wasRunning);
         // Single-steps the current thread again, or continues it when the step fails.

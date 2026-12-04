@@ -232,6 +232,7 @@ namespace ElfBug
                         std::unique_lock processLock(mProcessMutex);
                         mThread = queued;
                     }
+                    cancelStepOverIfOwner(queuedTid);
                     beginPause();
                     dispatchBreakpoint(address);
                     reportedTid = queuedTid;
@@ -258,6 +259,7 @@ namespace ElfBug
                         queued->SetPendingSignal(OwedSignal(owed.Signal(), ParkedSignal::Reported, owed.Info()));
                         mThread = queued;
                     }
+                    cancelStepOverIfOwner(queuedTid);
                     beginPause();
                     cbException(owed.Signal(), owed.Address());
                     reportedTid = queuedTid;
@@ -428,6 +430,8 @@ namespace ElfBug
                 bool leftStopped = false;
                 int stepErrno = 0;
                 int contError = 0;
+                std::optional<uint64_t> silentInternalAddr;
+                bool silentReleasedInProcess = false;
                 {
                     std::unique_lock processLock(mProcessMutex);
                     if(mThread->IsSuspended())
@@ -437,7 +441,9 @@ namespace ElfBug
                         mThread->ClearPendingBreakpoint();
                         const OwedSignal owed = resolveForDelivery(mThread->TakeDecidedSignal());
                         const int sig = owed.Signal();
-                        takeSilentStepOff(pid, mThread->registers.Rip(), mThread->registers.Rsp());
+                        if(const auto silent = takeSilentStepOff(pid, mThread->registers.Rip(), mThread->registers.Rsp());
+                                silent && silent->ownsInternal)
+                            silentInternalAddr = silent->address;
                         restoreSignalInfo(pid, owed);
                         if(mThread->StepInto(sig))
                         {
@@ -449,6 +455,11 @@ namespace ElfBug
                             stepErrno = errno;
                             if(stepErrno != ESRCH)
                             {
+                                if(silentInternalAddr && mProcess)
+                                {
+                                    mProcess->ReleaseInternalBreakpoint(*silentInternalAddr);
+                                    silentReleasedInProcess = true;
+                                }
                                 if(const auto lifted = mThread->TakeLiftedBreakpoint(); lifted && mProcess)
                                     mProcess->RearmBreakpointByte(*lifted);
                                 if(ptrace(PTRACE_CONT, pid, nullptr, PtraceData(sig)) == -1)
@@ -458,6 +469,13 @@ namespace ElfBug
                             }
                         }
                     }
+                }
+                if(silentInternalAddr)
+                {
+                    if(!silentReleasedInProcess)
+                        releaseInternalBreakpoint(*silentInternalAddr);
+                    else if(mProcess && !mProcess->HasBreakpoint(*silentInternalAddr))
+                        clearBreakpointTracking(*silentInternalAddr);
                 }
                 if(leftStopped)
                 {
@@ -483,6 +501,21 @@ namespace ElfBug
             }
             else
             {
+                if(mStepOver.active || mStepResume.active)
+                {
+                    const pid_t stepTid = mStepOver.active ? mStepOver.tid : mStepResume.tid;
+                    if(resumeStoppedThread(stepTid) && anyThreadRunning())
+                        return;
+                    if(!mProcess || !mIsRunning.load(std::memory_order_acquire) || !mPendingStops.empty())
+                        return;
+                    cancelStepOver(stepTid);
+                    cancelStepResume();
+                    beginPause();
+                    cbPaused();
+                    reportedTid = stepTid;
+                    continue;
+                }
+
                 bool runnable = false;
                 {
                     std::shared_lock processLock(mProcessMutex);
