@@ -79,7 +79,7 @@ private:
     void clearDebuggeeViews();
     void updateWindowTitle();
     void updateSessionActions();
-    void showReleaseNotes(duint cutoffEpoch);
+    bool showReleaseNotes(duint cutoffEpoch, bool showMissingError);
     void showInCpu(QWidget* focus);
 
     DbgAdapter* mAdapter = nullptr;

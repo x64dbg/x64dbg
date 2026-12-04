@@ -24,6 +24,7 @@
 #include <QThread>
 #include <QTime>
 #include <QTimeZone>
+#include <QTimer>
 #include <QToolBar>
 #include <StringUtil.h>
 
@@ -110,16 +111,19 @@ void MainWindow::showEvent(QShowEvent* event)
         return;
     mFirstShow = false;
 #ifdef X64DBG_RELEASE
-    const qint64 compileEpoch = utcStartOfDayEpoch(GetCompileDate());
-    duint releaseNotesEpoch = 0;
-    BridgeSettingGetUint("Gui", "ReleaseNotesEpoch", &releaseNotesEpoch);
-    if(compileEpoch > 0 && releaseNotesEpoch < static_cast<duint>(compileEpoch))
+    QTimer::singleShot(0, this, [this]
     {
-        showReleaseNotes(releaseNotesEpoch);
-        BridgeSettingSetUint("Gui", "ReleaseNotesPrevEpoch", releaseNotesEpoch);
-        BridgeSettingSetUint("Gui", "ReleaseNotesEpoch", static_cast<duint>(compileEpoch));
-        BridgeSettingFlush();
-    }
+        const qint64 compileEpoch = utcStartOfDayEpoch(GetCompileDate());
+        duint releaseNotesEpoch = 0;
+        BridgeSettingGetUint("Gui", "ReleaseNotesEpoch", &releaseNotesEpoch);
+        if(compileEpoch > 0 && releaseNotesEpoch < static_cast<duint>(compileEpoch) &&
+                showReleaseNotes(releaseNotesEpoch, false))
+        {
+            BridgeSettingSetUint("Gui", "ReleaseNotesPrevEpoch", releaseNotesEpoch);
+            BridgeSettingSetUint("Gui", "ReleaseNotesEpoch", static_cast<duint>(compileEpoch));
+            BridgeSettingFlush();
+        }
+    });
 #endif // X64DBG_RELEASE
 }
 
@@ -895,10 +899,10 @@ void MainWindow::onReleaseNotes()
 {
     duint cutoffEpoch = 0;
     BridgeSettingGetUint("Gui", "ReleaseNotesPrevEpoch", &cutoffEpoch);
-    showReleaseNotes(cutoffEpoch);
+    showReleaseNotes(cutoffEpoch, true);
 }
 
-void MainWindow::showReleaseNotes(const duint cutoffEpoch)
+bool MainWindow::showReleaseNotes(const duint cutoffEpoch, const bool showMissingError)
 {
     const QString appDir = QCoreApplication::applicationDirPath();
     const QStringList candidates =
@@ -917,13 +921,16 @@ void MainWindow::showReleaseNotes(const duint cutoffEpoch)
     }
     if(!file.isOpen())
     {
-        SimpleErrorBox(
-            this,
-            tr("Error"),
-            tr("Release notes are not available, see <a href=\"%1\">%2</a> for the latest updates.")
-            .arg(QStringLiteral("https://update.x64dbg.com"), QStringLiteral("update.x64dbg.com"))
-        );
-        return;
+        if(showMissingError)
+        {
+            SimpleErrorBox(
+                this,
+                tr("Error"),
+                tr("Release notes are not available, see <a href=\"%1\">%2</a> for the latest updates.")
+                .arg(QStringLiteral("https://update.x64dbg.com"), QStringLiteral("update.x64dbg.com"))
+            );
+        }
+        return false;
     }
 
     QString markdown = QString::fromUtf8(file.readAll());
@@ -956,6 +963,7 @@ void MainWindow::showReleaseNotes(const duint cutoffEpoch)
     dialog.setMarkdown(markdown, QStringLiteral("https://github.com/x64dbg/x64dbg/issues/"));
     dialog.setWindowIcon(DIcon("bug"));
     dialog.exec();
+    return true;
 }
 
 void MainWindow::onAbout()
