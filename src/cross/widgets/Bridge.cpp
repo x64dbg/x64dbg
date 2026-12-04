@@ -277,7 +277,7 @@ static bool evalTerm(const char* begin, const char* end, duint & value)
         return false;
 
     const bool hasHexPrefix = (end - begin >= 2) && begin[0] == '0' && (begin[1] == 'x' || begin[1] == 'X');
-    if(!hasHexPrefix && static_cast<size_t>(end - begin) <= 32)
+    if(!hasHexPrefix && std::isalpha(static_cast<unsigned char>(begin[0])) && static_cast<size_t>(end - begin) <= 32)
     {
         char regName[33];
         bool validIdent = true;

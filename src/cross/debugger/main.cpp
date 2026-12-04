@@ -8,12 +8,29 @@
 #include <QTimer>
 #include <StringUtil.h>
 #include <cstdio>
+#include <cstring>
 
 #include "core/SettingsStore.h"
 #include "gui/MainWindow.h"
 
 int main(int argc, char* argv[])
 {
+    if(argc > 1 && argv[1])
+    {
+        if(std::strcmp(argv[1], "-h") == 0 || std::strcmp(argv[1], "--help") == 0)
+        {
+            std::printf("Usage: %s [--help | --version] [--] [binary [args...]]\n",
+                        argv[0] ? argv[0] : "x64dbg");
+            return 0;
+        }
+        if(std::strcmp(argv[1], "-v") == 0 || std::strcmp(argv[1], "--version") == 0)
+        {
+            const QByteArray version = (ToDateString(GetCompileDate()) + ", " __TIME__).toUtf8();
+            std::printf("x64dbg (%s)\n", version.constData());
+            return 0;
+        }
+    }
+
     qRegisterMetaType<REGDUMP>("REGDUMP");
     qRegisterMetaType<QVector<DbgThreadInfo>>("QVector<DbgThreadInfo>");
     qRegisterMetaType<QVector<DbgMemoryPage>>("QVector<DbgMemoryPage>");
@@ -31,18 +48,6 @@ int main(int argc, char* argv[])
     QStringList targetArgs;
     if(!cliArgs.isEmpty())
     {
-        if(cliArgs.first() == QLatin1String("-h") || cliArgs.first() == QLatin1String("--help"))
-        {
-            std::printf("Usage: %s [--help | --version] [--] [binary [args...]]\n",
-                        argc > 0 && argv[0] ? argv[0] : "x64dbg");
-            return 0;
-        }
-        if(cliArgs.first() == QLatin1String("-v") || cliArgs.first() == QLatin1String("--version"))
-        {
-            const QByteArray version = (ToDateString(GetCompileDate()) + ", " __TIME__).toUtf8();
-            std::printf("x64dbg (%s)\n", version.constData());
-            return 0;
-        }
         if(cliArgs.first() == QLatin1String("--"))
             cliArgs.removeFirst();
         if(!cliArgs.isEmpty())

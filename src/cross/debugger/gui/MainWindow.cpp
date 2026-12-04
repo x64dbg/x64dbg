@@ -616,17 +616,7 @@ void MainWindow::onRestart()
         return;
 
     if(mDebugThread)
-    {
-        if(mAttachedSession)
-        {
-            if(!endCurrentSession())
-                return;
-        }
-        else
-        {
-            stopDebugThread();
-        }
-    }
+        stopDebugThread();
     if(!canStartSession())
         return;
 
@@ -982,6 +972,7 @@ void MainWindow::onAbout()
     box.setWindowIcon(DIcon("information"));
     box.setIconPixmap(DIcon("bug").pixmap(128, 128));
     box.setTextFormat(Qt::RichText);
+    box.setTextInteractionFlags(Qt::TextBrowserInteraction);
     box.setText(body);
     box.setStandardButtons(QMessageBox::Ok);
     box.exec();
@@ -995,6 +986,9 @@ void MainWindow::showInCpu(QWidget* focus)
 
 void MainWindow::onStopped(const duint rip, const QString & reason)
 {
+    if(!mAdapter || !mAdapter->isActive())
+        return;
+
     mRunning = false;
     Bridge::getBridge()->setDebugState(paused, rip);
     const bool hadBase = mDisassembly->getBase() != 0;

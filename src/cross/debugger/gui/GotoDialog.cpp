@@ -49,7 +49,6 @@ GotoDialog::~GotoDialog()
 void GotoDialog::setInitialExpression(const QString & expression)
 {
     mEdit->setText(expression);
-    onTextChanged(expression);
 }
 
 void GotoDialog::showEvent(QShowEvent* event)
