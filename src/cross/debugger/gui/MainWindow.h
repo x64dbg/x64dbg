@@ -18,6 +18,7 @@ class QAction;
 class QThread;
 class BreakpointsView;
 class CPUStack;
+class GotoDialog;
 class MemoryMapView;
 class ThreadView;
 
@@ -46,6 +47,8 @@ private slots:
     void onStepInto();
     void onStepOver();
     void onToggleBreakpoint();
+    void onGotoExpression();
+    void onGotoOrigin();
     void onProcessCreated(duint entryPoint);
     void onProcessExited(int exitCode);
     void onProcessDetached();
@@ -93,6 +96,9 @@ private:
     QAction* mActionStepInto = nullptr;
     QAction* mActionStepOver = nullptr;
     QAction* mActionToggleBp = nullptr;
+    QAction* mActionGotoExpression = nullptr;
+    QAction* mActionGotoOrigin = nullptr;
+    GotoDialog* mGotoDialog = nullptr;
     QTabWidget* mTabWidget = nullptr;
     QWidget* mCpuTab = nullptr;
     Disassembly* mDisassembly = nullptr;

@@ -23,6 +23,7 @@
 #include "gui/AttachDialog.h"
 #include "gui/BreakpointsView.h"
 #include "gui/CPUStack.h"
+#include "gui/GotoDialog.h"
 #include "gui/MemoryMapView.h"
 #include "gui/SettingsDialog.h"
 #include "gui/ThreadView.h"
@@ -292,6 +293,16 @@ void MainWindow::setupActions()
     mActionToggleBp->setShortcut(Qt::Key_F2);
     mActionToggleBp->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     connect(mActionToggleBp, &QAction::triggered, this, &MainWindow::onToggleBreakpoint);
+
+    mActionGotoExpression = new QAction(DIcon("geolocation-goto"), tr("&Go to Expression..."), this);
+    mActionGotoExpression->setShortcut(ConfigShortcut("ActionGotoExpression"));
+    mActionGotoExpression->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(mActionGotoExpression, &QAction::triggered, this, &MainWindow::onGotoExpression);
+
+    mActionGotoOrigin = new QAction(DIcon("cbp"), tr("Go to &Origin (RIP)"), this);
+    mActionGotoOrigin->setShortcut(ConfigShortcut("ActionGotoOrigin"));
+    mActionGotoOrigin->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    connect(mActionGotoOrigin, &QAction::triggered, this, &MainWindow::onGotoOrigin);
 }
 
 void MainWindow::setupMenus()
@@ -341,6 +352,11 @@ void MainWindow::setupMenus()
     menuDebug->addSeparator();
     menuDebug->addAction(mActionToggleBp);
     mCpuTab->addAction(mActionToggleBp);
+    menuDebug->addSeparator();
+    menuDebug->addAction(mActionGotoExpression);
+    mCpuTab->addAction(mActionGotoExpression);
+    menuDebug->addAction(mActionGotoOrigin);
+    mDisassembly->addAction(mActionGotoOrigin);
 
     const auto menuOptions = menuBar()->addMenu(tr("&Options"));
     const auto actionPreferences = menuOptions->addAction(DIcon("settings"), tr("&Preferences"), this, &MainWindow::onPreferences);
@@ -706,6 +722,8 @@ void MainWindow::updateSessionActions()
     mActionStepInto->setEnabled(paused);
     mActionStepOver->setEnabled(paused);
     mActionToggleBp->setEnabled(active);
+    mActionGotoExpression->setEnabled(active);
+    mActionGotoOrigin->setEnabled(active);
 }
 
 void MainWindow::onEngineError(const QString & error)
@@ -761,6 +779,59 @@ void MainWindow::onToggleBreakpoint()
     const duint addr = mDisassembly->rvaToVa(mDisassembly->getInitialSelection());
     if(!mAdapter->toggleBreakpoint(addr))
         onLogMessage(QString("[x64dbg] Failed to toggle breakpoint at 0x%1").arg(addr, 0, 16));
+}
+
+void MainWindow::onGotoExpression()
+{
+    if(!mAdapter || !mAdapter->isActive())
+        return;
+
+    QWidget* focused = focusWidget();
+    const bool targetDump = focused && (focused == mHexDump || mHexDump->isAncestorOf(focused));
+    const bool targetStack = focused && (focused == mStack || mStack->isAncestorOf(focused));
+
+    if(!mGotoDialog)
+        mGotoDialog = new GotoDialog(this);
+
+    if(targetDump)
+        mGotoDialog->setWindowTitle(tr("Go to Expression - Dump"));
+    else if(targetStack)
+        mGotoDialog->setWindowTitle(tr("Go to Expression - Stack"));
+    else
+        mGotoDialog->setWindowTitle(tr("Go to Expression - Disassembly"));
+
+    if(mGotoDialog->exec() != QDialog::Accepted || !mAdapter->isActive())
+        return;
+
+    const duint addr = mGotoDialog->address();
+    if(targetDump)
+    {
+        mHexDump->printDumpAt(addr);
+        showInCpu(mHexDump);
+    }
+    else if(targetStack)
+    {
+        mStack->printDumpAt(addr);
+        showInCpu(mStack);
+    }
+    else
+    {
+        mDisassembly->gotoAddress(addr);
+        showInCpu(mDisassembly);
+    }
+}
+
+void MainWindow::onGotoOrigin()
+{
+    if(!mAdapter || !mAdapter->isActive())
+        return;
+
+    duint rip = 0;
+    if(!mAdapter->readRegister("rip", rip) || rip == 0)
+        return;
+
+    mDisassembly->gotoAddress(rip);
+    showInCpu(mDisassembly);
 }
 
 void MainWindow::showInCpu(QWidget* focus)
