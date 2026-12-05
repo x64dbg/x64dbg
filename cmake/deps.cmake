@@ -18,7 +18,12 @@ if(CMAKE_SCRIPT_MODE_FILE)
     endif()
 
     # Make windeployqt resilient against globally configured Qt environments.
-    string(CONCAT SANITIZED_PATH "${WINDEPLOYQT_DIR}" ";" "$ENV{PATH}")
+    if(CMAKE_HOST_WIN32)
+        set(PATH_SEPARATOR ";")
+    else()
+        set(PATH_SEPARATOR ":")
+    endif()
+    string(CONCAT SANITIZED_PATH "${WINDEPLOYQT_DIR}" "${PATH_SEPARATOR}" "$ENV{PATH}")
     set(ENV{PATH} "${SANITIZED_PATH}")
     unset(ENV{QTDIR})
     unset(ENV{QT_PLUGIN_PATH})
