@@ -267,6 +267,25 @@ namespace ElfBug
             return request.headers && image.SameHeaders(*request.headers);
         }
 
+        // Verify a path-opened disk file against the live mapped image so a same-layout replacement
+        // (matching ELF/program headers but different build-id or inode) falls back to tracee memory.
+        bool diskMatchesLiveMapping(const pid_t pid,
+                                    const ImageRequest & request,
+                                    const ElfImage & diskImage,
+                                    const struct stat & diskStat)
+        {
+            if(!request.headers || request.start == 0 || request.end <= request.start)
+                return true;
+
+            const uint64_t bias = request.bias != 0 ? request.bias : request.headers->LoadBias(request.start, 0).value_or(0);
+            const std::string liveBuildId = ElfImage::ReadBuildIdFromTraceeMemory(pid, bias, *request.headers);
+            const std::string & diskBuildId = diskImage.BuildId();
+            if(!liveBuildId.empty() || !diskBuildId.empty())
+                return !liveBuildId.empty() && liveBuildId == diskBuildId;
+
+            return request.file.Known() && diskStat.st_ino == request.file.ino;
+        }
+
         ResolvedImage openImage(const pid_t pid,
                                 const ImageRequest & request,
                                 const std::string & debugRoot,
@@ -303,7 +322,9 @@ namespace ElfBug
                 fd.reset();
             }
             // Fall back to reading PT_DYNAMIC symbols and PT_NOTE build-id from tracee memory for unopenable/deleted/replaced modules.
-            const bool usableDiskImage = parsed && (!request.headers || result.exact || matches(*parsed, request));
+            const bool usableDiskImage = parsed && (!request.headers || result.exact ||
+                                                    (matches(*parsed, request) &&
+                                                        diskMatchesLiveMapping(pid, request, *parsed, mainStat)));
             bool fromTraceeMemory = false;
             if(!usableDiskImage)
             {

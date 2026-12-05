@@ -62,6 +62,7 @@ namespace ElfBug
         static std::optional<ElfImage> Parse(const ElfReader & read, Parts parts);
         static std::optional<ElfImage> ParseFromTraceeMemory(pid_t pid, uint64_t bias, const ElfImage & headers);
         static std::string ReadBuildId(const ElfReader & read);
+        static std::string ReadBuildIdFromTraceeMemory(pid_t pid, uint64_t bias, const ElfImage & headers);
 
         [[nodiscard]] bool IsCompatibleDebugElf(const ElfReader & debugRead) const;
         bool MergeSeparateDebugSymbols(const ElfReader & debugRead);

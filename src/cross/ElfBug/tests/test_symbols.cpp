@@ -983,28 +983,156 @@ TEST_CASE("ElfImageCache resolves symbols from tracee memory when a dlopen libra
     const fs::path target = dir / "mem_map_target";
     const fs::path library = dir / "libmm_gap.so";
     fs::copy_file(FIXTURE("mem_map_target"), target, fs::copy_options::overwrite_existing);
-    fs::copy_file(FIXTURE("libmm_gap.so"), library, fs::copy_options::overwrite_existing);
 
-    ApiSession s(target.string());
-    RunMemMapToParked(s);
-    RequestMemMap(s, "mm_load_gap", 1);
-    REQUIRE(s.Pause());
+    const auto origBytes = ReadFileBytes(FIXTURE("libmm_gap.so"));
+    const auto origImg = ParseBytes(origBytes, ElfImage::Parts::HeadersSectionsAndSymbols);
+    REQUIRE(origImg.has_value());
+    const ElfSymbol* origCodeSym = origImg->Symbols().FindByName("mm_gap_code");
+    REQUIRE(origCodeSym != nullptr);
+    const uint64_t origCodeVaddr = origCodeSym->vaddr;
+
+    auto writeBytes = [](const fs::path & path, const std::vector<std::byte> & bytes)
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        REQUIRE(out.good());
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        REQUIRE(out.good());
+    };
+
+    auto mutateBuildId = [](std::vector<std::byte> & bytes, const bool clearNote)
+    {
+        const auto ehdr = ReadAt<Elf64_Ehdr>(bytes, 0);
+        bool touched = false;
+        for(uint16_t i = 0; i < ehdr.e_shnum; ++i)
+        {
+            const auto shdr = ReadAt<Elf64_Shdr>(bytes, ehdr.e_shoff + i * sizeof(Elf64_Shdr));
+            if(shdr.sh_type != SHT_NOTE || shdr.sh_size < sizeof(Elf64_Nhdr) + 8)
+                continue;
+            auto nhdr = ReadAt<Elf64_Nhdr>(bytes, shdr.sh_offset);
+            if(nhdr.n_type != NT_GNU_BUILD_ID || nhdr.n_namesz != 4)
+                continue;
+            if(clearNote)
+            {
+                nhdr.n_type = 0;
+                WriteAt(bytes, shdr.sh_offset, nhdr);
+            }
+            else
+            {
+                bytes[shdr.sh_offset + sizeof(Elf64_Nhdr) + 4] ^= std::byte{0xFF};
+            }
+            touched = true;
+            break;
+        }
+        REQUIRE(touched);
+    };
+
+    auto shiftSymbol = [](std::vector<std::byte> & bytes, const std::string_view name, const uint64_t delta)
+    {
+        const auto ehdr = ReadAt<Elf64_Ehdr>(bytes, 0);
+        size_t shifted = 0;
+        for(uint16_t i = 0; i < ehdr.e_shnum; ++i)
+        {
+            const auto shdr = ReadAt<Elf64_Shdr>(bytes, ehdr.e_shoff + i * sizeof(Elf64_Shdr));
+            if((shdr.sh_type != SHT_SYMTAB && shdr.sh_type != SHT_DYNSYM) ||
+                    shdr.sh_entsize != sizeof(Elf64_Sym) || shdr.sh_link >= ehdr.e_shnum)
+                continue;
+            const auto strShdr = ReadAt<Elf64_Shdr>(bytes, ehdr.e_shoff + shdr.sh_link * sizeof(Elf64_Shdr));
+            const size_t count = static_cast<size_t>(shdr.sh_size / sizeof(Elf64_Sym));
+            for(size_t k = 1; k < count; ++k)
+            {
+                const size_t symOff = static_cast<size_t>(shdr.sh_offset) + k * sizeof(Elf64_Sym);
+                auto sym = ReadAt<Elf64_Sym>(bytes, symOff);
+                if(sym.st_name == 0 || sym.st_name >= strShdr.sh_size)
+                    continue;
+                const char* symName = reinterpret_cast<const char*>(bytes.data() + strShdr.sh_offset + sym.st_name);
+                if(std::string_view(symName) == name)
+                {
+                    sym.st_value += delta;
+                    WriteAt(bytes, symOff, sym);
+                    ++shifted;
+                }
+            }
+        }
+        REQUIRE(shifted > 0);
+    };
+
+    auto loadAndExpectRealGapCode = [&](const std::function<void()> & tamperAfterLoad)
+    {
+        ApiSession s(target.string());
+        RunMemMapToParked(s);
+        RequestMemMap(s, "mm_load_gap", 1);
+        REQUIRE(s.Pause());
+
+        uint64_t gapBase = 0;
+        REQUIRE(ElfBugModBaseFromName(s.dbg, "libmm_gap", &gapBase));
+        const auto bias = origImg->LoadBias(gapBase, 0);
+        REQUIRE(bias.has_value());
+        const uint64_t expectedCode = *bias + origCodeVaddr;
+
+        // Tamper on disk BEFORE symbol resolution so ElfImageCache must detect the mismatch and use tracee memory.
+        tamperAfterLoad();
+
+        REQUIRE(ElfBugResolveImages(s.dbg, true));
+        uint64_t gapCode = 0;
+        REQUIRE(ElfBugResolveSymbol(s.dbg, "mm_gap_code", &gapCode));
+        REQUIRE(gapCode == expectedCode);
+    };
 
     SECTION("deleted before symbol resolution")
     {
-        fs::remove(library);
+        writeBytes(library, origBytes);
+        loadAndExpectRealGapCode([&] { fs::remove(library); });
     }
     SECTION("replaced with a different binary before symbol resolution")
     {
-        fs::copy_file(FIXTURE("hello_elfbug"), dir / "impostor", fs::copy_options::overwrite_existing);
-        fs::rename(dir / "impostor", library);
+        writeBytes(library, origBytes);
+        loadAndExpectRealGapCode([&]
+        {
+            fs::copy_file(FIXTURE("hello_elfbug"), dir / "impostor", fs::copy_options::overwrite_existing);
+            fs::rename(dir / "impostor", library);
+        });
     }
+    SECTION("replaced with a same-layout binary with different build-id and shifted symbols")
+    {
+        writeBytes(library, origBytes);
+        auto sameLayout = origBytes;
+        mutateBuildId(sameLayout, false);
+        shiftSymbol(sameLayout, "mm_gap_code", 0x40);
+        const auto impImg = ParseBytes(sameLayout, ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(impImg.has_value());
+        REQUIRE(impImg->SameHeaders(*origImg));
+        REQUIRE(impImg->BuildId() != origImg->BuildId());
+        REQUIRE(impImg->Symbols().FindByName("mm_gap_code")->vaddr == origCodeVaddr + 0x40);
 
-    // Resolve images AFTER disk removal/replacement so ElfImageCache exercises its tracee-memory fallback.
-    REQUIRE(ElfBugResolveImages(s.dbg, true));
-    uint64_t gapCode = 0;
-    REQUIRE(ElfBugResolveSymbol(s.dbg, "mm_gap_code", &gapCode));
-    REQUIRE(gapCode != 0);
+        loadAndExpectRealGapCode([&]
+        {
+            writeBytes(dir / "impostor", sameLayout);
+            fs::rename(dir / "impostor", library);
+        });
+    }
+    SECTION("replaced with a same-layout build-id-less binary with shifted symbols")
+    {
+        auto noBuildId = origBytes;
+        mutateBuildId(noBuildId, true);
+        const auto mappedImg = ParseBytes(noBuildId, ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(mappedImg.has_value());
+        REQUIRE(mappedImg->BuildId().empty());
+        writeBytes(library, noBuildId);
+
+        auto shiftedNoId = noBuildId;
+        shiftSymbol(shiftedNoId, "mm_gap_code", 0x40);
+        const auto impImg = ParseBytes(shiftedNoId, ElfImage::Parts::HeadersSectionsAndSymbols);
+        REQUIRE(impImg.has_value());
+        REQUIRE(impImg->SameHeaders(*mappedImg));
+        REQUIRE(impImg->BuildId().empty());
+        REQUIRE(impImg->Symbols().FindByName("mm_gap_code")->vaddr == origCodeVaddr + 0x40);
+
+        loadAndExpectRealGapCode([&]
+        {
+            writeBytes(dir / "impostor", shiftedNoId);
+            fs::rename(dir / "impostor", library);
+        });
+    }
 
     // Direct ElfImageCache check: mismatched disk headers with no mapped address (start == 0) returns nullptr.
     auto targetHeaders = ParseBytes(ReadFileBytes(FIXTURE("symbols_target")), ElfImage::Parts::Headers);

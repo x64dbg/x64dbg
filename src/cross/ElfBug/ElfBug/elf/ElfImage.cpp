@@ -377,6 +377,25 @@ namespace ElfBug
         return mSymbols.MergeSymtabFromSections(debugRead, shdrs);
     }
 
+    std::string ElfImage::ReadBuildIdFromTraceeMemory(const pid_t pid, const uint64_t bias, const ElfImage & headers)
+    {
+        if(pid <= 0 || headers.mHeaderBytes.size() <= sizeof(Elf64_Ehdr))
+            return {};
+
+        const ElfReader read = [pid](const uint64_t addr, void* buffer, const size_t size)
+        {
+            if(size == 0 || addr > std::numeric_limits<uint64_t>::max() - size)
+                return false;
+            return ReadTraceeMemory(pid, addr, buffer, size) == static_cast<ssize_t>(size);
+        };
+
+        const size_t phBytes = headers.mHeaderBytes.size() - sizeof(Elf64_Ehdr);
+        const size_t phCount = phBytes / sizeof(Elf64_Phdr);
+        std::vector<Elf64_Phdr> programs(phCount);
+        std::memcpy(programs.data(), headers.mHeaderBytes.data() + sizeof(Elf64_Ehdr), phCount * sizeof(Elf64_Phdr));
+        return readBuildIdFromPrograms(read, programs, headers.mSegments, true, bias);
+    }
+
     std::optional<ElfImage> ElfImage::ParseFromTraceeMemory(const pid_t pid, const uint64_t bias, const ElfImage & headers)
     {
         if(pid <= 0)
@@ -397,15 +416,7 @@ namespace ElfBug
                           bias, headers.mSegments, true);
         }
 
-        std::string buildId;
-        if(headers.mHeaderBytes.size() > sizeof(Elf64_Ehdr))
-        {
-            const size_t phBytes = headers.mHeaderBytes.size() - sizeof(Elf64_Ehdr);
-            const size_t phCount = phBytes / sizeof(Elf64_Phdr);
-            std::vector<Elf64_Phdr> programs(phCount);
-            std::memcpy(programs.data(), headers.mHeaderBytes.data() + sizeof(Elf64_Ehdr), phCount * sizeof(Elf64_Phdr));
-            buildId = readBuildIdFromPrograms(read, programs, headers.mSegments, true, bias);
-        }
+        std::string buildId = ReadBuildIdFromTraceeMemory(pid, bias, headers);
 
         if(symbols.Empty() && buildId.empty())
             return std::nullopt;
