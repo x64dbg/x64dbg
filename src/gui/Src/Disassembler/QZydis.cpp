@@ -279,6 +279,7 @@ Instruction_t QZydis::DisassembleAt(const uint8_t* data, duint size, duint origB
     else
         inst.length = len;
     inst.branchType = branchType;
+    inst.conditionalNonBranch = zydis.IsConditionalNonBranch();
     inst.tokens = cap;
     zydis.BytesGroup(&inst.prefixSize, &inst.opcodeSize, &inst.group1Size, &inst.group2Size, &inst.group3Size);
     for(uint8_t i = 0; i < _countof(inst.vectorElementType); ++i)

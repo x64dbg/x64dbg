@@ -1,0 +1,256 @@
+; dis.branchexec for cmovcc, fcmovcc and setcc (issue #3139)
+; $want has the expected result for each of the 32 flag combinations
+; (bit0=CF, bit1=PF, bit2=ZF, bit3=SF, bit4=OF)
+settingset Events, EntryBreakpoint, 1
+varnew $code, 0
+varnew $want, 0
+varnew $i, 0
+init tests/issue3139.exe
+run
+alloc 0x1000
+mov $code, $result
+
+; condition o: OF=1
+mov dword:[$code], 0xC3400F // 0F 40 C3
+mov $want, 0xFFFF0000
+call check // cmovo eax, ebx
+mov dword:[$code], 0xC0900F // 0F 90 C0
+mov $want, 0xFFFF0000
+call check // seto al
+mov dword:[$code], 0x0070 // 70 00
+mov $want, 0xFFFF0000
+call check // jo short
+
+; condition no: OF=0
+mov dword:[$code], 0xC3410F // 0F 41 C3
+mov $want, 0x0000FFFF
+call check // cmovno eax, ebx
+mov dword:[$code], 0xC0910F // 0F 91 C0
+mov $want, 0x0000FFFF
+call check // setno al
+mov dword:[$code], 0x0071 // 71 00
+mov $want, 0x0000FFFF
+call check // jno short
+
+; condition b: CF=1
+mov dword:[$code], 0xC3420F // 0F 42 C3
+mov $want, 0xAAAAAAAA
+call check // cmovb eax, ebx
+mov dword:[$code], 0xC0920F // 0F 92 C0
+mov $want, 0xAAAAAAAA
+call check // setb al
+mov dword:[$code], 0x0072 // 72 00
+mov $want, 0xAAAAAAAA
+call check // jb short
+
+; condition nb: CF=0
+mov dword:[$code], 0xC3430F // 0F 43 C3
+mov $want, 0x55555555
+call check // cmovnb eax, ebx
+mov dword:[$code], 0xC0930F // 0F 93 C0
+mov $want, 0x55555555
+call check // setnb al
+mov dword:[$code], 0x0073 // 73 00
+mov $want, 0x55555555
+call check // jnb short
+
+; condition z: ZF=1
+mov dword:[$code], 0xC3440F // 0F 44 C3
+mov $want, 0xF0F0F0F0
+call check // cmovz eax, ebx
+mov dword:[$code], 0xC0940F // 0F 94 C0
+mov $want, 0xF0F0F0F0
+call check // setz al
+mov dword:[$code], 0x0074 // 74 00
+mov $want, 0xF0F0F0F0
+call check // jz short
+
+; condition nz: ZF=0
+mov dword:[$code], 0xC3450F // 0F 45 C3
+mov $want, 0x0F0F0F0F
+call check // cmovnz eax, ebx
+mov dword:[$code], 0xC0950F // 0F 95 C0
+mov $want, 0x0F0F0F0F
+call check // setnz al
+mov dword:[$code], 0x0075 // 75 00
+mov $want, 0x0F0F0F0F
+call check // jnz short
+
+; condition be: CF=1 or ZF=1
+mov dword:[$code], 0xC3460F // 0F 46 C3
+mov $want, 0xFAFAFAFA
+call check // cmovbe eax, ebx
+mov dword:[$code], 0xC0960F // 0F 96 C0
+mov $want, 0xFAFAFAFA
+call check // setbe al
+mov dword:[$code], 0x0076 // 76 00
+mov $want, 0xFAFAFAFA
+call check // jbe short
+
+; condition nbe: CF=0 and ZF=0
+mov dword:[$code], 0xC3470F // 0F 47 C3
+mov $want, 0x05050505
+call check // cmovnbe eax, ebx
+mov dword:[$code], 0xC0970F // 0F 97 C0
+mov $want, 0x05050505
+call check // setnbe al
+mov dword:[$code], 0x0077 // 77 00
+mov $want, 0x05050505
+call check // jnbe short
+
+; condition s: SF=1
+mov dword:[$code], 0xC3480F // 0F 48 C3
+mov $want, 0xFF00FF00
+call check // cmovs eax, ebx
+mov dword:[$code], 0xC0980F // 0F 98 C0
+mov $want, 0xFF00FF00
+call check // sets al
+mov dword:[$code], 0x0078 // 78 00
+mov $want, 0xFF00FF00
+call check // js short
+
+; condition ns: SF=0
+mov dword:[$code], 0xC3490F // 0F 49 C3
+mov $want, 0x00FF00FF
+call check // cmovns eax, ebx
+mov dword:[$code], 0xC0990F // 0F 99 C0
+mov $want, 0x00FF00FF
+call check // setns al
+mov dword:[$code], 0x0079 // 79 00
+mov $want, 0x00FF00FF
+call check // jns short
+
+; condition p: PF=1
+mov dword:[$code], 0xC34A0F // 0F 4A C3
+mov $want, 0xCCCCCCCC
+call check // cmovp eax, ebx
+mov dword:[$code], 0xC09A0F // 0F 9A C0
+mov $want, 0xCCCCCCCC
+call check // setp al
+mov dword:[$code], 0x007A // 7A 00
+mov $want, 0xCCCCCCCC
+call check // jp short
+
+; condition np: PF=0
+mov dword:[$code], 0xC34B0F // 0F 4B C3
+mov $want, 0x33333333
+call check // cmovnp eax, ebx
+mov dword:[$code], 0xC09B0F // 0F 9B C0
+mov $want, 0x33333333
+call check // setnp al
+mov dword:[$code], 0x007B // 7B 00
+mov $want, 0x33333333
+call check // jnp short
+
+; condition l: SF!=OF
+mov dword:[$code], 0xC34C0F // 0F 4C C3
+mov $want, 0x00FFFF00
+call check // cmovl eax, ebx
+mov dword:[$code], 0xC09C0F // 0F 9C C0
+mov $want, 0x00FFFF00
+call check // setl al
+mov dword:[$code], 0x007C // 7C 00
+mov $want, 0x00FFFF00
+call check // jl short
+
+; condition nl: SF=OF
+mov dword:[$code], 0xC34D0F // 0F 4D C3
+mov $want, 0xFF0000FF
+call check // cmovnl eax, ebx
+mov dword:[$code], 0xC09D0F // 0F 9D C0
+mov $want, 0xFF0000FF
+call check // setnl al
+mov dword:[$code], 0x007D // 7D 00
+mov $want, 0xFF0000FF
+call check // jnl short
+
+; condition le: ZF=1 or SF!=OF
+mov dword:[$code], 0xC34E0F // 0F 4E C3
+mov $want, 0xF0FFFFF0
+call check // cmovle eax, ebx
+mov dword:[$code], 0xC09E0F // 0F 9E C0
+mov $want, 0xF0FFFFF0
+call check // setle al
+mov dword:[$code], 0x007E // 7E 00
+mov $want, 0xF0FFFFF0
+call check // jle short
+
+; condition nle: ZF=0 and SF=OF
+mov dword:[$code], 0xC34F0F // 0F 4F C3
+mov $want, 0x0F00000F
+call check // cmovnle eax, ebx
+mov dword:[$code], 0xC09F0F // 0F 9F C0
+mov $want, 0x0F00000F
+call check // setnle al
+mov dword:[$code], 0x007F // 7F 00
+mov $want, 0x0F00000F
+call check // jnle short
+
+; x87 conditional moves
+mov dword:[$code], 0xC1DA // DA C1
+mov $want, 0xAAAAAAAA
+call check // fcmovb st0, st1
+mov dword:[$code], 0xC9DA // DA C9
+mov $want, 0xF0F0F0F0
+call check // fcmove st0, st1
+mov dword:[$code], 0xD1DA // DA D1
+mov $want, 0xFAFAFAFA
+call check // fcmovbe st0, st1
+mov dword:[$code], 0xD9DA // DA D9
+mov $want, 0xCCCCCCCC
+call check // fcmovu st0, st1
+mov dword:[$code], 0xC1DB // DB C1
+mov $want, 0x55555555
+call check // fcmovnb st0, st1
+mov dword:[$code], 0xC9DB // DB C9
+mov $want, 0x0F0F0F0F
+call check // fcmovne st0, st1
+mov dword:[$code], 0xD1DB // DB D1
+mov $want, 0x05050505
+call check // fcmovnbe st0, st1
+mov dword:[$code], 0xD9DB // DB D9
+mov $want, 0x33333333
+call check // fcmovnu st0, st1
+
+; operand forms
+mov dword:[$code], 0x00440F // 0F 44 00
+mov $want, 0xF0F0F0F0
+call check // cmovz eax, [eax/rax]
+mov dword:[$code], 0xC34F0F66 // 66 0F 4F C3
+mov $want, 0x0F00000F
+call check // cmovnle ax, bx
+mov dword:[$code], 0x00940F // 0F 94 00
+mov $want, 0xF0F0F0F0
+call check // setz byte [eax/rax]
+
+; not conditional
+mov dword:[$code], 0x00EB // EB 00
+mov $want, 0xFFFFFFFF
+call check // jmp short
+mov dword:[$code], 0xC3 // C3
+mov $want, 0xFFFFFFFF
+call check // ret
+mov dword:[$code], 0xC38B // 8B C3
+mov $want, 0x00000000
+call check // mov eax, ebx
+mov dword:[$code], 0x90 // 90
+mov $want, 0x00000000
+call check // nop
+mov dword:[$code], 0x08B10F // 0F B1 08
+mov $want, 0x00000000
+call check // cmpxchg [eax/rax], ecx
+
+free $code
+stop
+ret
+
+; check all 32 flag combinations against $want
+check:
+mov $i, 0
+check_loop:
+mov cflags, 0x202 | ($i & 1) | (($i & 2) << 1) | (($i & 0xC) << 4) | (($i & 0x10) << 7)
+testassert dis.branchexec($code) == (($want >> $i) & 1), "{i:$code} with cflags={x:cflags}"
+inc $i
+cmp $i, 0x20
+jb check_loop
+ret

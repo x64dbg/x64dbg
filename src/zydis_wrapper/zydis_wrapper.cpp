@@ -768,7 +768,8 @@ bool Zydis::IsBranchGoingToExecute(ZydisMnemonic id, uint32_t eflags, uint64_t c
     case ZYDIS_MNEMONIC_LOOPNE: //decrement count; jump short if ecx!=0 and zf=0
         return ccx != 1 && !bZF;
     default:
-        return false;
+        //CMOVcc, FCMOVcc, SETcc
+        return IsConditionalGoingToExecute(id, eflags, ccx);
     }
 }
 
@@ -869,7 +870,23 @@ bool Zydis::IsConditionalGoingToExecute(ZydisMnemonic id, uint32_t eflags, uint6
     case ZYDIS_MNEMONIC_SETS: //set byte on condition - sign
         return bSF;
     default:
+        return false;
+    }
+}
+
+bool Zydis::IsConditionalNonBranch() const
+{
+    if(!Success())
+        return false;
+
+    switch(mInstr.info.meta.category)
+    {
+    case ZYDIS_CATEGORY_CMOV:
+    case ZYDIS_CATEGORY_FCMOV:
+    case ZYDIS_CATEGORY_SETCC:
         return true;
+    default:
+        return false;
     }
 }
 

@@ -78,7 +78,7 @@ The expression `utf8(rax)` does not return a number, so it cannot be used as a t
 * `dis.isnop(addr)`: True if the instruction at `addr` is equivalent to a NOP.
 * `dis.isunusual(addr)`: True if the instruction at `addr` is unusual.
 * `dis.branchdest(addr)`: Branch destination of the instruction at `addr` (what it follows if you press enter on it).
-* `dis.branchexec(addr)`: True if the branch at `addr` is going to execute.
+* `dis.branchexec(addr)`: True if the branch at `addr` is going to execute. For conditional instructions (`cmovcc`, `fcmovcc`, `setcc`) it is true if the condition is met.
 * `dis.imm(addr)`: Immediate value of the instruction at `addr`.
 * `dis.brtrue(addr)`: Branch destination of the instruction at `addr`.
 * `dis.brfalse(addr)`: Address of the next instruction if the instruction at `addr` is a conditional branch.

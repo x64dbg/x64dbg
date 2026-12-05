@@ -1,25 +1,28 @@
 # DbgIsJumpGoingToExecute
 
-Function description.
+Checks if the branch at an address will be taken, or if the condition of a conditional instruction is met, based on the current thread's flags.
 
 ```c++
-Function definition.
+bool DbgIsJumpGoingToExecute(duint addr);
 ```
 
 ## Parameters
 
-`param1` Parameter description.
+`addr` Address of the instruction to check.
 
 ## Return Value
 
-Return value description.
+Returns true for `jmp`, `call` and `ret`, and for conditional jumps (`jcc`, `jcxz`, `loop`) that will be taken. For `cmovcc`, `fcmovcc` and `setcc` it returns true if the condition is met. Returns false for other instructions or if the instruction can't be read.
 
 ## Example
 
 ```c++
-Example code.
+duint cip = DbgValFromString("cip");
+if(DbgIsJumpGoingToExecute(cip))
+    GuiAddLogMessage("Branch taken or condition met\n");
 ```
 
 ## Related functions
 
-- List of related functions
+- [DbgGetBranchDestination](./DbgGetBranchDestination.md)
+- [DbgIsDebugging](./DbgIsDebugging.md)

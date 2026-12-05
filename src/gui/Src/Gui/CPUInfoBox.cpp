@@ -489,6 +489,13 @@ void CPUInfoBox::disasmSelectionChanged(duint parVA)
     if(getInfoLine(0) == getInfoLine(1)) //check for duplicate info line
         setInfoLine(1, "");
 
+    if(inst.conditionalNonBranch && commentThis) //CMOVcc, FCMOVcc, SETcc
+    {
+        QString condition = DbgIsJumpGoingToExecute(parVA) ? tr("Condition is true") : tr("Condition is false");
+        QString operand = getInfoLine(0);
+        setInfoLine(0, operand.isEmpty() ? condition : condition + ": " + operand);
+    }
+
     // check references details
     // code extracted from ExtraInfo plugin by torusrxxx
     XREF_INFO xrefInfo;
