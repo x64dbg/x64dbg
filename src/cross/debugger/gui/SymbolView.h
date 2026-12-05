@@ -69,14 +69,7 @@ private:
     StdSearchListView* mSymbolList = nullptr;
     QTimer* mSelectionTimer = nullptr;
 
-    QAction* mFollowModuleAction = nullptr;
-    QAction* mFollowModuleDumpAction = nullptr;
     QAction* mFollowModuleMemMapAction = nullptr;
-    QAction* mCopyModulePathAction = nullptr;
-
-    QAction* mFollowSymbolAction = nullptr;
-    QAction* mFollowSymbolDumpAction = nullptr;
-    QAction* mFollowSymbolImportAction = nullptr;
     QAction* mToggleBreakpointAction = nullptr;
 
     std::vector<ElfBugModuleInfo> mModules;

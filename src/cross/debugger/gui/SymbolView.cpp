@@ -18,6 +18,7 @@
 #include <StringUtil.h>
 #include <algorithm>
 #include <cstring>
+#include <numeric>
 #include <unordered_set>
 
 namespace
@@ -78,45 +79,58 @@ namespace
         }
     }
 
-    template<typename Selection>
-    void remapSelectionAfterSort(Selection & selection, const std::vector<size_t> & index)
+    template<typename DataVec, typename SortFn, typename Selection>
+    void sortTableRows(DataVec & data,
+                       std::vector<QIcon>* icons,
+                       const duint column,
+                       const bool ascending,
+                       const bool sortByUserdata,
+                       const SortFn & sortFn,
+                       Selection & selection)
     {
-        const size_t n = index.size();
-        if(selection.firstSelectedIndex >= n)
+        if(data.size() < 2)
             return;
 
-        std::vector<duint> inv(n);
-        for(size_t i = 0; i < n; ++i)
-            inv[index[i]] = static_cast<duint>(i);
-
-        const duint newFirst = inv[selection.firstSelectedIndex];
-        const duint lo = std::min(selection.fromIndex, selection.toIndex);
-        const duint hi = std::max(selection.fromIndex, selection.toIndex);
-        if(lo == hi || hi >= n)
+        auto rowLess = [column, ascending, sortByUserdata, &sortFn](const auto & a, const auto & b) -> bool
         {
-            selection.firstSelectedIndex = newFirst;
-            selection.fromIndex = newFirst;
-            selection.toIndex = newFirst;
+            if(sortByUserdata)
+                return ascending ? a[column].userdata < b[column].userdata : b[column].userdata < a[column].userdata;
+            return ascending ? sortFn(a[column].text, b[column].text) : sortFn(b[column].text, a[column].text);
+        };
+        if(std::is_sorted(data.begin(), data.end(), rowLess))
             return;
-        }
 
-        duint newMin = inv[lo];
-        duint newMax = inv[lo];
-        for(duint r = lo + 1; r <= hi; ++r)
+        std::vector<size_t> index(data.size());
+        std::iota(index.begin(), index.end(), 0);
+        std::stable_sort(index.begin(), index.end(), [&data, &rowLess](const size_t a, const size_t b)
         {
-            newMin = std::min(newMin, inv[r]);
-            newMax = std::max(newMax, inv[r]);
+            return rowLess(data[a], data[b]);
+        });
+
+        DataVec sorted(index.size());
+        std::vector<QIcon> sortedIcons;
+        if(icons)
+            sortedIcons.resize(index.size());
+        for(size_t i = 0; i < index.size(); ++i)
+        {
+            sorted[i] = std::move(data[index[i]]);
+            if(icons)
+                sortedIcons[i] = std::move((*icons)[index[i]]);
         }
-        selection.firstSelectedIndex = newFirst;
-        if(newMax - newMin == hi - lo)
+        data = std::move(sorted);
+        if(icons)
+            *icons = std::move(sortedIcons);
+
+        if(selection.firstSelectedIndex < index.size())
         {
-            selection.fromIndex = newMin;
-            selection.toIndex = newMax;
-        }
-        else
-        {
-            selection.fromIndex = newFirst;
-            selection.toIndex = newFirst;
+            const auto it = std::find(index.begin(), index.end(), static_cast<size_t>(selection.firstSelectedIndex));
+            if(it != index.end())
+            {
+                const auto newPos = static_cast<duint>(it - index.begin());
+                selection.firstSelectedIndex = newPos;
+                selection.fromIndex = newPos;
+                selection.toIndex = newPos;
+            }
         }
     }
 
@@ -161,44 +175,10 @@ namespace
 
         void sortRows(const duint column, const bool ascending) override
         {
-            if(column >= mColumnSortFunctions.size() || mData.size() < 2)
-                return;
-
-            const auto & sortFn = mColumnSortFunctions[column];
-            auto rowLess = [column, ascending, &sortFn](const std::vector<CellData> & a,
-                           const std::vector<CellData> & b) -> bool
-            {
-                if(column == ColModBase || column == ColModSymbols)
-                {
-                    return ascending
-                    ? a[column].userdata < b[column].userdata
-                    : b[column].userdata < a[column].userdata;
-                }
-                return ascending
-                ? sortFn(a[column].text, b[column].text)
-                : sortFn(b[column].text, a[column].text);
-            };
-            if(std::is_sorted(mData.begin(), mData.end(), rowLess))
-                return;
-
-            std::vector<size_t> index(mData.size());
-            for(size_t i = 0; i < index.size(); ++i)
-                index[i] = i;
-            std::stable_sort(index.begin(), index.end(), [this, &rowLess](const size_t a, const size_t b)
-            {
-                return rowLess(mData[a], mData[b]);
-            });
-
-            auto prevData = std::move(mData);
-            auto prevIcons = std::move(mIcon);
-            mData.resize(index.size());
-            mIcon.resize(index.size());
-            for(size_t i = 0; i < index.size(); ++i)
-            {
-                mData[i] = std::move(prevData[index[i]]);
-                mIcon[i] = std::move(prevIcons[index[i]]);
-            }
-            remapSelectionAfterSort(mSelection, index);
+            if(column < mColumnSortFunctions.size())
+                sortTableRows(mData, &mIcon, column, ascending,
+                              column == ColModBase || column == ColModSymbols,
+                              mColumnSortFunctions[column], mSelection);
         }
 
     private:
@@ -221,39 +201,10 @@ namespace
 
         void sortRows(const duint column, const bool ascending) override
         {
-            if(column >= mColumnSortFunctions.size() || mData.size() < 2)
-                return;
-
-            const auto & sortFn = mColumnSortFunctions[column];
-            auto rowLess = [column, ascending, &sortFn](const std::vector<CellData> & a,
-                           const std::vector<CellData> & b) -> bool
-            {
-                if(column == ColSymAddress)
-                {
-                    return ascending
-                    ? a[column].userdata < b[column].userdata
-                    : b[column].userdata < a[column].userdata;
-                }
-                return ascending
-                ? sortFn(a[column].text, b[column].text)
-                : sortFn(b[column].text, a[column].text);
-            };
-            if(std::is_sorted(mData.begin(), mData.end(), rowLess))
-                return;
-
-            std::vector<size_t> index(mData.size());
-            for(size_t i = 0; i < index.size(); ++i)
-                index[i] = i;
-            std::stable_sort(index.begin(), index.end(), [this, &rowLess](const size_t a, const size_t b)
-            {
-                return rowLess(mData[a], mData[b]);
-            });
-
-            auto prevData = std::move(mData);
-            mData.resize(index.size());
-            for(size_t i = 0; i < index.size(); ++i)
-                mData[i] = std::move(prevData[index[i]]);
-            remapSelectionAfterSort(mSelection, index);
+            if(column < mColumnSortFunctions.size())
+                sortTableRows(mData, nullptr, column, ascending,
+                              column == ColSymAddress,
+                              mColumnSortFunctions[column], mSelection);
         }
 
     protected:
@@ -290,6 +241,7 @@ namespace
     {
         return a.base == b.base &&
                a.size == b.size &&
+               a.code_base == b.code_base &&
                a.party == b.party &&
                a.symbol_count == b.symbol_count &&
                std::strcmp(a.name, b.name) == 0 &&
@@ -316,57 +268,6 @@ namespace
                 return &mod;
         }
         return nullptr;
-    }
-
-    // Prefer the module's first executable segment when following a module in Disassembly,
-    // since ELF load bases typically begin with the read-only ELF header (and may have
-    // alignment holes or PROT_NONE guard pages between PT_LOAD[0] and .text).
-    duint moduleCodeAddress(DbgAdapter* adapter, const duint modBase, const duint modSize)
-    {
-        if(!adapter || modBase == 0)
-            return modBase;
-
-        const duint modEnd = (modSize != 0 && modBase <= ~static_cast<duint>(0) - modSize)
-                             ? (modBase + modSize)
-                             : 0;
-        constexpr duint kPageSize = 0x1000;
-        duint addr = modBase;
-        for(int step = 0; step < 64; ++step)
-        {
-            if(adapter->isCodePtr(addr))
-                return addr;
-
-            duint segBase = 0;
-            duint segSize = 0;
-            duint next = 0;
-            if(adapter->getRange(addr, segBase, segSize) && segSize != 0)
-            {
-                next = segBase + segSize;
-            }
-            else if(modEnd != 0)
-            {
-                next = addr + kPageSize;
-            }
-            else
-            {
-                break;
-            }
-            if(next <= addr)
-                break;
-            if(modEnd != 0)
-            {
-                if(next >= modEnd)
-                    break;
-            }
-            else
-            {
-                duint nextModBase = 0;
-                if(!adapter->modBaseFromAddr(next, nextModBase) || nextModBase != modBase)
-                    break;
-            }
-            addr = next;
-        }
-        return modBase;
     }
 }
 
@@ -465,31 +366,11 @@ void SymbolView::focusModuleList()
 
 void SymbolView::setupActions()
 {
-    const QIcon disasmIcon = DIcon("processor64");
-
-    mFollowModuleAction = new QAction(disasmIcon, tr("&Follow in Disassembler"), this);
-    connect(mFollowModuleAction, &QAction::triggered, this, &SymbolView::onFollowModule);
-
-    mFollowModuleDumpAction = new QAction(DIcon("dump"), tr("Follow in &Dump"), this);
-    connect(mFollowModuleDumpAction, &QAction::triggered, this, &SymbolView::onFollowModuleDump);
-
     mFollowModuleMemMapAction = new QAction(DIcon("memmap_find_address_page"), tr("Follow in &Memory Map"), this);
     mFollowModuleMemMapAction->setShortcut(ConfigShortcut("ActionFollowMemMap"));
     mFollowModuleMemMapAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     mModuleList->addAction(mFollowModuleMemMapAction);
     connect(mFollowModuleMemMapAction, &QAction::triggered, this, &SymbolView::onFollowModuleMemoryMap);
-
-    mCopyModulePathAction = new QAction(DIcon("copyfilepath"), tr("Copy File &Path"), this);
-    connect(mCopyModulePathAction, &QAction::triggered, this, &SymbolView::onCopyModulePath);
-
-    mFollowSymbolAction = new QAction(disasmIcon, tr("&Follow in Disassembler"), this);
-    connect(mFollowSymbolAction, &QAction::triggered, this, &SymbolView::onFollowSymbol);
-
-    mFollowSymbolDumpAction = new QAction(DIcon("dump"), tr("Follow in &Dump"), this);
-    connect(mFollowSymbolDumpAction, &QAction::triggered, this, &SymbolView::onFollowSymbolDump);
-
-    mFollowSymbolImportAction = new QAction(DIcon("import"), tr("Follow &Imported Address"), this);
-    connect(mFollowSymbolImportAction, &QAction::triggered, this, &SymbolView::onFollowSymbolImport);
 
     mToggleBreakpointAction = new QAction(DIcon("breakpoint"), tr("Toggle &Breakpoint"), this);
     mToggleBreakpointAction->setShortcut(ConfigShortcut("ActionToggleBreakpoint"));
@@ -836,11 +717,11 @@ void SymbolView::onModuleContextMenu(QMenu* menu)
     if(row >= mModuleList->mCurList->getRowCount())
         return;
 
-    menu->addAction(mFollowModuleAction);
-    menu->addAction(mFollowModuleDumpAction);
+    menu->addAction(DIcon("processor64"), tr("&Follow in Disassembler"), this, &SymbolView::onFollowModule);
+    menu->addAction(DIcon("dump"), tr("Follow in &Dump"), this, &SymbolView::onFollowModuleDump);
     menu->addAction(mFollowModuleMemMapAction);
     if(!mModuleList->mCurList->getCellContent(row, ColModPath).isEmpty())
-        menu->addAction(mCopyModulePathAction);
+        menu->addAction(DIcon("copyfilepath"), tr("Copy File &Path"), this, &SymbolView::onCopyModulePath);
 }
 
 void SymbolView::onSymbolContextMenu(QMenu* menu)
@@ -850,10 +731,10 @@ void SymbolView::onSymbolContextMenu(QMenu* menu)
     if(!mAdapter || !mAdapter->isActive() || !selectedSymbol(addr, kind))
         return;
 
-    menu->addAction(mFollowSymbolAction);
-    menu->addAction(mFollowSymbolDumpAction);
+    menu->addAction(DIcon("processor64"), tr("&Follow in Disassembler"), this, &SymbolView::onFollowSymbol);
+    menu->addAction(DIcon("dump"), tr("Follow in &Dump"), this, &SymbolView::onFollowSymbolDump);
     if(kind == ElfBugSymbol_Import)
-        menu->addAction(mFollowSymbolImportAction);
+        menu->addAction(DIcon("import"), tr("Follow &Imported Address"), this, &SymbolView::onFollowSymbolImport);
     if(canToggleBreakpointOnSelection())
     {
         menu->addSeparator();
@@ -868,7 +749,7 @@ void SymbolView::onFollowModule()
     if(const duint base = selectedModuleBase(); base != 0)
     {
         const ElfBugModuleInfo* mod = findModuleByBase(mModules, base);
-        const duint target = moduleCodeAddress(mAdapter, base, mod ? mod->size : 0);
+        const duint target = (mod && mod->code_base != 0) ? mod->code_base : base;
         if(mAdapter->isValidPtr(target))
             emit followDisasmRequested(target);
     }

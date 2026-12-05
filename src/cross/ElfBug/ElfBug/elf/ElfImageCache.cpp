@@ -138,38 +138,17 @@ namespace ElfBug
             return {};
         }
 
-        struct DebugCandidate
+        int openWithTraceeRoot(const pid_t pid, const std::string & path, const bool tryTraceeRoot)
         {
-            std::string path;
-            bool tryTraceeRoot = false;
-        };
-
-        void addCandidate(std::vector<DebugCandidate> & out, std::string path, const bool tryTraceeRoot)
-        {
-            const bool duplicate = std::any_of(out.begin(), out.end(), [&](const DebugCandidate & item)
+            if(tryTraceeRoot && pid > 0 && pid != getpid() && path.starts_with('/'))
             {
-                return item.path == path && item.tryTraceeRoot == tryTraceeRoot;
-            });
-            if(!duplicate)
-                out.push_back({std::move(path), tryTraceeRoot});
-        }
-
-        int openCandidateFd(const pid_t pid, const DebugCandidate & candidate)
-        {
-            if(candidate.tryTraceeRoot && pid > 0 && pid != getpid() && candidate.path.starts_with('/'))
-            {
-                const int fd = open((procfs::Path(pid, "root") + candidate.path).c_str(), kOpenFlags);
+                const int fd = open((procfs::Path(pid, "root") + path).c_str(), kOpenFlags);
                 if(fd != -1)
                     return fd;
                 if(errno != ENOENT && errno != EACCES && errno != EPERM && errno != ENOTDIR && errno != ENAMETOOLONG)
                     return -1;
             }
-            return open(candidate.path.c_str(), kOpenFlags);
-        }
-
-        bool isSameFileStat(const struct stat & a, const struct stat* b)
-        {
-            return b != nullptr && a.st_dev == b->st_dev && a.st_ino == b->st_ino;
+            return open(path.c_str(), kOpenFlags);
         }
 
         ElfReader makeFdReader(const int fd)
@@ -178,6 +157,29 @@ namespace ElfBug
             {
                 return readFully(fd, buffer, size, offset);
             };
+        }
+
+        template<typename ValidateFn>
+        bool tryMergeDebugCandidate(const pid_t pid,
+                                    const std::string & path,
+                                    const bool tryTraceeRoot,
+                                    const uint64_t maxFileBytes,
+                                    const struct stat* mainStat,
+                                    const ValidateFn & validate,
+                                    ElfImage & image)
+        {
+            const ScopedFd fd(openWithTraceeRoot(pid, path, tryTraceeRoot));
+            if(fd.fd == -1)
+                return false;
+            struct stat st = {};
+            if(fstat(fd.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0)
+                return false;
+            if(maxFileBytes != 0 && static_cast<uint64_t>(st.st_size) > maxFileBytes)
+                return false;
+            if(mainStat && st.st_dev == mainStat->st_dev && st.st_ino == mainStat->st_ino)
+                return false;
+            const ElfReader debugRead = makeFdReader(fd.fd);
+            return validate(fd.fd, debugRead) && image.MergeSeparateDebugSymbols(debugRead);
         }
 
         bool loadSeparateDebugInfo(const pid_t pid,
@@ -191,28 +193,20 @@ namespace ElfBug
             const std::string & buildId = image.BuildId();
             if(buildId.size() >= 4)
             {
-                std::vector<DebugCandidate> candidates;
+                auto matchBuildId = [&](const int, const ElfReader & debugRead)
+                {
+                    return ElfImage::ReadBuildId(debugRead) == buildId;
+                };
                 if(!debugRoot.empty())
                 {
-                    const std::string_view prefix(buildId.data(), 2);
-                    const std::string rest = buildId.substr(2) + ".debug";
-                    addCandidate(candidates, joinPath(joinPath(joinPath(debugRoot, ".build-id"), prefix), rest), true);
+                    const std::string rel = ".build-id/" + buildId.substr(0, 2) + "/" + buildId.substr(2) + ".debug";
+                    if(tryMergeDebugCandidate(pid, joinPath(debugRoot, rel), true, 0, mainStat, matchBuildId, image))
+                        return true;
                 }
                 if(!debuginfodCacheDir.empty())
-                    addCandidate(candidates, joinPath(joinPath(debuginfodCacheDir, buildId), "debuginfo"), false);
-
-                for(const auto & candidate : candidates)
                 {
-                    const ScopedFd fd(openCandidateFd(pid, candidate));
-                    if(fd.fd == -1)
-                        continue;
-                    struct stat st = {};
-                    if(fstat(fd.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || isSameFileStat(st, mainStat))
-                        continue;
-                    const ElfReader debugRead = makeFdReader(fd.fd);
-                    if(ElfImage::ReadBuildId(debugRead) != buildId)
-                        continue;
-                    if(image.MergeSeparateDebugSymbols(debugRead))
+                    const std::string rel = buildId + "/debuginfo";
+                    if(tryMergeDebugCandidate(pid, joinPath(debuginfodCacheDir, rel), false, 0, mainStat, matchBuildId, image))
                         return true;
                 }
             }
@@ -225,40 +219,29 @@ namespace ElfBug
                 const std::string_view dir = slash == 0
                                              ? std::string_view("/")
                                              : std::string_view(request.path.data(), slash);
-
-                std::vector<DebugCandidate> candidates;
-                addCandidate(candidates, joinPath(dir, link.filename), true);
-                addCandidate(candidates, joinPath(joinPath(dir, ".debug"), link.filename), true);
-                if(!debugRoot.empty())
+                auto matchDebugLink = [&](const int fd, const ElfReader & debugRead)
                 {
-                    const std::string_view relDir = dir.size() > 1 ? dir.substr(1) : std::string_view{};
-                    const std::string dbgDir = relDir.empty() ? debugRoot : joinPath(debugRoot, relDir);
-                    addCandidate(candidates, joinPath(dbgDir, link.filename), true);
-                }
-
-                for(const auto & candidate : candidates)
-                {
-                    const ScopedFd fd(openCandidateFd(pid, candidate));
-                    if(fd.fd == -1)
-                        continue;
-                    struct stat st = {};
-                    if(fstat(fd.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
-                            static_cast<uint64_t>(st.st_size) > kMaxDebugLinkFileBytes ||
-                            isSameFileStat(st, mainStat))
-                        continue;
-                    const ElfReader debugRead = makeFdReader(fd.fd);
                     if(!image.IsCompatibleDebugElf(debugRead))
-                        continue;
+                        return false;
                     if(!buildId.empty())
                     {
                         const std::string candId = ElfImage::ReadBuildId(debugRead);
                         if(!candId.empty() && candId != buildId)
-                            continue;
+                            return false;
                     }
-                    const auto crc = computeFileCrc32(fd.fd);
-                    if(!crc || *crc != link.crc32)
-                        continue;
-                    if(image.MergeSeparateDebugSymbols(debugRead))
+                    const auto crc = computeFileCrc32(fd);
+                    return crc.has_value() && *crc == link.crc32;
+                };
+
+                if(tryMergeDebugCandidate(pid, joinPath(dir, link.filename), true, kMaxDebugLinkFileBytes, mainStat, matchDebugLink, image))
+                    return true;
+                if(tryMergeDebugCandidate(pid, joinPath(dir, ".debug/" + link.filename), true, kMaxDebugLinkFileBytes, mainStat, matchDebugLink, image))
+                    return true;
+                if(!debugRoot.empty())
+                {
+                    const std::string_view relDir = dir.size() > 1 ? dir.substr(1) : std::string_view{};
+                    const std::string dbgDir = relDir.empty() ? debugRoot : joinPath(debugRoot, relDir);
+                    if(tryMergeDebugCandidate(pid, joinPath(dbgDir, link.filename), true, kMaxDebugLinkFileBytes, mainStat, matchDebugLink, image))
                         return true;
                 }
             }
@@ -308,12 +291,7 @@ namespace ElfBug
             if(fd.fd == -1 && request.mainProgram)
                 fd.reset(open(procfs::Path(pid, "exe").c_str(), kOpenFlags));
             if(fd.fd == -1 && request.path.starts_with('/'))
-            {
-                // Paths in maps are relative to the tracee's root, which differs inside a container or chroot.
-                fd.reset(open((procfs::Path(pid, "root") + request.path).c_str(), kOpenFlags));
-                if(fd.fd == -1 && (errno == ENOENT || errno == ENAMETOOLONG))
-                    fd.reset(open(request.path.c_str(), kOpenFlags));
-            }
+                fd.reset(openWithTraceeRoot(pid, request.path, true));
 
             std::optional<ElfImage> parsed;
             struct stat mainStat = {};

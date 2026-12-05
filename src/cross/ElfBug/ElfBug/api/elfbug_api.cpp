@@ -117,6 +117,7 @@ namespace
         ElfBugModuleInfo info = {};
         info.base = mod.base;
         info.size = mod.size;
+        info.code_base = mod.codeBase;
         info.party = toApiParty(mod.party);
         info.symbol_count = mod.symbolCount;
         copyString(info.name, sizeof(info.name), mod.name);

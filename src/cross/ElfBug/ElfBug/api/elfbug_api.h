@@ -126,6 +126,7 @@ typedef struct
 {
     uint64_t base;
     uint64_t size;
+    uint64_t code_base;
     ElfBugParty party;
     uint32_t symbol_count;
     char name[ELFBUG_MODULE_NAME_SIZE];

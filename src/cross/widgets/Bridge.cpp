@@ -280,12 +280,17 @@ bool DbgGetStringAt(duint addr, char* str)
     return false;
 }
 
-static bool evalTerm(const char* begin, const char* end, duint & value, bool allowSymbol = true)
+static void trimRange(const char* & begin, const char* & end)
 {
     while(begin < end && std::isspace(static_cast<unsigned char>(*begin)))
         ++begin;
     while(end > begin && std::isspace(static_cast<unsigned char>(end[-1])))
         --end;
+}
+
+static bool evalNumericOrReg(const char* begin, const char* end, duint & value)
+{
+    trimRange(begin, end);
     if(begin == end)
         return false;
 
@@ -294,11 +299,10 @@ static bool evalTerm(const char* begin, const char* end, duint & value, bool all
     // 1. Explicit 0x / 0X prefix is always hexadecimal.
     if(len >= 2 && begin[0] == '0' && (begin[1] == 'x' || begin[1] == 'X'))
     {
-        const char* hexBegin = begin + 2;
-        if(hexBegin == end)
+        if(len == 2)
             return false;
         duint parsed = 0;
-        const auto [ptr, ec] = std::from_chars(hexBegin, end, parsed, 16);
+        const auto [ptr, ec] = std::from_chars(begin + 2, end, parsed, 16);
         if(ec != std::errc{} || ptr != end)
             return false;
         value = parsed;
@@ -328,46 +332,49 @@ static bool evalTerm(const char* begin, const char* end, duint & value, bool all
         }
     }
 
-    // 3. Bare hexadecimal before bare symbols (matches Windows x64dbg so "rsp+c", "rbp-10", "main+f"
-    //    never resolve hex offsets to local symbols; hex-named symbols still work as "mod:add").
+    // 3. Bare hexadecimal (matches Windows x64dbg so "rsp+c", "main+f" parse as hex offsets).
+    duint parsed = 0;
+    const auto [ptr, ec] = std::from_chars(begin, end, parsed, 16);
+    if(ec == std::errc{} && ptr == end)
     {
-        duint parsed = 0;
-        const auto [ptr, ec] = std::from_chars(begin, end, parsed, 16);
-        if(ec == std::errc{} && ptr == end)
-        {
-            value = parsed;
-            return true;
-        }
+        value = parsed;
+        return true;
     }
+    return false;
+}
 
-    // 4. Symbols and loaded module bases (mod:sym, mod.sym, JMP.&sym, &sym, C++ names, or module name).
-    if(len <= MAX_STRING_SIZE)
+static bool evalAtom(const char* begin, const char* end, duint & value, bool allowSymbol, bool allowModule)
+{
+    trimRange(begin, end);
+    if(begin == end)
+        return false;
+    if(evalNumericOrReg(begin, end, value))
+        return true;
+
+    const auto len = static_cast<size_t>(end - begin);
+    if((allowSymbol || allowModule) && len <= MAX_STRING_SIZE)
     {
         const std::string term(begin, len);
         auto* mem = gMemory.load();
         if(allowSymbol && mem->symbolFromName(term.c_str(), value))
             return true;
-        if(mem->modBaseFromName(term.c_str(), value))
+        if(allowModule && mem->modBaseFromName(term.c_str(), value))
             return true;
     }
-
     return false;
 }
 
-static bool evalSignedTerm(const char* begin, const char* end, duint & value, bool allowSymbol)
+static bool evalSignedAtom(const char* begin, const char* end, duint & value, bool allowSymbol, bool allowModule)
 {
-    while(begin < end && std::isspace(static_cast<unsigned char>(*begin)))
-        ++begin;
-    while(end > begin && std::isspace(static_cast<unsigned char>(end[-1])))
-        --end;
+    trimRange(begin, end);
     if(begin == end)
         return false;
-    if(evalTerm(begin, end, value, allowSymbol))
+    if(evalAtom(begin, end, value, allowSymbol, allowModule))
         return true;
     if(*begin == '+' || *begin == '-')
     {
         duint rhs = 0;
-        if(evalTerm(begin + 1, end, rhs, allowSymbol))
+        if(evalAtom(begin + 1, end, rhs, allowSymbol, allowModule))
         {
             value = (*begin == '-') ? (static_cast<duint>(0) - rhs) : rhs;
             return true;
@@ -376,150 +383,51 @@ static bool evalSignedTerm(const char* begin, const char* end, duint & value, bo
     return false;
 }
 
-static bool isOperatorAngle(const char* begin, const char* p)
-{
-    const char* opStart = p;
-    while(opStart > begin && (opStart[-1] == '>' || opStart[-1] == '<' || opStart[-1] == '=' || opStart[-1] == '-'))
-        --opStart;
-    if(static_cast<size_t>(opStart - begin) < 8 || std::memcmp(opStart - 8, "operator", 8) != 0)
-        return false;
-    if(opStart - 8 == begin)
-        return true;
-    const auto prev = static_cast<unsigned char>(opStart[-9]);
-    return !std::isalnum(prev) && prev != '_';
-}
-
-static bool evalModuleQualifiedFast(const char* begin, const char* end, duint & value)
-{
-    // If the expression has a single top-level ':' whose left side is a loaded module
-    // (e.g. "my-libc:printf"), resolve directly before splitting on '-' in the module name.
-    int parenDepth = 0;
-    int angleDepth = 0;
-    int bracketDepth = 0;
-    const char* colon = nullptr;
-    for(const char* p = begin; p < end; ++p)
-    {
-        const char ch = *p;
-        if(ch == '(')
-            ++parenDepth;
-        else if(ch == ')' && parenDepth > 0)
-            --parenDepth;
-        else if(ch == '[')
-            ++bracketDepth;
-        else if(ch == ']' && bracketDepth > 0)
-            --bracketDepth;
-        else if(parenDepth == 0 && ch == '<')
-            ++angleDepth;
-        else if(parenDepth == 0 && ch == '>' && angleDepth > 0)
-            --angleDepth;
-        else if(parenDepth == 0 && angleDepth == 0 && bracketDepth == 0 && ch == ':')
-        {
-            if(p + 1 < end && p[1] == ':')
-            {
-                ++p;
-                continue;
-            }
-            colon = p;
-            break;
-        }
-    }
-    if(!colon)
-        return false;
-
-    const char* modEnd = colon;
-    while(modEnd > begin && std::isspace(static_cast<unsigned char>(modEnd[-1])))
-        --modEnd;
-    if(modEnd <= begin || static_cast<size_t>(modEnd - begin) > MAX_MODULE_SIZE)
-        return false;
-
-    const std::string mod(begin, static_cast<size_t>(modEnd - begin));
-    duint modBase = 0;
-    auto* mem = gMemory.load();
-    if(!mem->modBaseFromName(mod.c_str(), modBase))
-        return false;
-
-    const auto len = static_cast<size_t>(end - begin);
-    if(len > MAX_STRING_SIZE)
-        return false;
-    const std::string full(begin, len);
-    return mem->symbolFromName(full.c_str(), value);
-}
-
 static bool evalExpr(const char* begin, const char* end, duint & value)
 {
-    while(begin < end && std::isspace(static_cast<unsigned char>(*begin)))
-        ++begin;
-    while(end > begin && std::isspace(static_cast<unsigned char>(end[-1])))
-        --end;
+    trimRange(begin, end);
     if(begin == end)
         return false;
 
-    const char* const origBegin = begin;
-    const char* const origEnd = end;
+    // Peel trailing "+/- <hex|register>" terms from the right so hyphenated modules and
+    // C++ names ("ld-linux-x86-64:malloc+10", "Foo::operator<<(int)+8") stay intact.
     duint rhsAcc = 0;
-
     while(true)
     {
-        while(begin < end && std::isspace(static_cast<unsigned char>(*begin)))
-            ++begin;
-        while(end > begin && std::isspace(static_cast<unsigned char>(end[-1])))
-            --end;
+        trimRange(begin, end);
         if(begin == end)
-            break;
+            return false;
 
-        // Try fast terms first (0x hex, registers, bare hex, module names like libstdc++ / ld-linux-x86-64,
-        // and loaded module:symbol) before '+' / '-' splitting, avoiding full-symbol demangle scans on "rsp+8".
         duint whole = 0;
-        if(evalSignedTerm(begin, end, whole, false) || evalModuleQualifiedFast(begin, end, whole))
+        if(evalSignedAtom(begin, end, whole, false, true))
         {
             value = whole + rhsAcc;
             return true;
         }
 
-        // Peel off the rightmost top-level '+ term' or '- term' outside (), <>, [].
         const char* split = nullptr;
         duint rhs = 0;
-        int parenDepth = 0;
-        int angleDepth = 0;
-        int bracketDepth = 0;
         for(const char* p = end - 1; p > begin; --p)
         {
-            const char ch = *p;
-            if(ch == ')')
-                ++parenDepth;
-            else if(ch == '(' && parenDepth > 0)
-                --parenDepth;
-            else if(ch == ']')
-                ++bracketDepth;
-            else if(ch == '[' && bracketDepth > 0)
-                --bracketDepth;
-            else if(parenDepth == 0 && ch == '>' && !isOperatorAngle(begin, p))
-                ++angleDepth;
-            else if(parenDepth == 0 && ch == '<' && angleDepth > 0 && !isOperatorAngle(begin, p))
-                --angleDepth;
-            else if(parenDepth == 0 && angleDepth == 0 && bracketDepth == 0 && (ch == '+' || ch == '-'))
-            {
-                // If preceded by another '+'/'-' (e.g. "rsp + -8"), keep this sign attached to RHS
-                // unless the LHS before p is itself a valid fast term (e.g. "libstdc+++0x1000").
-                const char* prev = p;
-                while(prev > begin && std::isspace(static_cast<unsigned char>(prev[-1])))
-                    --prev;
-                if(prev > begin && (prev[-1] == '+' || prev[-1] == '-'))
-                {
-                    duint lhsProbe = 0;
-                    if(!evalTerm(begin, p, lhsProbe, false))
-                        continue;
-                }
+            if(*p != '+' && *p != '-')
+                continue;
 
-                const char* rhsBegin = p + 1;
-                while(rhsBegin < end && std::isspace(static_cast<unsigned char>(*rhsBegin)))
-                    ++rhsBegin;
-                if(rhsBegin < end && *rhsBegin != '(' && *rhsBegin != ')' && *rhsBegin != '>' && *rhsBegin != ']' &&
-                        evalSignedTerm(rhsBegin, end, rhs, true))
-                {
-                    split = p;
-                    break;
-                }
+            // Keep the second sign in "rsp + -8" attached to RHS unless LHS is itself a
+            // fast term such as "libstdc++" in "libstdc+++0x1000".
+            const char* prev = p;
+            while(prev > begin && std::isspace(static_cast<unsigned char>(prev[-1])))
+                --prev;
+            if(prev > begin && (prev[-1] == '+' || prev[-1] == '-'))
+            {
+                duint lhsProbe = 0;
+                if(!evalAtom(begin, p, lhsProbe, false, true))
+                    continue;
+            }
+
+            if(evalSignedAtom(p + 1, end, rhs, false, false))
+            {
+                split = p;
+                break;
             }
         }
         if(split)
@@ -529,20 +437,13 @@ static bool evalExpr(const char* begin, const char* end, duint & value)
             continue;
         }
 
-        // No binary '+' / '-' split matched: try full symbol lookup on the remaining expression
-        // (covers bare symbols, C++ templates, and operator+ / operator-).
-        if(evalSignedTerm(begin, end, whole, true))
+        if(evalSignedAtom(begin, end, whole, true, true))
         {
             value = whole + rhsAcc;
             return true;
         }
-        break;
+        return false;
     }
-
-    // Fallback when a greedy split consumed '-' inside a full symbol name (e.g. "non-virtual thunk to ...").
-    if(end != origEnd && evalSignedTerm(origBegin, origEnd, value, true))
-        return true;
-    return false;
 }
 
 duint DbgEval(const char* expr, bool* success)

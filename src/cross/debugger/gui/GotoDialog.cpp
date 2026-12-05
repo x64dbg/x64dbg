@@ -68,9 +68,8 @@ void GotoDialog::showEvent(QShowEvent* event)
 void GotoDialog::accept()
 {
     duint value = 0;
-    bool validExpr = false;
     bool validPtr = false;
-    if(!evaluate(mEdit->text(), value, validExpr, validPtr) || !validPtr)
+    if(!evaluate(mEdit->text(), value, validPtr) || !validPtr)
     {
         onTextChanged(mEdit->text());
         return;
@@ -83,10 +82,9 @@ void GotoDialog::accept()
     QDialog::accept();
 }
 
-bool GotoDialog::evaluate(const QString & text, duint & outAddr, bool & validExpr, bool & validPtr)
+bool GotoDialog::evaluate(const QString & text, duint & outAddr, bool & validPtr)
 {
     outAddr = 0;
-    validExpr = false;
     validPtr = false;
 
     if(!DbgIsDebugging())
@@ -100,7 +98,6 @@ bool GotoDialog::evaluate(const QString & text, duint & outAddr, bool & validExp
     if(!DbgFunctions()->ValFromString(utf8.constData(), &value))
         return false;
 
-    validExpr = true;
     outAddr = value;
 
     unsigned char probe = 0;
@@ -129,11 +126,8 @@ void GotoDialog::onTextChanged(const QString & text)
     }
 
     duint value = 0;
-    bool validExpr = false;
     bool validPtr = false;
-    evaluate(trimmed, value, validExpr, validPtr);
-
-    if(!validExpr)
+    if(!evaluate(trimmed, value, validPtr))
     {
         mStatusLabel->setText(tr("<font color='#FF5555'><b>Invalid expression...</b></font>"));
         okButton->setEnabled(false);

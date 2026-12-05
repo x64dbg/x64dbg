@@ -105,37 +105,21 @@ fi
 # Use bundled QAdwaitaDecorations on GNOME Wayland when available (crisp native
 # Wayland HiDPI + GNOME titlebar/shadows), and sanitize distro-set QT_WAYLAND_DECORATION
 # values that point to host plugins not present inside the AppImage.
-HAS_ADWAITA=0
-if [ -f "$HERE/usr/plugins/wayland-decoration-client/libqadwaitadecorations.so" ]; then
-    HAS_ADWAITA=1
-fi
-
 if [ "$XDG_SESSION_TYPE" = "wayland" ] || [ -n "$WAYLAND_DISPLAY" ]; then
-    if [ -z "$QT_WAYLAND_DECORATION" ]; then
-        case "${XDG_CURRENT_DESKTOP}:${XDG_SESSION_DESKTOP}" in
-            *GNOME*|*gnome*)
-                if [ "$HAS_ADWAITA" = "1" ]; then
-                    export QT_WAYLAND_DECORATION=adwaita
-                fi
-                ;;
-        esac
-    else
-        case "$QT_WAYLAND_DECORATION" in
-            bradient) ;;
-            adwaita|gnome)
-                if [ "$HAS_ADWAITA" != "1" ]; then
-                    export QT_WAYLAND_DECORATION=bradient
-                fi
-                ;;
-            *)
-                if [ "$HAS_ADWAITA" = "1" ]; then
-                    export QT_WAYLAND_DECORATION=adwaita
-                else
-                    export QT_WAYLAND_DECORATION=bradient
-                fi
-                ;;
-        esac
+    FALLBACK=bradient
+    if [ -f "$HERE/usr/plugins/wayland-decoration-client/libqadwaitadecorations.so" ]; then
+        FALLBACK=adwaita
     fi
+    case "${QT_WAYLAND_DECORATION:-}" in
+        "")
+            case "${XDG_CURRENT_DESKTOP}:${XDG_SESSION_DESKTOP}" in
+                *GNOME*|*gnome*) [ "$FALLBACK" = "adwaita" ] && export QT_WAYLAND_DECORATION=adwaita ;;
+            esac
+            ;;
+        bradient) ;;
+        adwaita|gnome) [ "$FALLBACK" != "adwaita" ] && export QT_WAYLAND_DECORATION=bradient ;;
+        *) export QT_WAYLAND_DECORATION="$FALLBACK" ;;
+    esac
 fi
 
 exec "$HERE/usr/bin/debugger" "$@"
@@ -145,11 +129,7 @@ chmod 0755 "$APPDIR/AppRun"
 # Step 5: Pack the AppImage
 export OUTPUT="${OUTPUT:-$BUILD_DIR/x64dbg.AppImage}"
 export LDAI_OUTPUT="$OUTPUT"
-linuxdeploy --appdir "$APPDIR" \
-    --exclude-library "libwayland-client.so.0" \
-    --exclude-library "libwayland-cursor.so.0" \
-    --exclude-library "libwayland-egl.so.1" \
-    --output appimage
+linuxdeploy --appdir "$APPDIR" --output appimage
 
 echo ""
 echo "Built: $OUTPUT"

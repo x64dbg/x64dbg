@@ -106,6 +106,7 @@ namespace ElfBug
     {
         uint64_t base = 0;
         uint64_t size = 0;
+        uint64_t codeBase = 0;
         Party party = Party::User;
         uint32_t symbolCount = 0;
         std::string name;

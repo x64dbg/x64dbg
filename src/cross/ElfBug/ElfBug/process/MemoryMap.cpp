@@ -395,26 +395,25 @@ namespace ElfBug
             return 2;
         }
 
-        bool moduleMatchesName(const MemoryModule & module, const std::string_view query, const bool caseInsensitive)
+        // Returns 0 for exact match, 1 for case-insensitive match, or 2 for no match.
+        int moduleMatchQuality(const MemoryModule & module, const std::string_view query)
         {
-            auto eq = [caseInsensitive](const std::string_view a, const std::string_view b)
-            {
-                return caseInsensitive ? asciiEqualIgnoreCase(a, b) : a == b;
-            };
-            if(eq(module.FileName(), query))
-                return true;
-            if(eq(module.ShortName(), query))
-                return true;
-            return eq(module.StemName(), query);
+            const std::string_view file = module.FileName();
+            const std::string shortName = module.ShortName();
+            const std::string stem = module.StemName();
+            if(file == query || shortName == query || stem == query)
+                return 0;
+            if(asciiEqualIgnoreCase(file, query) ||
+                    asciiEqualIgnoreCase(shortName, query) ||
+                    asciiEqualIgnoreCase(stem, query))
+                return 1;
+            return 2;
         }
 
-        // Finds the first single ':' at bracket/paren/angle depth 0 that is not part of C++ '::'.
-        // Preserves "[vdso]:sym" (':' is after ']') while ignoring "[abi:cxx11]".
+        // Finds the first single ':' outside [...] (preserving "[vdso]:sym" and ignoring "[abi:cxx11]" / "::").
         size_t findSingleColon(const std::string_view expr)
         {
             int bracketDepth = 0;
-            int parenDepth = 0;
-            int angleDepth = 0;
             for(size_t i = 0; i < expr.size(); ++i)
             {
                 const char c = expr[i];
@@ -422,15 +421,7 @@ namespace ElfBug
                     ++bracketDepth;
                 else if(c == ']' && bracketDepth > 0)
                     --bracketDepth;
-                else if(c == '(')
-                    ++parenDepth;
-                else if(c == ')' && parenDepth > 0)
-                    --parenDepth;
-                else if(c == '<')
-                    ++angleDepth;
-                else if(c == '>' && angleDepth > 0)
-                    --angleDepth;
-                else if(c == ':' && bracketDepth == 0 && parenDepth == 0 && angleDepth == 0)
+                else if(c == ':' && bracketDepth == 0)
                 {
                     const bool prevColon = i > 0 && expr[i - 1] == ':';
                     const bool nextColon = i + 1 < expr.size() && expr[i + 1] == ':';
@@ -447,20 +438,23 @@ namespace ElfBug
             if(query.empty())
                 return nullptr;
 
-            for(const bool caseInsensitive : {false, true})
+            const MemoryModule* best = nullptr;
+            int bestQuality = 2;
+            int bestRank = 3;
+            for(const auto & module : modules)
             {
-                const MemoryModule* best = nullptr;
-                for(const auto & module : modules)
+                const int quality = moduleMatchQuality(module, query);
+                if(quality >= 2)
+                    continue;
+                const int rank = moduleSearchRank(module);
+                if(!best || quality < bestQuality || (quality == bestQuality && rank < bestRank))
                 {
-                    if(!moduleMatchesName(module, query, caseInsensitive))
-                        continue;
-                    if(!best || moduleSearchRank(module) < moduleSearchRank(*best))
-                        best = &module;
+                    best = &module;
+                    bestQuality = quality;
+                    bestRank = rank;
                 }
-                if(best)
-                    return best;
             }
-            return nullptr;
+            return best;
         }
 
         struct ParsedSymbolQuery
@@ -709,21 +703,28 @@ namespace ElfBug
             const std::string_view symPart = trimWhitespace(trimmed.substr(colon + 1));
             if(!modPart.empty() && !symPart.empty())
             {
-                const ParsedSymbolQuery query = parseSymbolQuery(symPart);
-                for(const bool caseInsensitive : {false, true})
+                struct ModMatch
                 {
-                    for(const int rank : {0, 1, 2})
-                    {
-                        for(const auto & mod : modules)
-                        {
-                            if(moduleSearchRank(mod) != rank || !moduleMatchesName(mod, modPart, caseInsensitive))
-                                continue;
-                            if(caseInsensitive && moduleMatchesName(mod, modPart, false))
-                                continue;
-                            if(const auto resolved = lookupSymbolInModule(mod, query))
-                                return resolved;
-                        }
-                    }
+                    const MemoryModule* mod;
+                    int quality;
+                    int rank;
+                };
+                std::vector<ModMatch> matches;
+                for(const auto & mod : modules)
+                {
+                    const int quality = moduleMatchQuality(mod, modPart);
+                    if(quality < 2)
+                        matches.push_back({&mod, quality, moduleSearchRank(mod)});
+                }
+                std::stable_sort(matches.begin(), matches.end(), [](const ModMatch & a, const ModMatch & b)
+                {
+                    return a.quality != b.quality ? a.quality < b.quality : a.rank < b.rank;
+                });
+                const ParsedSymbolQuery query = parseSymbolQuery(symPart);
+                for(const auto & m : matches)
+                {
+                    if(const auto resolved = lookupSymbolInModule(*m.mod, query))
+                        return resolved;
                 }
                 return std::nullopt;
             }
@@ -741,14 +742,15 @@ namespace ElfBug
             };
             std::vector<PrefixMatch> candidates;
 
-            auto considerPrefix = [&](const MemoryModule & mod, const std::string_view candidate, const bool exact)
+            auto considerPrefix = [&](const MemoryModule & mod, const std::string_view candidate)
             {
                 if(candidate.empty() || trimmed.size() <= candidate.size() + 1 || trimmed[candidate.size()] != '.')
                     return;
                 const std::string_view head = trimmed.substr(0, candidate.size());
-                const bool ok = exact ? (head == candidate) : asciiEqualIgnoreCase(head, candidate);
-                if(ok)
-                    candidates.push_back({&mod, candidate.size(), exact, moduleSearchRank(mod)});
+                if(head == candidate)
+                    candidates.push_back({&mod, candidate.size(), true, moduleSearchRank(mod)});
+                else if(asciiEqualIgnoreCase(head, candidate))
+                    candidates.push_back({&mod, candidate.size(), false, moduleSearchRank(mod)});
             };
 
             for(const auto & mod : modules)
@@ -756,12 +758,11 @@ namespace ElfBug
                 const std::string_view file = mod.FileName();
                 const std::string shortName = mod.ShortName();
                 const std::string stem = mod.StemName();
-                for(const bool exact : {true, false})
-                {
-                    considerPrefix(mod, file, exact);
-                    considerPrefix(mod, shortName, exact);
-                    considerPrefix(mod, stem, exact);
-                }
+                considerPrefix(mod, file);
+                if(shortName.size() != file.size())
+                    considerPrefix(mod, shortName);
+                if(stem.size() != shortName.size() && stem.size() != file.size())
+                    considerPrefix(mod, stem);
             }
 
             std::stable_sort(candidates.begin(), candidates.end(), [](const PrefixMatch & a, const PrefixMatch & b)
@@ -773,19 +774,7 @@ namespace ElfBug
                 return a.rank < b.rank;
             });
 
-            std::vector<PrefixMatch> uniqueCandidates;
-            uniqueCandidates.reserve(candidates.size());
             for(const auto & match : candidates)
-            {
-                const bool seen = std::any_of(uniqueCandidates.begin(), uniqueCandidates.end(), [&](const PrefixMatch & prev)
-                {
-                    return prev.mod == match.mod && prev.len == match.len;
-                });
-                if(!seen)
-                    uniqueCandidates.push_back(match);
-            }
-
-            for(const auto & match : uniqueCandidates)
             {
                 const std::string_view symPart = trimWhitespace(trimmed.substr(match.len + 1));
                 if(const auto resolved = lookupSymbolInModule(*match.mod, parseSymbolQuery(symPart)))
@@ -840,14 +829,24 @@ namespace ElfBug
     {
         std::vector<ModuleInfo> list;
         list.reserve(mModules.size());
-        for(const auto & mod : mModules)
+        for(size_t i = 0; i < mModules.size(); ++i)
         {
+            const auto & mod = mModules[i];
             ModuleInfo info;
             info.base = mod.base;
+            info.codeBase = mod.base;
             if(mod.headers)
             {
                 const uint64_t end = PageCeil(mod.bias + mod.headers->End());
                 info.size = end > mod.base ? (end - mod.base) : 0;
+            }
+            for(const auto & r : mRegions)
+            {
+                if(r.module == i && r.Executable())
+                {
+                    info.codeBase = r.start;
+                    break;
+                }
             }
             info.party = mod.party;
             info.symbolCount = mod.image ? static_cast<uint32_t>(mod.image->Symbols().Count()) : 0;

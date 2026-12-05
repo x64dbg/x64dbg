@@ -30,32 +30,6 @@ namespace ElfBug
         constexpr uint16_t kVersymHidden = 0x8000;
         constexpr uint16_t kVersymIndexMask = 0x7FFF;
 
-        // Known GCC/LLVM function-clone suffixes that appear after an Itanium mangled name.
-        size_t findCloneSuffix(const std::string_view name)
-        {
-            const size_t dot = name.find('.');
-            if(dot == std::string_view::npos || dot == 0)
-                return std::string_view::npos;
-            const std::string_view tail = name.substr(dot);
-            static constexpr std::string_view kPrefixes[] =
-            {
-                ".cold",
-                ".part.",
-                ".constprop.",
-                ".isra.",
-                ".lto_priv.",
-                ".localalias",
-                ".clone.",
-                ".llvm.",
-            };
-            for(const std::string_view prefix : kPrefixes)
-            {
-                if(tail.starts_with(prefix))
-                    return dot;
-            }
-            return std::string_view::npos;
-        }
-
         ElfSymbolKind symbolKindFromType(const unsigned char stType)
         {
             switch(stType)
@@ -188,107 +162,50 @@ namespace ElfBug
             return true;
         }
 
-        bool isSpecialDemangledPrefix(const std::string_view text)
+        bool matchesDemangledStem(const std::string_view candidate, const std::string_view stem)
         {
-            static constexpr std::string_view kSpecial[] =
+            if(!candidate.starts_with(stem))
+                return false;
+            size_t pos = stem.size();
+            while(candidate.substr(pos).starts_with("[abi:"))
             {
-                "non-virtual thunk to ",
-                "virtual thunk to ",
-                "covariant return thunk to ",
-                "transaction clone for ",
-                "non-transaction clone for ",
-                "TLS init function for ",
-                "TLS wrapper function for ",
-                "reference temporary for ",
-                "vtable for ",
-                "construction vtable for ",
-                "typeinfo for ",
-                "typeinfo name for ",
-                "typeinfo fn for ",
-                "VTT for ",
-                "guard variable for ",
-                "hidden alias for ",
-                "invocation function for block in ",
-            };
-            return std::any_of(std::begin(kSpecial), std::end(kSpecial), [text](const std::string_view prefix)
-            {
-                return text.starts_with(prefix);
-            });
+                const size_t close = candidate.find(']', pos);
+                if(close == std::string_view::npos)
+                    return false;
+                pos = close + 1;
+            }
+            return pos < candidate.size() && candidate[pos] == '(';
         }
 
-        bool isTokenBoundary(const std::string_view text, const size_t pos)
+        // True when prefix (ending in ' ') looks like a demangled return type rather than a
+        // libiberty thunk/clone/vtable prefix ("... to ", "... for ", "... in ") or conversion op.
+        bool isValidReturnTypePrefix(const std::string_view prefix)
         {
-            return pos == 0 || text[pos - 1] == ' ' ||
-                   (pos >= 2 && text[pos - 2] == ':' && text[pos - 1] == ':');
-        }
-
-        // If text[pos..] begins with "operator" followed by a non-identifier char, returns the index
-        // after any immediately following '<', '>', '=' comparison punctuation (or npos if not an operator).
-        size_t skipOperatorPunctuation(const std::string_view text, const size_t pos)
-        {
-            if(!isTokenBoundary(text, pos) || !text.substr(pos).starts_with("operator"))
-                return std::string_view::npos;
-            const size_t afterOp = pos + 8;
-            if(afterOp >= text.size())
-                return std::string_view::npos;
-            const char next = text[afterOp];
-            if(std::isalnum(static_cast<unsigned char>(next)) || next == '_')
-                return std::string_view::npos;
-            size_t skip = afterOp;
-            while(skip < text.size() && (text[skip] == '<' || text[skip] == '>' || text[skip] == '='))
-                ++skip;
-            return skip;
-        }
-
-        // Strips a leading return type from a demangled template function signature, e.g.
-        // "long ns::Fn<int>(int)" -> "ns::Fn<int>(int)", while preserving thunks and operators.
-        std::string_view stripReturnType(const std::string_view demangled)
-        {
-            if(isSpecialDemangledPrefix(demangled))
-                return demangled;
-
-            static constexpr std::string_view kAnonNs = "(anonymous namespace)";
+            if(prefix.empty() || prefix.back() != ' ')
+                return false;
+            if(prefix.ends_with(" to ") || prefix.ends_with(" for ") || prefix.ends_with(" in ") ||
+                    prefix.find("operator ") != std::string_view::npos)
+                return false;
+            int parenDepth = 0;
             int angleDepth = 0;
-            size_t parenPos = std::string_view::npos;
-            size_t lastTopSpace = std::string_view::npos;
-            bool inOperatorName = false;
-
-            for(size_t i = 0; i < demangled.size(); ++i)
+            for(const char c : prefix)
             {
-                const char c = demangled[i];
-                if(angleDepth == 0 && demangled.substr(i).starts_with(kAnonNs))
+                if(c == '(')
+                    ++parenDepth;
+                else if(c == ')')
                 {
-                    i += kAnonNs.size() - 1;
-                    continue;
+                    if(--parenDepth < 0)
+                        return false;
                 }
-                if(angleDepth == 0 && !inOperatorName)
-                {
-                    if(const size_t skip = skipOperatorPunctuation(demangled, i); skip != std::string_view::npos)
-                    {
-                        inOperatorName = true;
-                        i = skip - 1;
-                        continue;
-                    }
-                }
-
-                if(c == '<')
+                else if(parenDepth == 0 && c == '<')
                     ++angleDepth;
-                else if(c == '>' && angleDepth > 0)
-                    --angleDepth;
-                else if(angleDepth == 0)
+                else if(parenDepth == 0 && c == '>')
                 {
-                    if(c == '(')
-                    {
-                        parenPos = i;
-                        break;
-                    }
-                    if(c == ' ' && !inOperatorName)
-                        lastTopSpace = i;
+                    if(--angleDepth < 0)
+                        return false;
                 }
             }
-            if(parenPos == std::string_view::npos || lastTopSpace == std::string_view::npos)
-                return demangled;
-            return demangled.substr(lastTopSpace + 1);
+            return parenDepth == 0 && angleDepth == 0;
         }
 
         // Extracts a pure identifier token guaranteed to appear verbatim in the Itanium mangled name,
@@ -296,13 +213,13 @@ namespace ElfBug
         std::string_view demangledPrefilterToken(const std::string_view query)
         {
             if(query.find("std::") != std::string_view::npos ||
-                    query.find("(anonymous namespace)") != std::string_view::npos ||
-                    isSpecialDemangledPrefix(query))
+                    query.find("(anonymous namespace)") != std::string_view::npos)
                 return {};
 
-            const std::string_view stripped = stripReturnType(query);
-            const size_t end = stripped.find_first_of("(<[");
-            std::string_view stem = end == std::string_view::npos ? stripped : stripped.substr(0, end);
+            const size_t end = query.find_first_of("(<[");
+            std::string_view stem = end == std::string_view::npos ? query : query.substr(0, end);
+            if(stem.find(' ') != std::string_view::npos)
+                return {};
             const size_t colons = stem.rfind("::");
             if(colons != std::string_view::npos)
                 stem = stem.substr(colons + 2);
@@ -418,18 +335,7 @@ namespace ElfBug
 
     struct ElfSymbolTable::Builder
     {
-        ElfSymbolTable table;
-        std::unordered_map<uint64_t, std::vector<uint32_t>> byVaddr;
-        // Tracks whether each symbol in table.mSymbols has authoritative SHT_GNU_versym info.
-        std::vector<bool> hasKnownVersion;
-
-        uint32_t internName(const std::string_view name)
-        {
-            const auto offset = static_cast<uint32_t>(table.mNames.size());
-            table.mNames.append(name.data(), name.size());
-            table.mNames.push_back('\0');
-            return offset;
-        }
+        ElfSymbolTable & table;
 
         bool add(const uint64_t vaddr,
                  const uint64_t size,
@@ -437,66 +343,28 @@ namespace ElfBug
                  const ElfSymbolKind kind,
                  const uint8_t binding,
                  const bool fromSymtab,
-                 const std::optional<bool> hiddenVersion)
+                 const bool hiddenVersion)
         {
-            if(name.empty())
-                return false;
-
-            // Deduplicate identical (vaddr, name) entries, preserving authoritative .dynsym version flags.
-            auto & bucket = byVaddr[vaddr];
-            for(const uint32_t idx : bucket)
-            {
-                ElfSymbol & existing = table.mSymbols[idx];
-                if(table.NameOf(existing) != name)
-                    continue;
-
-                bool mergedHidden = existing.hiddenVersion;
-                if(hiddenVersion.has_value())
-                {
-                    if(hasKnownVersion[idx])
-                        mergedHidden = existing.hiddenVersion && *hiddenVersion;
-                    else
-                    {
-                        mergedHidden = *hiddenVersion;
-                        hasKnownVersion[idx] = true;
-                    }
-                }
-                existing.hiddenVersion = mergedHidden;
-
-                ElfSymbol candidate = existing;
-                candidate.size = size != 0 ? size : existing.size;
-                candidate.kind = kind;
-                candidate.binding = binding;
-                candidate.fromSymtab = fromSymtab;
-                candidate.hiddenVersion = mergedHidden;
-                if(betterCanonical(candidate, name, existing, name))
-                    existing = candidate;
-                else if(existing.size == 0 && size != 0)
-                    existing.size = size;
-                return true;
-            }
-
-            if(table.mNames.size() + name.size() + 1 > kMaxStrtabBytes)
+            if(name.empty() || table.mNames.size() + name.size() + 1 > kMaxStrtabBytes)
                 return false;
 
             ElfSymbol sym;
             sym.vaddr = vaddr;
             sym.size = size;
-            sym.nameOffset = internName(name);
+            sym.nameOffset = static_cast<uint32_t>(table.mNames.size());
             sym.nameLen = static_cast<uint32_t>(name.size());
             sym.kind = kind;
             sym.binding = binding;
             sym.fromSymtab = fromSymtab;
-            sym.hiddenVersion = hiddenVersion.value_or(false);
-            const auto idx = static_cast<uint32_t>(table.mSymbols.size());
+            sym.hiddenVersion = hiddenVersion;
+            table.mNames.append(name.data(), name.size());
+            table.mNames.push_back('\0');
             table.mSymbols.push_back(sym);
-            hasKnownVersion.push_back(hiddenVersion.has_value());
-            bucket.push_back(idx);
             return true;
         }
 
         size_t ingestRawSymtab(const RawSymtab & raw,
-                               const std::vector<Elf64_Shdr> & shdrs,
+                               const std::vector<Elf64_Shdr>* shdrs,
                                const bool fromSymtab)
         {
             size_t added = 0;
@@ -510,26 +378,31 @@ namespace ElfBug
                 uint32_t shndx = sym.st_shndx;
                 if(shndx == SHN_UNDEF)
                     continue;
-                if(shndx == SHN_XINDEX)
+                if(shdrs)
                 {
-                    if(i >= raw.shndxExt.size())
+                    if(shndx == SHN_XINDEX)
+                    {
+                        if(i >= raw.shndxExt.size())
+                            continue;
+                        shndx = raw.shndxExt[i];
+                    }
+                    else if(shndx >= SHN_LORESERVE)
                         continue;
-                    shndx = raw.shndxExt[i];
+
+                    if(shndx == SHN_UNDEF || shndx >= shdrs->size())
+                        continue;
+                    const Elf64_Shdr & sec = (*shdrs)[shndx];
+                    if(!(sec.sh_flags & SHF_ALLOC) || (sec.sh_flags & SHF_TLS))
+                        continue;
                 }
                 else if(shndx >= SHN_LORESERVE)
-                    continue;
-
-                if(shndx == SHN_UNDEF || shndx >= shdrs.size())
-                    continue;
-                const Elf64_Shdr & sec = shdrs[shndx];
-                if(!(sec.sh_flags & SHF_ALLOC) || (sec.sh_flags & SHF_TLS))
                     continue;
 
                 std::string_view name;
                 if(!readStringFromTable(raw.strtab, sym.st_name, name))
                     continue;
 
-                std::optional<bool> hidden;
+                bool hidden = false;
                 if(!fromSymtab && i < raw.versym.size())
                 {
                     const uint16_t ver = raw.versym[i];
@@ -544,28 +417,41 @@ namespace ElfBug
             return added;
         }
 
-        // Canonical defined name at an exact vaddr (used for R_X86_64_IRELATIVE resolver naming).
-        // Returns an owning std::string so subsequent internName() appends cannot invalidate it.
-        std::string findCanonicalDefinedName(const uint64_t vaddr) const
+        // Expects table.finalize() to have run over defined symbols so R_X86_64_IRELATIVE can resolve resolvers.
+        void ingestRelas(const std::vector<Elf64_Rela> & relas,
+                         const RawSymtab* linkedSymtab,
+                         std::unordered_map<uint64_t, std::string>* gotMap)
         {
-            const auto it = byVaddr.find(vaddr);
-            if(it == byVaddr.end() || it->second.empty())
-                return {};
-            const ElfSymbol* best = nullptr;
-            std::string_view bestName;
-            for(const uint32_t idx : it->second)
+            for(const auto & rela : relas)
             {
-                const ElfSymbol & sym = table.mSymbols[idx];
-                if(IsSyntheticSymbolKind(sym.kind))
-                    continue;
-                const std::string_view name = table.NameOf(sym);
-                if(!best || betterCanonical(sym, name, *best, bestName))
+                const auto rType = static_cast<uint32_t>(ELF64_R_TYPE(rela.r_info));
+                std::string ownedName;
+                std::string_view symName;
+                if(rType == R_X86_64_JUMP_SLOT || rType == R_X86_64_GLOB_DAT)
                 {
-                    best = &sym;
-                    bestName = name;
+                    if(!linkedSymtab)
+                        continue;
+                    const auto symIdx = static_cast<size_t>(ELF64_R_SYM(rela.r_info));
+                    if(symIdx == 0 || symIdx >= linkedSymtab->syms.size())
+                        continue;
+                    if(!readStringFromTable(linkedSymtab->strtab, linkedSymtab->syms[symIdx].st_name, symName))
+                        continue;
                 }
+                else if(rType == R_X86_64_IRELATIVE)
+                {
+                    const auto match = table.FindByAddress(static_cast<uint64_t>(rela.r_addend), true, {}, {});
+                    if(!match || IsSyntheticSymbolKind(match->symbol->kind))
+                        continue;
+                    ownedName = std::string(table.NameOf(*match->symbol));
+                    symName = ownedName;
+                }
+                else
+                    continue;
+
+                if(gotMap)
+                    gotMap->try_emplace(rela.r_offset, std::string(symName));
+                add(rela.r_offset, sizeof(uint64_t), symName, ElfSymbolKind::Import, STB_GLOBAL, false, false);
             }
-            return std::string(bestName);
         }
     };
 
@@ -574,7 +460,8 @@ namespace ElfBug
         if(rawName.size() < 2 || rawName.size() > kMaxDemangleInputLen || !rawName.starts_with("_Z"))
             return std::string(rawName);
 
-        const size_t suffixPos = findCloneSuffix(rawName);
+        // Itanium ABI mangled names never contain '.', so any dot begins a compiler/linker clone suffix.
+        const size_t suffixPos = rawName.find('.');
         const std::string_view core = suffixPos != std::string_view::npos ? rawName.substr(0, suffixPos) : rawName;
         const std::string_view suffix = suffixPos != std::string_view::npos ? rawName.substr(suffixPos) : std::string_view{};
 
@@ -607,6 +494,65 @@ namespace ElfBug
         if(mSymbols.empty())
             return;
 
+        // Deduplicate identical (vaddr, name) entries in-place while preserving authoritative .dynsym version flags.
+        std::sort(mSymbols.begin(), mSymbols.end(), [this](const ElfSymbol & a, const ElfSymbol & b)
+        {
+            if(a.vaddr != b.vaddr)
+                return a.vaddr < b.vaddr;
+            return NameOf(a) < NameOf(b);
+        });
+
+        size_t write = 0;
+        for(size_t i = 0; i < mSymbols.size();)
+        {
+            const uint64_t vaddr = mSymbols[i].vaddr;
+            const std::string_view name = NameOf(mSymbols[i]);
+            size_t j = i + 1;
+            while(j < mSymbols.size() && mSymbols[j].vaddr == vaddr && NameOf(mSymbols[j]) == name)
+                ++j;
+
+            if(j == i + 1)
+            {
+                mSymbols[write++] = mSymbols[i];
+                i = j;
+                continue;
+            }
+
+            bool hasDynVer = false;
+            bool dynHidden = true;
+            bool preservedHidden = false;
+            uint64_t fallbackSize = 0;
+            for(size_t k = i; k < j; ++k)
+            {
+                const ElfSymbol & s = mSymbols[k];
+                if(!s.fromSymtab && !IsSyntheticSymbolKind(s.kind))
+                {
+                    hasDynVer = true;
+                    dynHidden = dynHidden && s.hiddenVersion;
+                }
+                else if(s.hiddenVersion)
+                    preservedHidden = true;
+                if(fallbackSize == 0 && s.size != 0)
+                    fallbackSize = s.size;
+            }
+            const bool mergedHidden = hasDynVer ? dynHidden : preservedHidden;
+
+            ElfSymbol best = mSymbols[i];
+            best.hiddenVersion = mergedHidden;
+            for(size_t k = i + 1; k < j; ++k)
+            {
+                ElfSymbol cand = mSymbols[k];
+                cand.hiddenVersion = mergedHidden;
+                if(betterCanonical(cand, name, best, name))
+                    best = cand;
+            }
+            if(best.size == 0)
+                best.size = fallbackSize;
+            mSymbols[write++] = best;
+            i = j;
+        }
+        mSymbols.resize(write);
+
         std::sort(mSymbols.begin(), mSymbols.end(), [this](const ElfSymbol & a, const ElfSymbol & b)
         {
             if(a.vaddr != b.vaddr)
@@ -634,7 +580,8 @@ namespace ElfBug
             const std::vector<Elf64_Shdr> & shdrs,
             const std::string & shstrtab)
     {
-        Builder builder;
+        ElfSymbolTable table;
+        Builder builder{table};
         std::unordered_set<size_t> relaLinkedSymtabs;
         for(const auto & shdr : shdrs)
         {
@@ -650,7 +597,7 @@ namespace ElfBug
             if(!loadSectionSymtab(read, shdrs, symIndex, raw))
                 return false;
 
-            const size_t added = builder.ingestRawSymtab(raw, shdrs, fromSymtab);
+            const size_t added = builder.ingestRawSymtab(raw, &shdrs, fromSymtab);
 
             // Only retain symtabs needed by allocated SHT_RELA sections (avoids keeping huge .symtab in RAM).
             if(relaLinkedSymtabs.contains(symIndex))
@@ -666,7 +613,7 @@ namespace ElfBug
             if(shdrs[i].sh_type == SHT_SYMTAB && !parsedSymtab)
             {
                 if(ingestSymtab(i, true))
-                    builder.table.mHasSymtab = true;
+                    table.mHasSymtab = true;
                 parsedSymtab = true;
             }
             else if(shdrs[i].sh_type == SHT_DYNSYM && !parsedDynsym)
@@ -675,6 +622,9 @@ namespace ElfBug
                 parsedDynsym = true;
             }
         }
+
+        if(!relaLinkedSymtabs.empty())
+            table.finalize();
 
         // Collect GOT slots from allocated SHT_RELA sections (.rela.plt, .rela.dyn, .rela.iplt).
         std::unordered_map<uint64_t, std::string> gotMap;
@@ -693,35 +643,7 @@ namespace ElfBug
             const RawSymtab* linkedSymtab = nullptr;
             if(const auto it = loadedSymtabs.find(shdr.sh_link); it != loadedSymtabs.end())
                 linkedSymtab = &it->second;
-
-            for(const auto & rela : relas)
-            {
-                const auto rType = static_cast<uint32_t>(ELF64_R_TYPE(rela.r_info));
-                std::string ownedName;
-                std::string_view symName;
-                if(rType == R_X86_64_JUMP_SLOT || rType == R_X86_64_GLOB_DAT)
-                {
-                    if(!linkedSymtab)
-                        continue;
-                    const auto symIdx = static_cast<size_t>(ELF64_R_SYM(rela.r_info));
-                    if(symIdx == 0 || symIdx >= linkedSymtab->syms.size())
-                        continue;
-                    if(!readStringFromTable(linkedSymtab->strtab, linkedSymtab->syms[symIdx].st_name, symName))
-                        continue;
-                }
-                else if(rType == R_X86_64_IRELATIVE)
-                {
-                    ownedName = builder.findCanonicalDefinedName(static_cast<uint64_t>(rela.r_addend));
-                    if(ownedName.empty())
-                        continue;
-                    symName = ownedName;
-                }
-                else
-                    continue;
-
-                gotMap.try_emplace(rela.r_offset, std::string(symName));
-                builder.add(rela.r_offset, sizeof(uint64_t), symName, ElfSymbolKind::Import, STB_GLOBAL, false, std::nullopt);
-            }
+            builder.ingestRelas(relas, linkedSymtab, &gotMap);
         }
 
         // Synthesize PLT stubs by decoding RIP-relative indirect jumps in allocated .plt / .plt.sec / .plt.got / .iplt.
@@ -803,7 +725,7 @@ namespace ElfBug
                                 }
                             }
 
-                            builder.add(stubAddr, stubEnd - stubAddr, gotIt->second, ElfSymbolKind::PltStub, STB_GLOBAL, false, std::nullopt);
+                            builder.add(stubAddr, stubEnd - stubAddr, gotIt->second, ElfSymbolKind::PltStub, STB_GLOBAL, false, false);
                         }
                     }
 
@@ -815,8 +737,8 @@ namespace ElfBug
             }
         }
 
-        builder.table.finalize();
-        return std::move(builder.table);
+        table.finalize();
+        return table;
     }
 
     bool ElfSymbolTable::MergeSymtabFromSections(const ElfReader & read,
@@ -835,23 +757,12 @@ namespace ElfBug
         if(!loaded)
             return false;
 
-        Builder builder;
-        builder.table.mSymbols.reserve(mSymbols.size() + raw.syms.size());
-        builder.table.mNames.reserve(std::min<size_t>(kMaxStrtabBytes, mNames.size() + raw.strtab.size()));
-        for(const auto & sym : mSymbols)
-        {
-            const std::optional<bool> hidden = IsSyntheticSymbolKind(sym.kind)
-                                               ? std::nullopt
-                                               : std::optional<bool>(sym.hiddenVersion);
-            builder.add(sym.vaddr, sym.size, NameOf(sym), sym.kind, sym.binding, sym.fromSymtab, hidden);
-        }
-
-        if(builder.ingestRawSymtab(raw, shdrs, true) == 0)
+        Builder builder{*this};
+        if(builder.ingestRawSymtab(raw, &shdrs, true) == 0)
             return false;
 
-        builder.table.mHasSymtab = true;
-        builder.table.finalize();
-        *this = std::move(builder.table);
+        mHasSymtab = true;
+        finalize();
         return true;
     }
 
@@ -1057,36 +968,23 @@ namespace ElfBug
                                 symCount = symoffset;
                             else if(maxBucket < maxSyms)
                             {
-                                constexpr size_t kChunkWords = 64;
-                                uint32_t chunk[kChunkWords];
                                 uint64_t idx = maxBucket;
                                 uint32_t steps = 0;
                                 bool terminated = false;
                                 while(steps < kMaxGnuHashChainSteps && idx < maxSyms)
                                 {
                                     uint64_t entryLoc = 0;
-                                    const uint64_t chainOff = (idx - symoffset) * sizeof(uint32_t);
-                                    if(!checkedAdd(chainsLoc, chainOff, entryLoc))
+                                    uint32_t word = 0;
+                                    if(!checkedAdd(chainsLoc, (idx - symoffset) * sizeof(uint32_t), entryLoc) ||
+                                            !read(entryLoc, &word, sizeof(word)))
                                         break;
-                                    size_t wordsToRead = std::min<size_t>(
-                                                             kChunkWords,
-                                                             static_cast<size_t>(std::min<uint64_t>(kMaxGnuHashChainSteps - steps, maxSyms - idx)));
-                                    while(wordsToRead > 0 && !read(entryLoc, chunk, wordsToRead * sizeof(uint32_t)))
-                                        wordsToRead /= 2;
-                                    if(wordsToRead == 0)
-                                        break;
-                                    for(size_t w = 0; w < wordsToRead; ++w)
+                                    ++idx;
+                                    ++steps;
+                                    if((word & 1u) != 0)
                                     {
-                                        ++idx;
-                                        ++steps;
-                                        if((chunk[w] & 1u) != 0)
-                                        {
-                                            terminated = true;
-                                            break;
-                                        }
-                                    }
-                                    if(terminated)
+                                        terminated = true;
                                         break;
+                                    }
                                 }
                                 if(terminated && idx <= maxSyms)
                                 {
@@ -1105,81 +1003,37 @@ namespace ElfBug
         if(symCount == 0 || symCount > maxSyms)
             return {};
 
-        std::string strtab(static_cast<size_t>(dtStrsz), '\0');
-        if(!read(*strLoc, strtab.data(), strtab.size()))
+        RawSymtab raw;
+        raw.strtab.resize(static_cast<size_t>(dtStrsz), '\0');
+        if(!read(*strLoc, raw.strtab.data(), raw.strtab.size()))
             return {};
-        if(strtab.back() != '\0')
-            strtab.push_back('\0');
+        if(raw.strtab.back() != '\0')
+            raw.strtab.push_back('\0');
 
-        std::vector<Elf64_Sym> syms(static_cast<size_t>(symCount));
-        if(!read(*symLoc, syms.data(), syms.size() * sizeof(Elf64_Sym)))
+        raw.syms.resize(static_cast<size_t>(symCount));
+        if(!read(*symLoc, raw.syms.data(), raw.syms.size() * sizeof(Elf64_Sym)))
             return {};
 
-        std::vector<uint16_t> versym;
         if(dtVersym != 0)
         {
             if(const auto verLoc = resolveDynamicPtr(dtVersym, bias, segments, inMemory, addBias))
             {
-                versym.resize(syms.size());
-                if(!read(*verLoc, versym.data(), versym.size() * sizeof(uint16_t)))
-                    versym.clear();
+                raw.versym.resize(raw.syms.size());
+                if(!read(*verLoc, raw.versym.data(), raw.versym.size() * sizeof(uint16_t)))
+                    raw.versym.clear();
             }
         }
 
-        Builder builder;
-        for(size_t i = 1; i < syms.size(); ++i)
+        ElfSymbolTable table;
+        Builder builder{table};
+        builder.ingestRawSymtab(raw, nullptr, false);
+        if(!dynamicRelas.empty())
         {
-            const Elf64_Sym & sym = syms[i];
-            const unsigned char type = ELF64_ST_TYPE(sym.st_info);
-            if(type == STT_FILE || type == STT_SECTION || type == STT_TLS)
-                continue;
-            if(sym.st_shndx == SHN_UNDEF || sym.st_shndx >= SHN_LORESERVE)
-                continue;
-
-            std::string_view name;
-            if(!readStringFromTable(strtab, sym.st_name, name))
-                continue;
-
-            std::optional<bool> hidden;
-            if(i < versym.size())
-            {
-                const uint16_t ver = versym[i];
-                const uint16_t verIdx = ver & kVersymIndexMask;
-                hidden = (verIdx >= 2 && (ver & kVersymHidden) != 0);
-            }
-
-            builder.add(sym.st_value, sym.st_size, name, symbolKindFromType(type),
-                        ELF64_ST_BIND(sym.st_info), false, hidden);
+            table.finalize();
+            builder.ingestRelas(dynamicRelas, &raw, nullptr);
         }
-
-        for(const auto & rela : dynamicRelas)
-        {
-            const auto rType = static_cast<uint32_t>(ELF64_R_TYPE(rela.r_info));
-            std::string ownedName;
-            std::string_view symName;
-            if(rType == R_X86_64_JUMP_SLOT || rType == R_X86_64_GLOB_DAT)
-            {
-                const auto symIdx = static_cast<size_t>(ELF64_R_SYM(rela.r_info));
-                if(symIdx == 0 || symIdx >= syms.size())
-                    continue;
-                if(!readStringFromTable(strtab, syms[symIdx].st_name, symName))
-                    continue;
-            }
-            else if(rType == R_X86_64_IRELATIVE)
-            {
-                ownedName = builder.findCanonicalDefinedName(static_cast<uint64_t>(rela.r_addend));
-                if(ownedName.empty())
-                    continue;
-                symName = ownedName;
-            }
-            else
-                continue;
-
-            builder.add(rela.r_offset, sizeof(uint64_t), symName, ElfSymbolKind::Import, STB_GLOBAL, false, std::nullopt);
-        }
-
-        builder.table.finalize();
-        return std::move(builder.table);
+        table.finalize();
+        return table;
     }
 
     std::optional<ElfSymbolMatch> ElfSymbolTable::FindByAddress(const uint64_t vaddr,
@@ -1272,72 +1126,8 @@ namespace ElfBug
         if(best)
             return best;
 
-        auto hasTrailingParamList = [](const std::string_view query) -> bool
-        {
-            static constexpr std::string_view kAnonNs = "(anonymous namespace)";
-            int angleDepth = 0;
-            bool seenParamParen = false;
-            for(size_t i = 0; i < query.size(); ++i)
-            {
-                if(angleDepth == 0 && query.substr(i).starts_with(kAnonNs))
-                {
-                    i += kAnonNs.size() - 1;
-                    continue;
-                }
-                if(angleDepth == 0)
-                {
-                    if(const size_t skip = skipOperatorPunctuation(query, i); skip != std::string_view::npos)
-                    {
-                        i = skip - 1;
-                        continue;
-                    }
-                }
-                const char c = query[i];
-                if(c == '<')
-                    ++angleDepth;
-                else if(c == '>' && angleDepth > 0)
-                    --angleDepth;
-                else if(angleDepth == 0)
-                {
-                    if(c == ':' && i + 1 < query.size() && query[i + 1] == ':')
-                    {
-                        seenParamParen = false;
-                        ++i;
-                    }
-                    else if(c == '(')
-                    {
-                        // "operator()" is the function name itself, not a parameter list.
-                        if(i >= 8 && query.substr(i - 8, 8) == "operator" &&
-                                i + 1 < query.size() && query[i + 1] == ')')
-                        {
-                            ++i;
-                            continue;
-                        }
-                        seenParamParen = true;
-                    }
-                }
-            }
-            return seenParamParen;
-        };
-
-        auto matchesDemangledStem = [](const std::string_view candidate, const std::string_view stem) -> bool
-        {
-            if(!candidate.starts_with(stem))
-                return false;
-            size_t pos = stem.size();
-            while(candidate.substr(pos).starts_with("[abi:"))
-            {
-                const size_t close = candidate.find(']', pos);
-                if(close == std::string_view::npos)
-                    return false;
-                pos = close + 1;
-            }
-            return pos < candidate.size() && candidate[pos] == '(';
-        };
-
         // Pass 2: demangled C++ name match (full signature > return-type-stripped > parameterless stem).
         const std::string_view token = demangledPrefilterToken(name);
-        const bool hasParams = hasTrailingParamList(name);
         const ElfSymbol* noRetMatch = nullptr;
         const ElfSymbol* stemMatch = nullptr;
 
@@ -1356,14 +1146,23 @@ namespace ElfBug
                 best = pickBetter(best, sym);
                 continue;
             }
-            const std::string_view noRet = stripReturnType(demangled);
-            if(noRet == name)
+            if(matchesDemangledStem(demangled, name))
             {
-                noRetMatch = pickBetter(noRetMatch, sym);
+                stemMatch = pickBetter(stemMatch, sym);
                 continue;
             }
-            if(!hasParams && (matchesDemangledStem(demangled, name) || matchesDemangledStem(noRet, name)))
-                stemMatch = pickBetter(stemMatch, sym);
+            const std::string_view view(demangled);
+            for(size_t pos = view.find(name, 1); pos != std::string_view::npos; pos = view.find(name, pos + 1))
+            {
+                if(!isValidReturnTypePrefix(view.substr(0, pos)))
+                    continue;
+                const std::string_view tail = view.substr(pos);
+                if(tail == name && tail.find('(') != std::string_view::npos)
+                    noRetMatch = pickBetter(noRetMatch, sym);
+                else if(matchesDemangledStem(tail, name))
+                    stemMatch = pickBetter(stemMatch, sym);
+                break;
+            }
         }
         if(best)
             return best;
