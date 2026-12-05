@@ -16,7 +16,9 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <StringUtil.h>
+#include <zydis_wrapper.h>
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <numeric>
 #include <unordered_set>
@@ -268,6 +270,47 @@ namespace
                 return &mod;
         }
         return nullptr;
+    }
+
+    // True when a GOT entry still points to its own module's lazy-binding PLT resolver
+    // trampoline ([endbr64;] push imm; [bnd] jmp ...) rather than a resolved function.
+    bool isUnresolvedLazyGotTarget(DbgAdapter* adapter, const duint gotVa, const duint target)
+    {
+        duint gotModBase = 0;
+        duint targetModBase = 0;
+        if(!adapter->modBaseFromAddr(gotVa, gotModBase) ||
+                !adapter->modBaseFromAddr(target, targetModBase) ||
+                gotModBase != targetModBase)
+            return false;
+
+        duint rangeBase = 0;
+        duint rangeSize = 0;
+        if(!adapter->getRange(target, rangeBase, rangeSize) ||
+                target < rangeBase || target - rangeBase >= rangeSize)
+            return false;
+
+        uint8_t bytes[24] = {};
+        const auto avail = static_cast<size_t>(std::min<duint>(sizeof(bytes), rangeSize - (target - rangeBase)));
+        if(avail < 4 || !adapter->read(target, bytes, avail))
+            return false;
+
+        ZydisDecoder decoder;
+        ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+        size_t offset = 0;
+        ZydisDecodedInstruction instr{};
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        auto next = [&]
+        {
+            if(offset >= avail || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, bytes + offset, avail - offset, &instr, ops)) || !instr.length)
+                return false;
+            offset += instr.length;
+            return true;
+        };
+        if(!next() || (instr.mnemonic == ZYDIS_MNEMONIC_ENDBR64 && !next()))
+            return false;
+        if(instr.mnemonic != ZYDIS_MNEMONIC_PUSH || instr.operand_count_visible < 1 || ops[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
+            return false;
+        return next() && instr.mnemonic == ZYDIS_MNEMONIC_JMP;
     }
 }
 
@@ -690,6 +733,8 @@ bool SymbolView::resolveBreakpointTarget(const duint row, duint & va) const
     {
         duint target = 0;
         if(!mAdapter->read(va, &target, sizeof(target)) || target == 0)
+            return false;
+        if(mAdapter->isCodePtr(target) && isUnresolvedLazyGotTarget(mAdapter, va, target))
             return false;
         va = target;
     }
