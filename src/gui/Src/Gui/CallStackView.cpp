@@ -429,7 +429,6 @@ void CallStackView::renameThreadSlot()
 
 void CallStackView::loadSymbolsForThreadSlot()
 {
-    char module[MAX_MODULE_SIZE] = "";
     duint firstRowForThread = 1;
     const duint threadId = getCellUserdata(getInitialSelection(), ColThread);
     for(duint row = getInitialSelection(); row > 0; --row)
@@ -444,8 +443,9 @@ void CallStackView::loadSymbolsForThreadSlot()
     {
         if(getCellUserdata(row, ColThread) != threadId)
             break;
-        if(DbgGetModuleAt(getCellUserdata(row, ColFrom), module))
-            DbgCmdExec(QString("symdownload \"%0\"").arg(module));
+        auto base = DbgFunctions()->ModBaseFromAddr(getCellUserdata(row, ColFrom));
+        if(base)
+            DbgCmdExec(QString("symdownload 0x%1").arg(ToPtrString(base)));
     }
 }
 

@@ -720,7 +720,7 @@ void SymbolView::moduleDownloadSymbols()
 {
     auto selection = mModuleList->mCurList->getSelection();
     for(auto i : selection)
-        DbgCmdExec(QString("symdownload \"%0\"").arg(mModuleList->mCurList->getCellContent(i, ColModule)));
+        DbgCmdExec(QString("symdownload 0x%1").arg(ToPtrString(mModuleList->mCurList->getCellUserdata(i, ColBase))));
 }
 
 void SymbolView::moduleDownloadAllSymbols()
