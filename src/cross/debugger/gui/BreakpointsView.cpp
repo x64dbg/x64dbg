@@ -14,9 +14,20 @@ namespace
 {
     QString stateText(const DbgBreakpointInfo & bp)
     {
-        if(!bp.enabled)
-            return BreakpointsView::tr("Disabled");
-        return bp.singleshot ? BreakpointsView::tr("One-time") : BreakpointsView::tr("Enabled");
+        return bp.enabled ? BreakpointsView::tr("Enabled") : BreakpointsView::tr("Disabled");
+    }
+
+    QString formatModuleLabel(const duint address, const QString & module)
+    {
+        char label[MAX_LABEL_SIZE] = "";
+        if(DbgGetLabelAt(address, SEG_DEFAULT, label) && label[0] != '\0')
+        {
+            const QString labelStr = QString::fromUtf8(label);
+            if(!module.isEmpty() && !labelStr.startsWith(QLatin1String("JMP.&")))
+                return QStringLiteral("<%1.%2>").arg(module, labelStr);
+            return QStringLiteral("<%1>").arg(labelStr);
+        }
+        return module;
     }
 }
 
@@ -123,44 +134,23 @@ void BreakpointsView::setupContextMenu()
 
     mMenuBuilder->addSeparator();
 
-    QAction* enableAll = makeShortcutAction(DIcon("breakpoint_enable_all"), QString(), [this]
+    mMenuBuilder->addAction(makeShortcutAction(DIcon("breakpoint_enable_all"), tr("Enable all (Software)"), [this]
     {
-        onEnableAll();
-    }, "ActionEnableAllBreakpoints");
-    mMenuBuilder->addAction(enableAll, [this, enableAll](QMenu*)
-    {
-        ElfBugBreakpointType type = ElfBugBreakpoint_Software;
-        if(!selectedGroupType(type))
-            return false;
-        enableAll->setText(tr("Enable all (%1)").arg(bpTypeName(type)));
-        return true;
-    });
+        if(mAdapter->isActive() && !mRows.empty())
+            mAdapter->setAllBreakpointsEnabled(true);
+    }, "ActionEnableAllBreakpoints"));
 
-    QAction* disableAll = makeShortcutAction(DIcon("breakpoint_disable_all"), QString(), [this]
+    mMenuBuilder->addAction(makeShortcutAction(DIcon("breakpoint_disable_all"), tr("Disable all (Software)"), [this]
     {
-        onDisableAll();
-    }, "ActionDisableAllBreakpoints");
-    mMenuBuilder->addAction(disableAll, [this, disableAll](QMenu*)
-    {
-        ElfBugBreakpointType type = ElfBugBreakpoint_Software;
-        if(!selectedGroupType(type))
-            return false;
-        disableAll->setText(tr("Disable all (%1)").arg(bpTypeName(type)));
-        return true;
-    });
+        if(mAdapter->isActive() && !mRows.empty())
+            mAdapter->setAllBreakpointsEnabled(false);
+    }, "ActionDisableAllBreakpoints"));
 
-    QAction* removeAll = makeShortcutAction(DIcon("breakpoint_remove_all"), QString(), [this]
+    mMenuBuilder->addAction(makeShortcutAction(DIcon("breakpoint_remove_all"), tr("Remove all (Software)"), [this]
     {
-        onRemoveAll();
-    }, "ActionRemoveAllBreakpoints");
-    mMenuBuilder->addAction(removeAll, [this, removeAll](QMenu*)
-    {
-        ElfBugBreakpointType type = ElfBugBreakpoint_Software;
-        if(!selectedGroupType(type))
-            return false;
-        removeAll->setText(tr("Remove all (%1)").arg(bpTypeName(type)));
-        return true;
-    });
+        if(mAdapter->isActive() && !mRows.empty())
+            mAdapter->deleteAllBreakpoints();
+    }, "ActionRemoveAllBreakpoints"));
 
     mMenuBuilder->addSeparator();
 
@@ -194,8 +184,6 @@ void BreakpointsView::sortRows(const duint column, const bool ascending)
     {
         const auto & aEntry = mRows.at(a.at(ColAddress).userdata);
         const auto & bEntry = mRows.at(b.at(ColAddress).userdata);
-        if(aEntry.type != bEntry.type)
-            return aEntry.type < bEntry.type;
         if(aEntry.isBreakpoint != bEntry.isBreakpoint)
             return !aEntry.isBreakpoint;
         if(!aEntry.isBreakpoint)
@@ -242,7 +230,7 @@ QString BreakpointsView::paintContent(QPainter* painter, const duint row, const 
 
     if(col == ColDisasm)
     {
-        RichTextPainter::paintRichText(painter, x + 4, y, std::max(0, w - 4), h, 0, mRichDisasm.at(index), mFontMetrics);
+        RichTextPainter::paintRichText(painter, x + 4, y, std::max(0, w - 4), h, 0, entry.richDisasm, mFontMetrics);
         return {};
     }
 
@@ -286,51 +274,29 @@ void BreakpointsView::onBreakpointsUpdated(const QVector<DbgBreakpointInfo> & br
     const bool singleSelection = mSelection.fromIndex == mSelection.toIndex;
     const bool hadSelectedBp = singleSelection && isValidBp();
     const duint prevAddr = hadSelectedBp ? rowEntry(getInitialSelection()).bp.address : 0;
-    const ElfBugBreakpointType prevType = hadSelectedBp ? rowEntry(getInitialSelection()).type : ElfBugBreakpoint_Software;
-
-    QVector<DbgBreakpointInfo> grouped = breakpoints;
-    std::stable_sort(grouped.begin(), grouped.end(), [](const DbgBreakpointInfo & a, const DbgBreakpointInfo & b)
-    {
-        return a.type < b.type;
-    });
 
     mRows.clear();
-    mRichDisasm.clear();
-    mRows.reserve(static_cast<size_t>(grouped.size()) + 1);
-    mRichDisasm.reserve(static_cast<size_t>(grouped.size()) + 1);
-
-    bool hasGroup = false;
-    ElfBugBreakpointType lastType = ElfBugBreakpoint_Software;
-    for(const DbgBreakpointInfo & bp : grouped)
+    if(!breakpoints.isEmpty())
     {
-        if(!hasGroup || lastType != bp.type)
+        mRows.reserve(static_cast<size_t>(breakpoints.size()) + 1);
+        mRows.emplace_back(); // "Software" group header row
+        for(const DbgBreakpointInfo & bp : breakpoints)
         {
-            hasGroup = true;
-            lastType = bp.type;
-
-            RowEntry header;
-            header.isBreakpoint = false;
-            header.type = bp.type;
-            mRows.push_back(header);
-            mRichDisasm.emplace_back();
+            RowEntry item;
+            item.isBreakpoint = true;
+            item.bp = bp;
+            mRows.push_back(std::move(item));
         }
-
-        RowEntry item;
-        item.isBreakpoint = true;
-        item.type = bp.type;
-        item.bp = bp;
-        mRows.push_back(item);
-        mRichDisasm.emplace_back();
     }
 
     setRowCount(mRows.size());
     for(size_t i = 0; i < mRows.size(); ++i)
     {
         const auto row = static_cast<duint>(i);
-        const RowEntry & entry = mRows[i];
+        RowEntry & entry = mRows[i];
         if(!entry.isBreakpoint)
         {
-            setCellContent(row, ColType, bpTypeName(entry.type), static_cast<duint>(entry.type));
+            setCellContent(row, ColType, tr("Software"));
             setCellContent(row, ColAddress, QString(), row);
             setCellContent(row, ColModule, QString());
             setCellContent(row, ColState, QString());
@@ -340,10 +306,10 @@ void BreakpointsView::onBreakpointsUpdated(const QVector<DbgBreakpointInfo> & br
         }
         else
         {
-            const QString disasmText = disassembleAt(entry.bp.address, mRichDisasm[i]);
-            setCellContent(row, ColType, QString(), static_cast<duint>(entry.type));
+            const QString disasmText = disassembleAt(entry.bp.address, entry.richDisasm);
+            setCellContent(row, ColType, QString());
             setCellContent(row, ColAddress, ToPtrString(entry.bp.address), row);
-            setCellContent(row, ColModule, entry.bp.module);
+            setCellContent(row, ColModule, formatModuleLabel(entry.bp.address, entry.bp.module));
             setCellContent(row, ColState, stateText(entry.bp));
             setCellContent(row, ColDisasm, disasmText);
             setCellContent(row, ColHits, QString::number(entry.bp.hitCount));
@@ -382,46 +348,34 @@ void BreakpointsView::onBreakpointsUpdated(const QVector<DbgBreakpointInfo> & br
         mHasSelectedBp = false;
         setSingleSelection(0);
     }
+    else if(hadSelectedBp)
+    {
+        const duint found = findBpRow(prevAddr);
+        if(found < rowCount)
+            setSingleSelection(found);
+        else if(getInitialSelection() >= rowCount)
+            setSingleSelection(rowCount - 1);
+        else
+            onSelectionChanged();
+    }
+    else if(wasEmpty && rowCount > 1)
+    {
+        setSingleSelection(1);
+    }
+    else if(singleSelection)
+    {
+        if(getInitialSelection() >= rowCount)
+            setSingleSelection(rowCount - 1);
+        else
+            onSelectionChanged();
+    }
     else
     {
-        if(hadSelectedBp)
-        {
-            duint found = rowCount;
-            for(duint r = 0; r < rowCount; ++r)
-            {
-                const RowEntry & entry = rowEntry(r);
-                if(entry.isBreakpoint && entry.type == prevType && entry.bp.address == prevAddr)
-                {
-                    found = r;
-                    break;
-                }
-            }
-            if(found < rowCount)
-                setSingleSelection(found);
-            else if(getInitialSelection() >= rowCount)
-                setSingleSelection(rowCount - 1);
-            else
-                onSelectionChanged();
-        }
-        else if(wasEmpty && rowCount > 1)
-        {
-            setSingleSelection(1);
-        }
-        else if(singleSelection)
-        {
-            if(getInitialSelection() >= rowCount)
-                setSingleSelection(rowCount - 1);
-            else
-                onSelectionChanged();
-        }
-        else
-        {
-            const duint lastRow = rowCount - 1;
-            mSelection.fromIndex = std::min(mSelection.fromIndex, lastRow);
-            mSelection.toIndex = std::min(mSelection.toIndex, lastRow);
-            mSelection.firstSelectedIndex = std::min(mSelection.firstSelectedIndex, lastRow);
-            onSelectionChanged();
-        }
+        const duint lastRow = rowCount - 1;
+        mSelection.fromIndex = std::min(mSelection.fromIndex, lastRow);
+        mSelection.toIndex = std::min(mSelection.toIndex, lastRow);
+        mSelection.firstSelectedIndex = std::min(mSelection.firstSelectedIndex, lastRow);
+        onSelectionChanged();
     }
 
     updateViewport();
@@ -435,7 +389,6 @@ void BreakpointsView::onSessionEnded()
     mHasSelectedBp = false;
     mSelectedAddr = 0;
     mRows.clear();
-    mRichDisasm.clear();
     setRowCount(0);
     setTableOffset(0);
     setSingleSelection(0);
@@ -452,10 +405,8 @@ void BreakpointsView::onSelectionChanged()
 {
     if(mSelection.fromIndex == mSelection.toIndex && isValidBp())
     {
-        const RowEntry & entry = rowEntry(getInitialSelection());
         mHasSelectedBp = true;
-        mSelectedAddr = entry.bp.address;
-        mSelectedType = entry.type;
+        mSelectedAddr = rowEntry(getInitialSelection()).bp.address;
     }
     else
     {
@@ -467,16 +418,11 @@ void BreakpointsView::onSortChanged()
 {
     if(!mHasSelectedBp)
         return;
-    const duint rowCount = getRowCount();
-    for(duint r = 0; r < rowCount; ++r)
+    const duint row = findBpRow(mSelectedAddr);
+    if(row < getRowCount())
     {
-        const RowEntry & entry = rowEntry(r);
-        if(entry.isBreakpoint && entry.type == mSelectedType && entry.bp.address == mSelectedAddr)
-        {
-            scrollSelect(r);
-            updateViewport();
-            return;
-        }
+        scrollSelect(row);
+        updateViewport();
     }
 }
 
@@ -555,27 +501,6 @@ void BreakpointsView::onResetHitCount()
         mAdapter->resetBreakpointHitCount(addr);
 }
 
-void BreakpointsView::onEnableAll()
-{
-    if(!mAdapter->isActive() || mRows.empty())
-        return;
-    mAdapter->setAllBreakpointsEnabled(true);
-}
-
-void BreakpointsView::onDisableAll()
-{
-    if(!mAdapter->isActive() || mRows.empty())
-        return;
-    mAdapter->setAllBreakpointsEnabled(false);
-}
-
-void BreakpointsView::onRemoveAll()
-{
-    if(!mAdapter->isActive() || mRows.empty())
-        return;
-    mAdapter->deleteAllBreakpoints();
-}
-
 QString BreakpointsView::disassembleAt(const duint address, RichTextPainter::List & rich)
 {
     rich.clear();
@@ -624,14 +549,13 @@ void BreakpointsView::refreshDisassembly()
     {
         if(!isValidBp(r))
             continue;
-        const size_t idx = rowEntryIndex(r);
-        RichTextPainter::List rich;
-        const QString text = disassembleAt(mRows.at(idx).bp.address, rich);
-        mRichDisasm[idx] = std::move(rich);
+        RowEntry & entry = mRows.at(rowEntryIndex(r));
+        const QString text = disassembleAt(entry.bp.address, entry.richDisasm);
+        setCellContent(r, ColModule, formatModuleLabel(entry.bp.address, entry.bp.module));
         setCellContent(r, ColDisasm, text);
     }
     reloadData();
-    if(mSort.column == ColDisasm)
+    if(mSort.column == ColDisasm || mSort.column == ColModule)
     {
         if(mHasSelectedBp)
             onSortChanged();
@@ -667,6 +591,18 @@ bool BreakpointsView::isValidBp() const
     return isValidBp(getInitialSelection());
 }
 
+duint BreakpointsView::findBpRow(const duint address) const
+{
+    const duint rowCount = getRowCount();
+    for(duint r = 0; r < rowCount; ++r)
+    {
+        const RowEntry & entry = rowEntry(r);
+        if(entry.isBreakpoint && entry.bp.address == address)
+            return r;
+    }
+    return rowCount;
+}
+
 QVector<duint> BreakpointsView::selectedBpRows() const
 {
     QVector<duint> rows;
@@ -700,31 +636,4 @@ bool BreakpointsView::hasSelectedWithHits() const
     {
         return rowEntry(row).bp.hitCount > 0;
     });
-}
-
-bool BreakpointsView::selectedGroupType(ElfBugBreakpointType & type) const
-{
-    const duint sel = getInitialSelection();
-    if(hasRowEntry(sel))
-    {
-        type = rowEntry(sel).type;
-        return true;
-    }
-    if(!mRows.empty())
-    {
-        type = mRows.front().type;
-        return true;
-    }
-    return false;
-}
-
-QString BreakpointsView::bpTypeName(const ElfBugBreakpointType type)
-{
-    switch(type)
-    {
-    case ElfBugBreakpoint_Software:
-        return tr("Software");
-    default:
-        return tr("Unknown");
-    }
 }

@@ -138,17 +138,6 @@ void MemoryMapView::setupContextMenu()
     mGotoRipAction->setShortcutContext(Qt::WidgetShortcut);
     connect(mGotoRipAction, &QAction::triggered, this, &MemoryMapView::onGotoRip);
     addAction(mGotoRipAction);
-
-    mContextMenu = new QMenu(this);
-    mContextMenu->addAction(DIcon("processor64"), tr("Follow in &Disassembler"), this, &MemoryMapView::onFollowDisassembly);
-    mContextMenu->addAction(DIcon("dump"), tr("&Follow in Dump"), this, &MemoryMapView::onFollowDump);
-    mDumpMemoryAction = mContextMenu->addAction(DIcon("binary_save"), tr("&Dump Memory to File"), this, &MemoryMapView::onDumpMemory);
-    mSwitchViewAction = mContextMenu->addAction(DIcon("change-view"), QString(), this, &MemoryMapView::onSwitchView);
-    mContextMenu->addSeparator();
-    QMenu* gotoMenu = mContextMenu->addMenu(DIcon("goto"), tr("Go to"));
-    gotoMenu->addAction(mGotoRipAction);
-    mContextMenu->addSeparator();
-    mCopyMenu = mContextMenu->addMenu(DIcon("copy"), tr("&Copy"));
 }
 
 QString MemoryMapView::paintContent(QPainter* painter, duint row, duint col, int x, int y, int w, int h)
@@ -236,6 +225,11 @@ void MemoryMapView::hideEvent(QHideEvent* event)
 
 void MemoryMapView::onMemoryMapUpdated(const QVector<DbgMemoryPage> & pages)
 {
+    if(!mAdapter->isActive())
+    {
+        onSessionEnded();
+        return;
+    }
     const QString user = tr("User");
     const QString system = tr("System");
     const QIcon userIcon = DIcon("markasuser");
@@ -436,12 +430,20 @@ void MemoryMapView::onContextMenu(const QPoint & pos)
     if(!mAdapter->isActive() || !getRowCount())
         return;
 
-    mDumpMemoryAction->setEnabled(!mDumpProgress);
-    mSwitchViewAction->setText(ConfigBool("Engine", "ListAllPages") ? tr("Section &view") : tr("Region &view"));
-    mCopyMenu->clear();
-    setupCopyMenu(mCopyMenu);
-    mCopyMenu->menuAction()->setVisible(!mCopyMenu->actions().isEmpty());
-    mContextMenu->exec(mapToGlobal(pos));
+    QMenu menu(this);
+    menu.addAction(DIcon("processor64"), tr("Follow in &Disassembler"), this, &MemoryMapView::onFollowDisassembly);
+    menu.addAction(DIcon("dump"), tr("&Follow in Dump"), this, &MemoryMapView::onFollowDump);
+    menu.addAction(DIcon("binary_save"), tr("&Dump Memory to File"), this, &MemoryMapView::onDumpMemory)->setEnabled(!mDumpProgress);
+    menu.addAction(DIcon("change-view"),
+                   ConfigBool("Engine", "ListAllPages") ? tr("Section &view") : tr("Region &view"),
+                   this, &MemoryMapView::onSwitchView);
+    menu.addSeparator();
+    menu.addMenu(DIcon("goto"), tr("Go to"))->addAction(mGotoRipAction);
+    menu.addSeparator();
+    QMenu* copyMenu = menu.addMenu(DIcon("copy"), tr("&Copy"));
+    setupCopyMenu(copyMenu);
+    copyMenu->menuAction()->setVisible(!copyMenu->actions().isEmpty());
+    menu.exec(mapToGlobal(pos));
 }
 
 bool MemoryMapView::rowHolds(const duint row, const duint address)

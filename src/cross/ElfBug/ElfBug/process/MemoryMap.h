@@ -75,6 +75,7 @@ namespace ElfBug
 
         [[nodiscard]] std::string_view FileName() const;
         [[nodiscard]] std::string ShortName() const;
+        [[nodiscard]] std::string StemName() const;
     };
 
     struct MemoryPage
@@ -90,21 +91,74 @@ namespace ElfBug
         std::string info;
     };
 
+    struct ResolvedSymbol
+    {
+        uint64_t address = 0;
+        uint64_t size = 0;
+        uint64_t offset = 0;
+        ElfSymbolKind kind = ElfSymbolKind::Other;
+        std::string name;
+        std::string decoratedName;
+        std::string moduleName;
+    };
+
+    struct ModuleInfo
+    {
+        uint64_t base = 0;
+        uint64_t size = 0;
+        uint64_t codeBase = 0;
+        Party party = Party::User;
+        uint32_t symbolCount = 0;
+        std::string name;
+        std::string path;
+    };
+
+    struct ModuleSymbol
+    {
+        uint64_t address = 0;
+        uint64_t size = 0;
+        ElfSymbolKind kind = ElfSymbolKind::Other;
+        std::string name;
+        std::string decoratedName;
+    };
+
     // Modules come from /proc/<pid>/maps rather than r_debug, which is only filled in once ld.so is done.
     // Maps also works at the first stop, for static binaries and for dlmopen namespaces.
     class MemoryMap
     {
     public:
-        // Reads only /proc and tracee memory. Section names come later, through PendingImages and AttachImages.
+        // Reads only /proc and tracee memory. Section names and symbols come later, through PendingImages and AttachImages.
         void Rebuild(pid_t pid, std::span<const ThreadPointers> threads);
         void Clear();
 
-        [[nodiscard]] std::vector<ImageRequest> PendingImages() const;
-        void AttachImages(const std::vector<ResolvedImage> & images);
+        [[nodiscard]] bool HasPendingImages(bool userOnly = false) const;
+        [[nodiscard]] std::vector<ImageRequest> PendingImages(bool userOnly = false) const;
+        // Returns true if at least one module gained a resolved ElfImage.
+        bool AttachImages(const std::vector<ResolvedImage> & images);
 
         [[nodiscard]] const MemoryRegion* FindRegion(uint64_t address) const;
         [[nodiscard]] const MemoryModule* FindModule(uint64_t address) const;
+        [[nodiscard]] const MemoryModule* FindModuleByName(std::string_view name) const;
+        [[nodiscard]] const std::vector<MemoryModule> & Modules() const { return mModules; }
         [[nodiscard]] std::vector<MemoryPage> Pages(bool sectionView) const;
+
+        [[nodiscard]] bool ModBaseFromName(std::string_view name, uint64_t & base) const;
+        [[nodiscard]] std::optional<Party> ModParty(uint64_t addr) const;
+        [[nodiscard]] std::vector<ModuleInfo> ModuleList() const;
+        [[nodiscard]] size_t ModuleSymbolCount(uint64_t modBase) const;
+
+        // Lock-free formatting/lookup helpers operating on snapshotted immutable images or module lists.
+        [[nodiscard]] static std::optional<ResolvedSymbol> ResolveAddressInModule(const ElfImage & image,
+                uint64_t bias,
+                std::string moduleName,
+                uint64_t addr,
+                bool exactOnly,
+                bool undecorate);
+        [[nodiscard]] static std::optional<uint64_t> ResolveSymbolInModules(const std::vector<MemoryModule> & modules,
+                std::string_view expr);
+        [[nodiscard]] static std::vector<ModuleSymbol> FormatModuleSymbols(const ElfImage & image,
+                uint64_t bias,
+                bool undecorate);
 
     private:
         std::vector<MemoryRegion> mRegions;

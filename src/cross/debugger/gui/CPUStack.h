@@ -6,8 +6,6 @@
 
 #include "core/DbgAdapter.h"
 
-class QMenu;
-class QAction;
 class QContextMenuEvent;
 class QMouseEvent;
 class QPainter;
@@ -30,17 +28,8 @@ signals:
 public slots:
     void stackDumpAt(duint addr, duint csp);
     void onRegistersUpdated(const REGDUMP & regs);
-    void onProcessStarted();
     void onSessionEnded();
-    void onGotoCsp();
-    void onGotoCbp();
-    void onFollowDisasm();
-    void onFollowMemoryMap();
-    void onFreezeStack();
-    void onRealign() const;
-    void onModify();
-    void onCopyPtrColumn() const;
-    void onCopyCommentsColumn() const;
+    void onSymbolsUpdated();
 
 public:
     void contextMenuEvent(QContextMenuEvent* event) override;
@@ -55,8 +44,10 @@ private:
     };
 
     void setupColumns();
-    void setupContextMenu();
-    void refreshActionState() const;
+    void onFollowDisasm();
+    void onModify();
+    void onCopyPtrColumn() const;
+    void onCopyCommentsColumn() const;
     bool resolveSlotComment(duint rva, QString & out, bool & isReturnTo) const;
     bool resolveReturnTo(duint returnAddress, duint & fromAddress) const;
 
@@ -75,13 +66,4 @@ private:
     QColor mStackSelectedAddressColor;
     QColor mStackSelectedAddressBackgroundColor;
     QColor mStackInactiveTextColor;
-
-    QMenu* mContextMenu = nullptr;
-    QAction* mGotoCspAction = nullptr;
-    QAction* mGotoCbpAction = nullptr;
-    QAction* mFollowDisasmAction = nullptr;
-    QAction* mFollowMemoryMapAction = nullptr;
-    QAction* mFreezeAction = nullptr;
-    QAction* mRealignAction = nullptr;
-    QAction* mModifyAction = nullptr;
 };

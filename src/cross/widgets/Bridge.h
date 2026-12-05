@@ -121,6 +121,14 @@ struct DBGFUNCTIONS
     bool (*MemPatch)(duint start, const unsigned char* data, duint size);
 };
 
+struct DbgSymbolInfo
+{
+    duint offset = 0;
+    bool isPltStub = false;
+    QString name;
+    QString moduleName;
+};
+
 struct MemoryProvider
 {
     virtual ~MemoryProvider() = default;
@@ -133,6 +141,11 @@ struct MemoryProvider
     virtual bool writeRegister(const char* /*name*/, duint /*value*/) { return false; }
     virtual bool modBaseFromAddr(duint /*addr*/, duint & /*base*/) { return false; }
     virtual bool modNameFromAddr(duint /*addr*/, char* /*buf*/, duint /*bufSize*/, bool /*extension*/) { return false; }
+    virtual bool modBaseFromName(const char* /*name*/, duint & /*base*/) { return false; }
+    virtual int modPartyFromAddr(duint /*addr*/) { return 0; }
+    virtual bool labelFromAddr(duint /*addr*/, char* /*buf*/, duint /*bufSize*/) { return false; }
+    virtual bool symbolFromAddr(duint /*addr*/, DbgSymbolInfo & /*out*/) { return false; }
+    virtual bool symbolFromName(const char* /*expr*/, duint & /*addr*/) { return false; }
 };
 
 void DbgSetMemoryProvider(MemoryProvider* provider);
@@ -143,6 +156,7 @@ void DbgSetBreakpointQuery(BreakpointQueryFunc func);
 bool DbgIsDebugging();
 DBGFUNCTIONS* DbgFunctions();
 bool DbgGetLabelAt(duint addr, SEGTYPE seg, char* label);
+bool DbgGetSymbolAt(duint addr, DbgSymbolInfo & out);
 bool DbgGetModuleAt(duint addr, char* module);
 bool DbgGetCommentAt(duint addr, char* comment);
 bool DbgGetAddressColorAt(duint addr, unsigned int* color);

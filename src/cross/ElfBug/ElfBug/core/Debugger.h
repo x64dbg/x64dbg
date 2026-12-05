@@ -158,9 +158,8 @@ namespace ElfBug
         bool readRegisters(Thread* thread);
         bool setRip(Thread* thread, uint64_t address);
 
-        Process* mProcess = nullptr;
+        std::unique_ptr<Process> mProcess;
         Thread* mThread = nullptr;
-        std::unordered_map<pid_t, Process> mProcesses;
         mutable std::shared_mutex mProcessMutex;
 
     private:
@@ -325,7 +324,7 @@ namespace ElfBug
         void maskPushedTrapFlag(const Thread* thread);
         void dispatchBreakpoint(uint64_t address);
         void beginPause();
-        void createProcessEvent(pid_t pid, Arch arch);
+        void createProcessEvent(pid_t pid);
         void exitProcessEvent(pid_t pid, int exitCode);
         void createThreadEvent(pid_t tid, pid_t tgid, bool fromClone);
         void registerClone(pid_t parent);

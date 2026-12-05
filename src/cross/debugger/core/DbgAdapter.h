@@ -8,7 +8,6 @@
 #include <QVector>
 #include <RegisterContext.h>
 #include <atomic>
-#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -53,7 +52,6 @@ struct DbgBreakpointInfo
     duint address = 0;
     ElfBugBreakpointType type = ElfBugBreakpoint_Software;
     bool enabled = true;
-    bool singleshot = false;
     uint32_t hitCount = 0;
     QString module;
     QString name;
@@ -80,8 +78,12 @@ public:
     bool writeRegister(const char* name, duint value) override;
     bool modBaseFromAddr(duint addr, duint & base) override;
     bool modNameFromAddr(duint addr, char* buf, duint bufSize, bool extension) override;
+    bool modBaseFromName(const char* name, duint & base) override;
+    int modPartyFromAddr(duint addr) override;
+    bool labelFromAddr(duint addr, char* buf, duint bufSize) override;
+    bool symbolFromAddr(duint addr, DbgSymbolInfo & out) override;
+    bool symbolFromName(const char* expr, duint & addr) override;
 
-    bool loadEngine();
     // Re-reads [Signals] Filters; a missing key restores the defaults.
     void reloadSignalFilters();
     bool launch(const char* path, const QStringList & args = {});
@@ -97,7 +99,8 @@ public:
 
     [[nodiscard]] bool isActive() const;
     [[nodiscard]] bool isPaused() const;
-    [[nodiscard]] bool isEngineLoaded() const { return mDebugger != nullptr; }
+    [[nodiscard]] std::vector<ElfBugModuleInfo> moduleList() const;
+    [[nodiscard]] std::vector<ElfBugModuleSymbol> moduleSymbols(duint modBase) const;
     [[nodiscard]] int lastSignal() const { return mLastSignal.load(std::memory_order_relaxed); }
 
     bool toggleBreakpoint(duint addr);
@@ -141,6 +144,8 @@ signals:
     void breakpointsUpdated(const QVector<DbgBreakpointInfo> & breakpoints);
     // Raised when breakpoints are added, removed, or toggled so Disassembly can repaint.
     void breakpointsChanged();
+    // Raised when newly resolved ELF images/symbols become available for loaded modules.
+    void symbolsUpdated();
     void dumpProgress(duint done, duint total);
     void dumpFinished();
 
@@ -183,17 +188,18 @@ private:
     void scheduleBreakpointRefresh();
     void clearBreakpointNames();
 
-    struct DumpJob;
-
     void refreshMemoryMap();
-    void dumpChunk(const std::shared_ptr<DumpJob> & job);
+    void scheduleSymbolResolve();
+    void resolveSymbols();
 
     ElfBugDebugger* mDebugger = nullptr;
     std::atomic<int> mLastSignal{0};
+    std::atomic<bool> mUndecorateSymbols{true};
     RefreshGate mThreadListGate;
     RefreshGate mMemoryMapGate;
     RefreshGate mBreakpointGate;
-    std::atomic<uint64_t> mBreakpointGeneration{0};
+    std::atomic<uint64_t> mSessionGeneration{0};
+    std::atomic<bool> mSymbolResolveQueued{false};
     std::atomic<bool> mMemoryMapSectionView{false};
     QTimer* mRunningMemoryMapTimer = nullptr;
     std::atomic<bool> mDumpCancelled{false};

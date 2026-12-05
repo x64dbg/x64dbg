@@ -154,6 +154,9 @@ QDarkApplication::QDarkApplication(int & argc, char** argv)
 
     Config()->Colors["DisassemblyBreakpointColor"] = Qt::black;
     Config()->Colors["DisassemblyBreakpointBackgroundColor"] = Qt::red;
+    Config()->Colors["DisassemblyCipColor"] = Qt::white;
+    Config()->Colors["DisassemblyCipBackgroundColor"] = QColor("#C24000");
+    Config()->Colors["DisassemblyAddressColor"] = QColor("#a0a0a0");
 
     Config()->Colors["HexDumpByte00Color"] = accent;
     Config()->Colors["HexDumpByte7FColor"] = ret;
@@ -184,6 +187,9 @@ QDarkApplication::QDarkApplication(int & argc, char** argv)
     Config()->Colors["MemoryMapCipBackgroundColor"] = Qt::transparent;
     Config()->Colors["MemoryMapCipColor"] = cip;
     Config()->Colors["MemoryMapSectionTextColor"] = accent;
+
+    Config()->Colors["SymbolLoadedTextColor"] = jump;
+    Config()->Colors["SearchListViewHighlightColor"] = ret;
 
     // Instruction colors shared by all cross-platform data views.
     const QColor& comment = disabled;

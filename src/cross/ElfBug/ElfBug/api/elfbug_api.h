@@ -43,6 +43,8 @@ typedef struct
 #define ELFBUG_PERMS_SIZE 5
 #define ELFBUG_SECTION_NAME_SIZE 64
 #define ELFBUG_MEMORY_INFO_SIZE 256
+#define ELFBUG_SYMBOL_NAME_SIZE 256
+#define ELFBUG_MODULE_NAME_SIZE 256
 
 typedef struct
 {
@@ -102,6 +104,46 @@ typedef struct
 
 typedef enum
 {
+    ElfBugSymbol_Other = 0,
+    ElfBugSymbol_Function = 1,
+    ElfBugSymbol_Object = 2,
+    ElfBugSymbol_PltStub = 3,
+    ElfBugSymbol_Import = 4,
+} ElfBugSymbolKind;
+
+typedef struct
+{
+    uint64_t address;
+    uint64_t size;
+    uint64_t offset;
+    ElfBugSymbolKind kind;
+    char name[ELFBUG_SYMBOL_NAME_SIZE];
+    char decorated_name[ELFBUG_SYMBOL_NAME_SIZE];
+    char module_name[ELFBUG_MODULE_NAME_SIZE];
+} ElfBugSymbolInfo;
+
+typedef struct
+{
+    uint64_t base;
+    uint64_t size;
+    uint64_t code_base;
+    ElfBugParty party;
+    uint32_t symbol_count;
+    char name[ELFBUG_MODULE_NAME_SIZE];
+    char path[ELFBUG_PATH_SIZE];
+} ElfBugModuleInfo;
+
+typedef struct
+{
+    uint64_t address;
+    uint64_t size;
+    ElfBugSymbolKind kind;
+    char name[ELFBUG_SYMBOL_NAME_SIZE];
+    char decorated_name[ELFBUG_SYMBOL_NAME_SIZE];
+} ElfBugModuleSymbol;
+
+typedef enum
+{
     ElfBugBreakpoint_Software = 0,
 } ElfBugBreakpointType;
 
@@ -110,7 +152,6 @@ typedef struct
     uint64_t address;
     ElfBugBreakpointType type;
     bool enabled;
-    bool singleshot;
     uint32_t hit_count;
 } ElfBugBreakpointInfo;
 
@@ -191,8 +232,6 @@ ELFBUG_EXPORT bool ElfBugSwitchThread(ElfBugDebugger* dbg, pid_t tid);
 
 ELFBUG_EXPORT bool ElfBugSetThreadSuspended(ElfBugDebugger* dbg, pid_t tid, bool suspended);
 
-ELFBUG_EXPORT ElfBugArch ElfBugGetArch(const ElfBugDebugger* dbg);
-
 ELFBUG_EXPORT bool ElfBugMemRead(const ElfBugDebugger* dbg, uint64_t addr, void* dest, uint64_t size);
 ELFBUG_EXPORT bool ElfBugMemWrite(const ElfBugDebugger* dbg, uint64_t addr, const void* src, uint64_t size);
 ELFBUG_EXPORT bool ElfBugMemFindBaseAddr(const ElfBugDebugger* dbg, uint64_t addr, uint64_t* base, uint64_t* size);
@@ -206,6 +245,25 @@ ELFBUG_EXPORT bool ElfBugModBaseFromAddr(const ElfBugDebugger* dbg, uint64_t add
 
 ELFBUG_EXPORT bool ElfBugModNameFromAddr(const ElfBugDebugger* dbg, uint64_t addr,
         char* buf, uint64_t bufSize, bool extension);
+
+ELFBUG_EXPORT bool ElfBugModBaseFromName(const ElfBugDebugger* dbg, const char* name, uint64_t* base);
+ELFBUG_EXPORT bool ElfBugModPartyFromAddr(const ElfBugDebugger* dbg, uint64_t addr, ElfBugParty* party);
+
+ELFBUG_EXPORT bool ElfBugHasPendingImages(const ElfBugDebugger* dbg, bool userOnly);
+// Resolves pending ELF images (disk or tracee memory); returns true if any newly resolved image attached.
+ELFBUG_EXPORT bool ElfBugResolveImages(const ElfBugDebugger* dbg, bool userOnly);
+
+// Resolves an address to its canonical symbol (or enclosing symbol when exactOnly is false).
+ELFBUG_EXPORT bool ElfBugResolveAddress(const ElfBugDebugger* dbg, uint64_t addr,
+                                        bool exactOnly, bool undecorate, ElfBugSymbolInfo* out);
+// Resolves "sym", "mod:sym", "mod.sym", "JMP.&sym", or "&sym" to a runtime address.
+ELFBUG_EXPORT bool ElfBugResolveSymbol(const ElfBugDebugger* dbg, const char* expr, uint64_t* outAddr);
+
+// Returns the total and fills up to capacity; list == NULL or capacity == 0 queries the count only.
+ELFBUG_EXPORT uint32_t ElfBugGetModuleList(const ElfBugDebugger* dbg,
+        ElfBugModuleInfo* list, uint32_t capacity);
+ELFBUG_EXPORT uint32_t ElfBugGetModuleSymbols(const ElfBugDebugger* dbg, uint64_t modBase,
+        bool undecorate, ElfBugModuleSymbol* list, uint32_t capacity);
 
 ELFBUG_EXPORT bool ElfBugSetRegister(ElfBugDebugger* dbg, const char* name, uint64_t value);
 
@@ -301,6 +359,23 @@ inline std::vector<ElfBugBreakpointInfo> ElfBugBreakpointList(const ElfBugDebugg
     return ElfBugCollect<ElfBugBreakpointInfo>(ElfBugGetBreakpoints(dbg, nullptr, 0), [dbg](ElfBugBreakpointInfo* list, const uint32_t capacity)
     {
         return ElfBugGetBreakpoints(dbg, list, capacity);
+    });
+}
+
+inline std::vector<ElfBugModuleInfo> ElfBugModuleList(const ElfBugDebugger* dbg)
+{
+    return ElfBugCollect<ElfBugModuleInfo>(ElfBugGetModuleList(dbg, nullptr, 0), [dbg](ElfBugModuleInfo* list, const uint32_t capacity)
+    {
+        return ElfBugGetModuleList(dbg, list, capacity);
+    });
+}
+
+inline std::vector<ElfBugModuleSymbol> ElfBugModuleSymbolList(const ElfBugDebugger* dbg, const uint64_t modBase, const bool undecorate)
+{
+    return ElfBugCollect<ElfBugModuleSymbol>(ElfBugGetModuleSymbols(dbg, modBase, undecorate, nullptr, 0),
+            [dbg, modBase, undecorate](ElfBugModuleSymbol* list, const uint32_t capacity)
+    {
+        return ElfBugGetModuleSymbols(dbg, modBase, undecorate, list, capacity);
     });
 }
 #endif

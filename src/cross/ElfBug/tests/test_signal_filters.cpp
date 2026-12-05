@@ -58,7 +58,7 @@ namespace
             for(const auto & name : sites)
             {
                 const auto address = ResolveRuntimeAddress(path, dbg.process()->pid, name);
-                all = all && address && dbg.process()->SetBreakpoint(*address, false);
+                all = all && address && dbg.process()->SetBreakpoint(*address);
             }
             planted.set_value(all);
         });
@@ -271,7 +271,7 @@ namespace
     uint64_t HandlerReturnAddress(FilterTarget & target)
     {
         uint64_t address = 0;
-        REQUIRE(target.dbg.process()->MemRead(target.dbg.currentThread()->registers.Rsp(), &address, sizeof(address)));
+        REQUIRE(target.dbg.process()->MemRead(target.dbg.currentThread()->regs.rsp, &address, sizeof(address)));
         return address;
     }
 
@@ -901,7 +901,7 @@ TEST_CASE("A reported signal is still stepped into", "[signalfilter][stepping]")
     SendPending(target);
     target.dbg.Continue();
     target.dbg.WaitForException(SIGUSR1);
-    REQUIRE(target.dbg.process()->SetBreakpoint(target.Site("flt_in_handler"), false));
+    REQUIRE(target.dbg.process()->SetBreakpoint(target.Site("flt_in_handler")));
 
     target.dbg.StepInto();
     target.dbg.WaitForStep();
@@ -977,13 +977,13 @@ TEST_CASE("A hidden handler running the interrupted code itself does not end the
     target.dbg.Signals().Set(SIGUSR2, kQuiet);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
-    const uint64_t rsp = target.dbg.currentThread()->registers.Rsp();
+    const uint64_t rsp = target.dbg.currentThread()->regs.rsp;
 
     REQUIRE(target.dbg.process()->DeleteBreakpoint(site));
     REQUIRE(tgkill(pid, pid, SIGUSR2) == 0);
     target.dbg.StepInto();
     REQUIRE(target.dbg.WaitForStep().instructionPointer == NextInstruction(target.dbg, site));
-    REQUIRE(rsp - target.dbg.currentThread()->registers.Rsp() <= 16);
+    REQUIRE(rsp - target.dbg.currentThread()->regs.rsp <= 16);
     REQUIRE(target.Handled(SIGUSR2) == 1);
     REQUIRE(target.dbg.count(EventType::Step) == 1);
     REQUIRE(target.dbg.count(EventType::Breakpoint) == 2);
@@ -1114,7 +1114,7 @@ TEST_CASE("Removing the breakpoint while its handler runs forgets the silent ste
     }
     SECTION("deleted and set again, so the return to it is a new hit")
     {
-        REQUIRE(target.dbg.process()->SetBreakpoint(site, false));
+        REQUIRE(target.dbg.process()->SetBreakpoint(site));
         hits = 4;
     }
 
@@ -1140,12 +1140,12 @@ TEST_CASE("A hit on the same breakpoint inside the hidden handler is still repor
     target.dbg.Signals().Set(SIGUSR2, kQuiet);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
-    const uint64_t rsp = target.dbg.currentThread()->registers.Rsp();
+    const uint64_t rsp = target.dbg.currentThread()->regs.rsp;
 
     REQUIRE(tgkill(pid, pid, SIGUSR2) == 0);
     target.dbg.Continue();
     target.dbg.WaitForBreakpointAt(site);
-    REQUIRE(target.dbg.currentThread()->registers.Rsp() < rsp);
+    REQUIRE(target.dbg.currentThread()->regs.rsp < rsp);
     REQUIRE(target.Handled(SIGUSR2) == 1);
 
     target.dbg.Continue();

@@ -9,7 +9,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
+#include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -38,7 +41,6 @@ namespace ElfBug
     public:
         [[nodiscard]] bool IsActive() const { return mActive.load(std::memory_order_acquire); }
         [[nodiscard]] pid_t Pid() const { return mActivePid.load(std::memory_order_acquire); }
-        [[nodiscard]] Arch GetArch() const;
         [[nodiscard]] pid_t CurrentTid() const;
 
         bool ReadRegisters(user_regs_struct & out) const;
@@ -51,20 +53,23 @@ namespace ElfBug
         [[nodiscard]] bool IsValidPtr(uint64_t addr) const;
         bool ModBase(uint64_t addr, uint64_t & base) const;
         bool ModName(uint64_t addr, std::string & name, bool extension) const;
+        bool ModBaseFromName(std::string_view name, uint64_t & base) const;
+        [[nodiscard]] std::optional<Party> ModParty(uint64_t addr) const;
+
+        [[nodiscard]] bool HasPendingImages(bool userOnly = false) const;
+        bool ResolveImages(bool userOnly = false) const;
+        [[nodiscard]] std::optional<ResolvedSymbol> ResolveAddress(uint64_t addr, bool exactOnly, bool undecorate) const;
+        [[nodiscard]] std::optional<uint64_t> ResolveSymbol(std::string_view expr) const;
+        [[nodiscard]] size_t ModuleCount() const;
+        [[nodiscard]] std::vector<ModuleInfo> Modules() const;
+        [[nodiscard]] size_t ModuleSymbolCount(uint64_t modBase) const;
+        [[nodiscard]] std::vector<ModuleSymbol> ModuleSymbols(uint64_t modBase, bool undecorate) const;
 
         [[nodiscard]] size_t ThreadCount() const;
         [[nodiscard]] std::vector<ThreadSnapshot> Threads() const;
         [[nodiscard]] std::vector<pid_t> ThreadIds() const;
 
-        bool SwitchThread(pid_t tid);
         bool SetThreadSuspended(pid_t tid, bool suspended);
-        bool SetBreakpoint(uint64_t address);
-        bool DeleteBreakpoint(uint64_t address);
-        bool SetBreakpointEnabled(uint64_t address, bool enabled);
-        bool ResetBreakpointHitCount(uint64_t address);
-        [[nodiscard]] bool HasBreakpoint(uint64_t address) const;
-        [[nodiscard]] bool IsBreakpointEnabled(uint64_t address) const;
-        [[nodiscard]] std::vector<BreakpointInfo> Breakpoints() const;
         bool SetRegister(size_t offset, uint64_t value);
 
     protected:
@@ -80,9 +85,6 @@ namespace ElfBug
         virtual void onStep() {}
         virtual void onPaused() {}
         virtual void onException(int signal, uint64_t address) { (void)signal; (void)address; }
-        virtual void onSignalFiltered(int signal, pid_t tid, bool passed) { (void)signal; (void)tid; (void)passed; }
-        virtual void onInternalError(const std::string & error) { (void)error; }
-        virtual void onDebugString(const std::string & text) { (void)text; }
 
     private:
         void cbCreateProcess(pid_t pid, uint64_t entryPoint) final;
@@ -97,19 +99,15 @@ namespace ElfBug
         void cbStep() final;
         void cbPaused() final;
         void cbException(int signal, uint64_t address) final;
-        void cbSignalFiltered(int signal, pid_t tid, bool passed) final;
-        void cbInternalError(const std::string & error) final;
-        void cbDebugString(const std::string & text) final;
 
         void refreshThreadList(bool withRegisters);
         void snapshotStop(bool withRegisters);
-        void resolveImages() const;
         void clearSessionSnapshot();
 
         std::atomic<bool> mActive{false};
         std::atomic<pid_t> mActivePid{0};
 
-        mutable std::mutex mMapMutex;
+        mutable std::shared_mutex mMapMutex;
         mutable MemoryMap mMemoryMap;
         // The last stop's stack and TLS anchors, which label rebuilds while the target runs.
         std::vector<ThreadPointers> mThreadPointers;

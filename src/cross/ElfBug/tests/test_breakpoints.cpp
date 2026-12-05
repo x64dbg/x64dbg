@@ -42,7 +42,7 @@ TEST_CASE("Software breakpoint: persistent hits twice", "[breakpoint]")
             const auto originalByte = ReadProcessByte(dbg.process(), *resolved);
             if(originalByte)
                 bp.originalByte = *originalByte;
-            dbg.process()->SetBreakpoint(*resolved, /*singleshot=*/false);
+            dbg.process()->SetBreakpoint(*resolved);
         }
         bpPromise.set_value(bp);
     });
@@ -93,7 +93,7 @@ TEST_CASE("Software breakpoint patches and restores instruction byte", "[breakpo
             if(originalByte)
                 bp.originalByte = *originalByte;
             bp.listedBeforeSet = dbg.process()->HasBreakpoint(*resolved);
-            bp.setSucceeded = dbg.process()->SetBreakpoint(*resolved, /*singleshot=*/false);
+            bp.setSucceeded = dbg.process()->SetBreakpoint(*resolved);
             bp.listedAfterSet = dbg.process()->HasBreakpoint(*resolved);
             bp.patchedByte = ReadProcessByte(dbg.process(), *resolved);
             bp.deleteSucceeded = dbg.process()->DeleteBreakpoint(*resolved);
@@ -123,90 +123,6 @@ TEST_CASE("Software breakpoint patches and restores instruction byte", "[breakpo
     dbg.JoinThread();
 
     REQUIRE(exit_ev.exitCode == 0);
-}
-
-TEST_CASE("Software breakpoint: singleshot hits once", "[breakpoint]")
-{
-    using namespace ElfBug::test;
-    RecordingDebugger dbg;
-    const std::string path = FIXTURE("hello_elfbug");
-    REQUIRE(dbg.Init(path.c_str()));
-
-    std::promise<ResolvedBreakpoint> bpPromise;
-    auto bpFuture = bpPromise.get_future();
-    dbg.OnSystemBreakpoint([&]
-    {
-        ResolvedBreakpoint bp;
-        const auto resolved = ResolveRuntimeAddress(path, dbg.process()->pid, "hit_me");
-        if(resolved)
-        {
-            bp.address = resolved;
-            const auto originalByte = ReadProcessByte(dbg.process(), *resolved);
-            if(originalByte)
-                bp.originalByte = *originalByte;
-            dbg.process()->SetBreakpoint(*resolved, /*singleshot=*/true);
-        }
-        bpPromise.set_value(bp);
-    });
-
-    dbg.StartOnThread();
-    dbg.WaitForSystemBreakpoint();
-    const auto bp = bpFuture.get();
-    REQUIRE(bp.address.has_value());
-    REQUIRE(WaitForProcessByte(dbg.process(), *bp.address, 0xCC));
-
-    dbg.Continue();
-    const auto hit = dbg.WaitForBreakpointAt(*bp.address);
-    REQUIRE(hit.pid != 0);
-    REQUIRE(hit.instructionPointer == *bp.address);
-    REQUIRE(WaitForProcessByte(dbg.process(), *bp.address, bp.originalByte));
-
-    dbg.Continue();
-    const auto exit_ev = dbg.WaitForExit();
-    dbg.JoinThread();
-
-    REQUIRE(exit_ev.exitCode == 0);
-    REQUIRE(dbg.count(EventType::Breakpoint) == 1);
-}
-
-TEST_CASE("Continuing past a breakpoint preserves its callback", "[breakpoint]")
-{
-    using namespace ElfBug::test;
-    RecordingDebugger dbg;
-    const std::string path = FIXTURE("step_over_targets");
-    REQUIRE(dbg.Init(path.c_str()));
-
-    std::atomic<int> callbackHits{0};
-    std::promise<std::optional<uint64_t>> sitePromise;
-    auto siteFuture = sitePromise.get_future();
-    dbg.OnSystemBreakpoint([&]
-    {
-        const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_recurse");
-        if(site)
-        {
-            const ElfBug::BreakpointCallback onHit = [&](const ElfBug::BreakpointInfo &) { ++callbackHits; };
-            dbg.process()->SetBreakpoint(*site, onHit, false);
-        }
-        sitePromise.set_value(site);
-    });
-
-    dbg.StartOnThread();
-    dbg.WaitForSystemBreakpoint();
-    const auto site = siteFuture.get();
-    REQUIRE(site.has_value());
-
-    for(int expected = 1; expected <= 3; ++expected)
-    {
-        dbg.Continue();
-        dbg.WaitForBreakpointAt(*site);
-        REQUIRE(callbackHits.load() == expected);
-        REQUIRE(WaitForProcessByte(dbg.process(), *site, 0xCC));
-    }
-
-    dbg.Continue();
-    dbg.WaitForExit();
-    dbg.JoinThread();
-    REQUIRE(callbackHits.load() == 3);
 }
 
 TEST_CASE("MemRead and MemWrite touch only the breakpoints inside their range", "[breakpoint]")
@@ -240,7 +156,7 @@ TEST_CASE("MemRead and MemWrite touch only the breakpoints inside their range", 
             (void)process->MemRead(first, b.original, sizeof(b.original));
             const uint64_t offsets[] = {0, 1, 4, 5};
             for(const uint64_t offset : offsets)
-                process->SetBreakpoint(first + offset, false);
+                process->SetBreakpoint(first + offset);
 
             std::memset(b.guarded, 0x5A, sizeof(b.guarded));
             (void)process->MemRead(first + 1, b.guarded + 2, 4);
@@ -305,7 +221,7 @@ TEST_CASE("An execve reseats breakpoint records onto the new image", "[stepover]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "eo_exec_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -325,7 +241,7 @@ TEST_CASE("An execve reseats breakpoint records onto the new image", "[stepover]
     uint64_t scratch = 0;
     REQUIRE(dbg.process()->MemRead(*scratchVar, &scratch, sizeof(scratch)));
     REQUIRE(scratch != 0);
-    REQUIRE(dbg.process()->SetBreakpoint(scratch, false));
+    REQUIRE(dbg.process()->SetBreakpoint(scratch));
 
     std::promise<std::pair<bool, bool>> scratchPromise;
     auto scratchFuture = scratchPromise.get_future();
@@ -379,7 +295,7 @@ TEST_CASE("An execve into a different image does not carry breakpoints over", "[
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "ep_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -439,8 +355,8 @@ TEST_CASE("Continue from a breakpoint on pushfq does not leak the trap flag", "[
         if(site)
         {
             // pushfq; popq %rax; ret
-            dbg.process()->SetBreakpoint(*site, false);
-            dbg.process()->SetBreakpoint(*site + 2, false);
+            dbg.process()->SetBreakpoint(*site);
+            dbg.process()->SetBreakpoint(*site + 2);
         }
         sitePromise.set_value(site);
     });
@@ -455,7 +371,7 @@ TEST_CASE("Continue from a breakpoint on pushfq does not leak the trap flag", "[
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*site + 2);
-    REQUIRE((dbg.currentThread()->registers.Rax() & (1ull << 8)) == 0);
+    REQUIRE((dbg.currentThread()->regs.rax & (1ull << 8)) == 0);
 
     dbg.Continue();
     dbg.WaitForExit();
@@ -475,7 +391,7 @@ TEST_CASE("Continue from a breakpoint on a rep instruction reports one hit", "[b
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_rep_insn");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -486,7 +402,7 @@ TEST_CASE("Continue from a breakpoint on a rep instruction reports one hit", "[b
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*site);
-    REQUIRE(dbg.currentThread()->registers.Rcx() == 64);
+    REQUIRE(dbg.currentThread()->regs.rcx == 64);
 
     dbg.Continue();
     dbg.WaitForExit();
@@ -536,7 +452,7 @@ TEST_CASE("MemRead never returns a breakpoint byte while breakpoints change", "[
 
     for(int i = 0; i < 3000; ++i)
     {
-        REQUIRE(process->SetBreakpoint(*site, false));
+        REQUIRE(process->SetBreakpoint(*site));
         REQUIRE(process->DeleteBreakpoint(*site));
     }
 
@@ -572,7 +488,7 @@ TEST_CASE("Pause and breakpoint commands wake a step-off blocked in a syscall", 
         const auto block = ResolveRuntimeAddress(path, pid, "so_block_syscall");
         const auto plain = ResolveRuntimeAddress(path, pid, "so_plain_site");
         if(block)
-            dbg.process()->SetBreakpoint(*block, false);
+            dbg.process()->SetBreakpoint(*block);
         sitesPromise.set_value({block, plain});
     });
 
@@ -888,7 +804,7 @@ TEST_CASE("Disable and re-enable during a blocking step-off defers arming until 
     {
         const auto block = ResolveRuntimeAddress(path, dbg.process()->pid, "so_block_syscall");
         if(block)
-            dbg.process()->SetBreakpoint(*block, false);
+            dbg.process()->SetBreakpoint(*block);
         blockPromise.set_value(block);
     });
 
@@ -918,61 +834,6 @@ TEST_CASE("Disable and re-enable during a blocking step-off defers arming until 
     REQUIRE(dbg.Stop());
     dbg.WaitForExit();
     dbg.JoinThread();
-}
-
-TEST_CASE("Singleshot breakpoint is deleted before callback and allows persistent replacement", "[breakpoint]")
-{
-    using namespace ElfBug::test;
-    RecordingDebugger dbg;
-    const std::string path = FIXTURE("hello_elfbug");
-    REQUIRE(dbg.Init(path.c_str()));
-
-    std::promise<std::optional<uint64_t>> sitePromise;
-    auto siteFuture = sitePromise.get_future();
-    std::atomic<bool> sawDeletedBeforeCallback{false};
-    std::atomic<bool> readdedPersistent{false};
-    uint64_t resolvedSite = 0;
-
-    dbg.OnSystemBreakpoint([&]
-    {
-        const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "hit_me");
-        if(site)
-        {
-            resolvedSite = *site;
-            const ElfBug::BreakpointCallback cb = [&](const ElfBug::BreakpointInfo & info)
-            {
-                if(info.singleshot)
-                {
-                    sawDeletedBeforeCallback.store(!dbg.HasBreakpoint(resolvedSite));
-                    readdedPersistent.store(dbg.SetBreakpoint(resolvedSite));
-                }
-            };
-            dbg.process()->SetBreakpoint(*site, cb, true);
-        }
-        sitePromise.set_value(site);
-    });
-
-    dbg.StartOnThread();
-    dbg.WaitForSystemBreakpoint();
-    const auto site = siteFuture.get();
-    REQUIRE(site.has_value());
-
-    dbg.Continue();
-    dbg.WaitForBreakpointAt(*site);
-    REQUIRE(sawDeletedBeforeCallback.load());
-    REQUIRE(readdedPersistent.load());
-    REQUIRE(dbg.HasBreakpoint(*site));
-    REQUIRE(dbg.IsBreakpointEnabled(*site));
-
-    // The replacement persistent breakpoint must fire on the second call to hit_me.
-    dbg.Continue();
-    dbg.WaitForBreakpointAt(*site);
-    REQUIRE(dbg.count(EventType::Breakpoint) == 2);
-
-    dbg.Continue();
-    const auto exited = dbg.WaitForExit();
-    dbg.JoinThread();
-    REQUIRE(exited.exitCode == 0);
 }
 
 TEST_CASE("Disabling or deleting a breakpoint while spinning threads run leaves no stray trap", "[breakpoint][multithread]")
