@@ -5,12 +5,6 @@
 
 namespace ElfBug
 {
-    Arch Session::GetArch() const
-    {
-        std::shared_lock lock(mProcessMutex);
-        return mProcess ? mProcess->arch : Arch::Unknown;
-    }
-
     pid_t Session::CurrentTid() const
     {
         std::shared_lock lock(mProcessMutex);
@@ -24,7 +18,7 @@ namespace ElfBug
         std::shared_lock lock(mProcessMutex);
         if(!mActive.load(std::memory_order_acquire) || !mThread)
             return false;
-        out = mThread->registers.Native();
+        out = mThread->regs;
         return true;
     }
 
@@ -310,13 +304,6 @@ namespace ElfBug
         return tids;
     }
 
-    bool Session::SwitchThread(const pid_t tid)
-    {
-        if(!IsActive())
-            return false;
-        return Debugger::SwitchThread(tid);
-    }
-
     bool Session::SetThreadSuspended(const pid_t tid, const bool suspended)
     {
         if(!IsActive())
@@ -352,55 +339,6 @@ namespace ElfBug
             }
         }
         return true;
-    }
-
-    bool Session::SetBreakpoint(const uint64_t address)
-    {
-        if(!IsActive())
-            return false;
-        return Debugger::SetBreakpoint(address);
-    }
-
-    bool Session::DeleteBreakpoint(const uint64_t address)
-    {
-        if(!IsActive())
-            return false;
-        return Debugger::DeleteBreakpoint(address);
-    }
-
-    bool Session::SetBreakpointEnabled(const uint64_t address, const bool enabled)
-    {
-        if(!IsActive())
-            return false;
-        return Debugger::SetBreakpointEnabled(address, enabled);
-    }
-
-    bool Session::ResetBreakpointHitCount(const uint64_t address)
-    {
-        if(!IsActive())
-            return false;
-        return Debugger::ResetBreakpointHitCount(address);
-    }
-
-    bool Session::HasBreakpoint(const uint64_t address) const
-    {
-        if(!IsActive())
-            return false;
-        return Debugger::HasBreakpoint(address);
-    }
-
-    bool Session::IsBreakpointEnabled(const uint64_t address) const
-    {
-        if(!IsActive())
-            return false;
-        return Debugger::IsBreakpointEnabled(address);
-    }
-
-    std::vector<BreakpointInfo> Session::Breakpoints() const
-    {
-        if(!IsActive())
-            return {};
-        return Debugger::Breakpoints();
     }
 
     bool Session::SetRegister(const size_t offset, const uint64_t value)
@@ -509,21 +447,6 @@ namespace ElfBug
         onException(signal, address);
     }
 
-    void Session::cbSignalFiltered(const int signal, const pid_t tid, const bool passed)
-    {
-        onSignalFiltered(signal, tid, passed);
-    }
-
-    void Session::cbInternalError(const std::string & error)
-    {
-        onInternalError(error);
-    }
-
-    void Session::cbDebugString(const std::string & text)
-    {
-        onDebugString(text);
-    }
-
     void Session::refreshThreadList(const bool withRegisters)
     {
         std::lock_guard threads(mThreadMutex);
@@ -538,8 +461,8 @@ namespace ElfBug
                     if(number == mThreadNumbers.end())
                         continue;
                     if(withRegisters && !thread->IsRunning())
-                        thread->registers.Read();
-                    const auto & native = thread->registers.Native();
+                        thread->ReadRegisters();
+                    const auto & native = thread->regs;
                     ThreadSnapshot info;
                     info.tid = tid;
                     info.number = number->second;
@@ -568,7 +491,7 @@ namespace ElfBug
             {
                 for(const auto & [tid, thread] : mProcess->threads)
                 {
-                    const auto & native = thread->registers.Native();
+                    const auto & native = thread->regs;
                     threads.push_back({tid, native.rsp, native.fs_base});
                 }
             }

@@ -5,9 +5,9 @@
 #include <QFile>
 #include <QTimer>
 #include <StringUtil.h>
+#include <strings.h>
 #include <algorithm>
 #include <cassert>
-#include <cctype>
 #include <cstring>
 #include <vector>
 
@@ -70,6 +70,27 @@ DbgAdapter::DbgAdapter(QObject* parent)
 {
     assert(!sInstance.load() && "Only one DbgAdapter instance is allowed");
     sInstance.store(this);
+
+    ElfBugCallbacks cb = {};
+    cb.onCreateProcess = &DbgAdapter::onCreateProcess;
+    cb.onExitProcess = &DbgAdapter::onExitProcess;
+    cb.onCreateThread = &DbgAdapter::onCreateThread;
+    cb.onExitThread = &DbgAdapter::onExitThread;
+    cb.onSystemBreakpoint = &DbgAdapter::onSystemBreakpoint;
+    cb.onAttachBreakpoint = &DbgAdapter::onAttachBreakpoint;
+    cb.onDetach = &DbgAdapter::onDetach;
+    cb.onExec = &DbgAdapter::onExec;
+    cb.onBreakpoint = &DbgAdapter::onBreakpoint;
+    cb.onStep = &DbgAdapter::onStep;
+    cb.onPaused = &DbgAdapter::onPaused;
+    cb.onException = &DbgAdapter::onException;
+    cb.onSignalFiltered = &DbgAdapter::onSignalFiltered;
+    cb.onError = &DbgAdapter::onError;
+    cb.onDebugString = &DbgAdapter::onDebugString;
+    cb.userdata = this;
+    mDebugger = ElfBugCreate(&cb);
+    reloadSignalFilters();
+
     DbgSetBreakpointQuery(&DbgAdapter::queryBreakpoint);
     mUndecorateSymbols.store(ConfigBool("Engine", "UndecorateSymbolNames"), std::memory_order_relaxed);
     connect(Config(), &Configuration::guiOptionsUpdated, this, [this]
@@ -97,49 +118,11 @@ DbgAdapter::~DbgAdapter()
     mWorkerThread.wait();
     DbgSetBreakpointQuery(nullptr);
     sInstance.store(nullptr);
-    if(mDebugger)
-        ElfBugDestroy(mDebugger);
-}
-
-bool DbgAdapter::loadEngine()
-{
-    if(mDebugger)
-        return true;
-
-    ElfBugCallbacks cb = {};
-    cb.onCreateProcess = &DbgAdapter::onCreateProcess;
-    cb.onExitProcess = &DbgAdapter::onExitProcess;
-    cb.onCreateThread = &DbgAdapter::onCreateThread;
-    cb.onExitThread = &DbgAdapter::onExitThread;
-    cb.onSystemBreakpoint = &DbgAdapter::onSystemBreakpoint;
-    cb.onAttachBreakpoint = &DbgAdapter::onAttachBreakpoint;
-    cb.onDetach = &DbgAdapter::onDetach;
-    cb.onExec = &DbgAdapter::onExec;
-    cb.onBreakpoint = &DbgAdapter::onBreakpoint;
-    cb.onStep = &DbgAdapter::onStep;
-    cb.onPaused = &DbgAdapter::onPaused;
-    cb.onException = &DbgAdapter::onException;
-    cb.onSignalFiltered = &DbgAdapter::onSignalFiltered;
-    cb.onError = &DbgAdapter::onError;
-    cb.onDebugString = &DbgAdapter::onDebugString;
-    cb.userdata = this;
-
-    mDebugger = ElfBugCreate(&cb);
-    if(!mDebugger)
-    {
-        emit logMessage("[x64dbg] ElfBugCreate failed");
-        return false;
-    }
-    reloadSignalFilters();
-
-    emit logMessage("[x64dbg] Engine loaded");
-    return true;
+    ElfBugDestroy(mDebugger);
 }
 
 void DbgAdapter::reloadSignalFilters()
 {
-    if(!mDebugger)
-        return;
     char setting[MAX_SETTING_SIZE] = "";
     BridgeSettingGet("Signals", "Filters", setting);
     const SignalFilterTable filters = parseSignalFilterSetting(setting);
@@ -182,89 +165,60 @@ bool DbgAdapter::isValidPtr(const duint addr)
 
 bool DbgAdapter::readRegister(const char* name, duint & value)
 {
-    if(!mDebugger || !name || name[0] == '\0')
+    if(!name || name[0] == '\0')
         return false;
 
-    char lower[16];
-    size_t len = 0;
-    while(name[len] != '\0')
+    struct Reg64 { const char* name; uint64_t ElfBugRegisters::*field; bool mask32; };
+#define REG_TRIPLE(base) \
+    {"r" #base, &ElfBugRegisters::r##base, false}, \
+    {"c" #base, &ElfBugRegisters::r##base, false}, \
+    {"e" #base, &ElfBugRegisters::r##base, true}
+#define REG_EXT(n) \
+    {"r" #n, &ElfBugRegisters::r##n, false}, \
+    {"r" #n "d", &ElfBugRegisters::r##n, true}
+    static constexpr Reg64 kRegs64[] =
     {
-        if(len + 1 >= sizeof(lower))
-            return false;
-        lower[len] = static_cast<char>(std::tolower(static_cast<unsigned char>(name[len])));
-        ++len;
-    }
-    lower[len] = '\0';
+        REG_TRIPLE(ip), REG_TRIPLE(sp), REG_TRIPLE(bp),
+        REG_TRIPLE(ax), REG_TRIPLE(bx), REG_TRIPLE(cx),
+        REG_TRIPLE(dx), REG_TRIPLE(si), REG_TRIPLE(di),
+        REG_EXT(8), REG_EXT(9), REG_EXT(10), REG_EXT(11),
+        REG_EXT(12), REG_EXT(13), REG_EXT(14), REG_EXT(15),
+        {"eflags", &ElfBugRegisters::eflags, false},
+        {"rflags", &ElfBugRegisters::eflags, false},
+        {"fs_base", &ElfBugRegisters::fs_base, false},
+        {"gs_base", &ElfBugRegisters::gs_base, false},
+    };
+#undef REG_TRIPLE
+#undef REG_EXT
 
-    struct RegDesc
+    for(const auto & entry : kRegs64)
     {
-        const char* name;
-        uint64_t (*extract)(const ElfBugRegisters &);
-    };
-    static constexpr RegDesc kRegs[] =
-    {
-        {"rip", [](const ElfBugRegisters & r) -> uint64_t { return r.rip; }},
-        {"cip", [](const ElfBugRegisters & r) -> uint64_t { return r.rip; }},
-        {"eip", [](const ElfBugRegisters & r) -> uint64_t { return r.rip & 0xffffffffu; }},
-        {"rsp", [](const ElfBugRegisters & r) -> uint64_t { return r.rsp; }},
-        {"csp", [](const ElfBugRegisters & r) -> uint64_t { return r.rsp; }},
-        {"esp", [](const ElfBugRegisters & r) -> uint64_t { return r.rsp & 0xffffffffu; }},
-        {"rbp", [](const ElfBugRegisters & r) -> uint64_t { return r.rbp; }},
-        {"cbp", [](const ElfBugRegisters & r) -> uint64_t { return r.rbp; }},
-        {"ebp", [](const ElfBugRegisters & r) -> uint64_t { return r.rbp & 0xffffffffu; }},
-        {"rax", [](const ElfBugRegisters & r) -> uint64_t { return r.rax; }},
-        {"cax", [](const ElfBugRegisters & r) -> uint64_t { return r.rax; }},
-        {"eax", [](const ElfBugRegisters & r) -> uint64_t { return r.rax & 0xffffffffu; }},
-        {"rbx", [](const ElfBugRegisters & r) -> uint64_t { return r.rbx; }},
-        {"cbx", [](const ElfBugRegisters & r) -> uint64_t { return r.rbx; }},
-        {"ebx", [](const ElfBugRegisters & r) -> uint64_t { return r.rbx & 0xffffffffu; }},
-        {"rcx", [](const ElfBugRegisters & r) -> uint64_t { return r.rcx; }},
-        {"ccx", [](const ElfBugRegisters & r) -> uint64_t { return r.rcx; }},
-        {"ecx", [](const ElfBugRegisters & r) -> uint64_t { return r.rcx & 0xffffffffu; }},
-        {"rdx", [](const ElfBugRegisters & r) -> uint64_t { return r.rdx; }},
-        {"cdx", [](const ElfBugRegisters & r) -> uint64_t { return r.rdx; }},
-        {"edx", [](const ElfBugRegisters & r) -> uint64_t { return r.rdx & 0xffffffffu; }},
-        {"rsi", [](const ElfBugRegisters & r) -> uint64_t { return r.rsi; }},
-        {"csi", [](const ElfBugRegisters & r) -> uint64_t { return r.rsi; }},
-        {"esi", [](const ElfBugRegisters & r) -> uint64_t { return r.rsi & 0xffffffffu; }},
-        {"rdi", [](const ElfBugRegisters & r) -> uint64_t { return r.rdi; }},
-        {"cdi", [](const ElfBugRegisters & r) -> uint64_t { return r.rdi; }},
-        {"edi", [](const ElfBugRegisters & r) -> uint64_t { return r.rdi & 0xffffffffu; }},
-        {"r8", [](const ElfBugRegisters & r) -> uint64_t { return r.r8; }},
-        {"r8d", [](const ElfBugRegisters & r) -> uint64_t { return r.r8 & 0xffffffffu; }},
-        {"r9", [](const ElfBugRegisters & r) -> uint64_t { return r.r9; }},
-        {"r9d", [](const ElfBugRegisters & r) -> uint64_t { return r.r9 & 0xffffffffu; }},
-        {"r10", [](const ElfBugRegisters & r) -> uint64_t { return r.r10; }},
-        {"r10d", [](const ElfBugRegisters & r) -> uint64_t { return r.r10 & 0xffffffffu; }},
-        {"r11", [](const ElfBugRegisters & r) -> uint64_t { return r.r11; }},
-        {"r11d", [](const ElfBugRegisters & r) -> uint64_t { return r.r11 & 0xffffffffu; }},
-        {"r12", [](const ElfBugRegisters & r) -> uint64_t { return r.r12; }},
-        {"r12d", [](const ElfBugRegisters & r) -> uint64_t { return r.r12 & 0xffffffffu; }},
-        {"r13", [](const ElfBugRegisters & r) -> uint64_t { return r.r13; }},
-        {"r13d", [](const ElfBugRegisters & r) -> uint64_t { return r.r13 & 0xffffffffu; }},
-        {"r14", [](const ElfBugRegisters & r) -> uint64_t { return r.r14; }},
-        {"r14d", [](const ElfBugRegisters & r) -> uint64_t { return r.r14 & 0xffffffffu; }},
-        {"r15", [](const ElfBugRegisters & r) -> uint64_t { return r.r15; }},
-        {"r15d", [](const ElfBugRegisters & r) -> uint64_t { return r.r15 & 0xffffffffu; }},
-        {"eflags", [](const ElfBugRegisters & r) -> uint64_t { return r.eflags; }},
-        {"rflags", [](const ElfBugRegisters & r) -> uint64_t { return r.eflags; }},
-        {"fs_base", [](const ElfBugRegisters & r) -> uint64_t { return r.fs_base; }},
-        {"gs_base", [](const ElfBugRegisters & r) -> uint64_t { return r.gs_base; }},
-        {"cs", [](const ElfBugRegisters & r) -> uint64_t { return r.cs; }},
-        {"ds", [](const ElfBugRegisters & r) -> uint64_t { return r.ds; }},
-        {"es", [](const ElfBugRegisters & r) -> uint64_t { return r.es; }},
-        {"fs", [](const ElfBugRegisters & r) -> uint64_t { return r.fs; }},
-        {"gs", [](const ElfBugRegisters & r) -> uint64_t { return r.gs; }},
-        {"ss", [](const ElfBugRegisters & r) -> uint64_t { return r.ss; }},
-    };
-    for(const auto & entry : kRegs)
-    {
-        if(std::strcmp(lower, entry.name) == 0)
+        if(strcasecmp(name, entry.name) == 0)
         {
             ElfBugRegisters regs = {};
             if(!ElfBugGetRegisters(mDebugger, &regs))
                 return false;
-            value = entry.extract(regs);
+            const uint64_t raw = regs.*(entry.field);
+            value = entry.mask32 ? (raw & 0xffffffffu) : raw;
+            return true;
+        }
+    }
+
+    struct SegReg { const char* name; uint16_t ElfBugRegisters::*field; };
+    static constexpr SegReg kSegRegs[] =
+    {
+        {"cs", &ElfBugRegisters::cs}, {"ds", &ElfBugRegisters::ds},
+        {"es", &ElfBugRegisters::es}, {"fs", &ElfBugRegisters::fs},
+        {"gs", &ElfBugRegisters::gs}, {"ss", &ElfBugRegisters::ss},
+    };
+    for(const auto & entry : kSegRegs)
+    {
+        if(strcasecmp(name, entry.name) == 0)
+        {
+            ElfBugRegisters regs = {};
+            if(!ElfBugGetRegisters(mDebugger, &regs))
+                return false;
+            value = regs.*(entry.field);
             return true;
         }
     }
@@ -316,7 +270,7 @@ int DbgAdapter::modPartyFromAddr(const duint addr)
 
 bool DbgAdapter::labelFromAddr(const duint addr, char* buf, const duint bufSize)
 {
-    if(!mDebugger || !buf || bufSize == 0)
+    if(!buf || bufSize == 0)
         return false;
     ElfBugSymbolInfo info = {};
     const bool undecorate = mUndecorateSymbols.load(std::memory_order_relaxed);
@@ -330,8 +284,6 @@ bool DbgAdapter::labelFromAddr(const duint addr, char* buf, const duint bufSize)
 
 bool DbgAdapter::symbolFromAddr(const duint addr, DbgSymbolInfo & out)
 {
-    if(!mDebugger)
-        return false;
     ElfBugSymbolInfo info = {};
     const bool undecorate = mUndecorateSymbols.load(std::memory_order_relaxed);
     if(!ElfBugResolveAddress(mDebugger, addr, false, undecorate, &info) || info.name[0] == '\0')
@@ -384,7 +336,7 @@ bool DbgAdapter::launch(const char* path, const QStringList & args)
 
     mLastSignal.store(0, std::memory_order_relaxed);
     clearBreakpointNames();
-    mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
+    mSessionGeneration.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
 
@@ -394,7 +346,7 @@ bool DbgAdapter::attach(const pid_t pid)
         return false;
     mLastSignal.store(0, std::memory_order_relaxed);
     clearBreakpointNames();
-    mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
+    mSessionGeneration.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
 
@@ -450,14 +402,14 @@ bool DbgAdapter::isPaused() const
 
 std::vector<ElfBugModuleInfo> DbgAdapter::moduleList() const
 {
-    if(!mDebugger || !isActive())
+    if(!isActive())
         return {};
     return ElfBugModuleList(mDebugger);
 }
 
 std::vector<ElfBugModuleSymbol> DbgAdapter::moduleSymbols(const duint modBase) const
 {
-    if(!mDebugger || !isActive())
+    if(!isActive())
         return {};
     return ElfBugModuleSymbolList(mDebugger, modBase, mUndecorateSymbols.load(std::memory_order_relaxed));
 }
@@ -583,18 +535,20 @@ void DbgAdapter::deleteAllBreakpoints()
     const auto list = ElfBugBreakpointList(mDebugger);
     if(list.empty())
         return;
-    uint32_t removed = 0;
+    std::vector<duint> removedAddrs;
     for(const auto & entry : list)
     {
         if(ElfBugDeleteBreakpoint(mDebugger, entry.address))
-        {
-            ++removed;
-            std::lock_guard lock(mBreakpointNameMutex);
-            mBreakpointNames.remove(entry.address);
-        }
+            removedAddrs.push_back(entry.address);
     }
-    emit logMessage(QStringLiteral("[x64dbg] %1/%2 breakpoint(s) removed").arg(removed).arg(list.size()));
-    if(removed > 0)
+    if(!removedAddrs.empty())
+    {
+        std::lock_guard lock(mBreakpointNameMutex);
+        for(const duint addr : removedAddrs)
+            mBreakpointNames.remove(addr);
+    }
+    emit logMessage(QStringLiteral("[x64dbg] %1/%2 breakpoint(s) removed").arg(removedAddrs.size()).arg(list.size()));
+    if(!removedAddrs.empty())
         emit breakpointsChanged();
     scheduleBreakpointRefresh();
 }
@@ -611,7 +565,15 @@ bool DbgAdapter::isBreakpointEffective(const duint addr) const
 
 void DbgAdapter::refreshThreads()
 {
+    const uint64_t generation = mSessionGeneration.load(std::memory_order_acquire);
+    if(!isActive())
+        return;
     const auto list = ElfBugThreadList(mDebugger);
+    QHash<pid_t, QString> names;
+    {
+        std::lock_guard lock(mThreadNameMutex);
+        names = mThreadNames;
+    }
     QVector<DbgThreadInfo> threads;
     threads.reserve(static_cast<int>(list.size()));
     for(const auto & entry : list)
@@ -629,15 +591,12 @@ void DbgAdapter::refreshThreads()
         info.rtPriority = entry.rt_priority;
         info.suspendCount = entry.suspend_count;
         info.waitReason = QString::fromUtf8(entry.wait_reason);
-        info.name = QString::fromUtf8(entry.name);
-        {
-            std::lock_guard lock(mThreadNameMutex);
-            const auto label = mThreadNames.constFind(info.tid);
-            if(label != mThreadNames.constEnd())
-                info.name = label.value();
-        }
+        const auto label = names.constFind(info.tid);
+        info.name = label != names.constEnd() ? label.value() : QString::fromUtf8(entry.name);
         threads.push_back(info);
     }
+    if(!isActive() || mSessionGeneration.load(std::memory_order_acquire) != generation)
+        return;
     emit threadsUpdated(threads, ElfBugGetCurrentTid(mDebugger));
 }
 
@@ -729,7 +688,7 @@ void DbgAdapter::emitStoppedState(const QString & reason, const REGDUMP & dump)
 
 void DbgAdapter::scheduleRefresh(RefreshGate & gate, void (DbgAdapter::*refresh)())
 {
-    if(!mDebugger || !gate.visible || gate.queued.exchange(true))
+    if(!gate.visible || gate.queued.exchange(true))
         return;
     QMetaObject::invokeMethod(&mWorker, [this, &gate, refresh]
     {
@@ -770,8 +729,15 @@ void DbgAdapter::clearBreakpointNames()
 
 void DbgAdapter::refreshBreakpoints()
 {
-    const uint64_t generation = mBreakpointGeneration.load(std::memory_order_acquire);
+    const uint64_t generation = mSessionGeneration.load(std::memory_order_acquire);
+    if(!isActive())
+        return;
     const auto list = ElfBugBreakpointList(mDebugger);
+    QHash<duint, QString> names;
+    {
+        std::lock_guard lock(mBreakpointNameMutex);
+        names = mBreakpointNames;
+    }
     QVector<DbgBreakpointInfo> breakpoints;
     breakpoints.reserve(static_cast<int>(list.size()));
     for(const auto & entry : list)
@@ -780,22 +746,18 @@ void DbgAdapter::refreshBreakpoints()
         info.address = entry.address;
         info.type = entry.type;
         info.enabled = entry.enabled;
-        info.singleshot = entry.singleshot;
         info.hitCount = entry.hit_count;
 
         char modBuf[MAX_MODULE_SIZE] = "";
         if(ElfBugModNameFromAddr(mDebugger, entry.address, modBuf, sizeof(modBuf), true))
             info.module = QString::fromUtf8(modBuf);
 
-        {
-            std::lock_guard lock(mBreakpointNameMutex);
-            const auto label = mBreakpointNames.constFind(info.address);
-            if(label != mBreakpointNames.constEnd())
-                info.name = label.value();
-        }
+        const auto label = names.constFind(info.address);
+        if(label != names.constEnd())
+            info.name = label.value();
         breakpoints.push_back(std::move(info));
     }
-    if(mBreakpointGeneration.load(std::memory_order_acquire) != generation)
+    if(!isActive() || mSessionGeneration.load(std::memory_order_acquire) != generation)
         return;
     emit breakpointsUpdated(breakpoints);
 }
@@ -827,7 +789,10 @@ void DbgAdapter::scheduleMemoryMapRefresh()
 
 void DbgAdapter::refreshMemoryMap()
 {
-    const auto prevModules = isActive() ? ElfBugModuleList(mDebugger) : std::vector<ElfBugModuleInfo> {};
+    const uint64_t generation = mSessionGeneration.load(std::memory_order_acquire);
+    if(!isActive())
+        return;
+    const auto prevModules = ElfBugModuleList(mDebugger);
     const auto rows = ElfBugMemoryMap(mDebugger, mMemoryMapSectionView);
     QVector<DbgMemoryPage> pages;
     pages.reserve(static_cast<int>(rows.size()));
@@ -845,6 +810,8 @@ void DbgAdapter::refreshMemoryMap()
         page.info = QString::fromUtf8(row.info);
         pages.push_back(page);
     }
+    if(!isActive() || mSessionGeneration.load(std::memory_order_acquire) != generation)
+        return;
     emit memoryMapUpdated(pages);
     if(isActive())
     {
@@ -853,8 +820,8 @@ void DbgAdapter::refreshMemoryMap()
                                     !std::equal(curModules.begin(), curModules.end(), prevModules.begin(),
                                                 [](const ElfBugModuleInfo & a, const ElfBugModuleInfo & b)
         {
-            return a.base == b.base && a.size == b.size && a.party == b.party &&
-                   a.symbol_count == b.symbol_count &&
+            return a.base == b.base && a.size == b.size && a.code_base == b.code_base &&
+                   a.party == b.party && a.symbol_count == b.symbol_count &&
                    std::strcmp(a.name, b.name) == 0 && std::strcmp(a.path, b.path) == 0;
         });
         if(modulesChanged)
@@ -874,7 +841,7 @@ void DbgAdapter::scheduleSymbolResolve()
 void DbgAdapter::resolveSymbols()
 {
     mSymbolResolveQueued.store(false, std::memory_order_release);
-    if(!mDebugger || !isActive())
+    if(!isActive())
         return;
     if(ElfBugResolveImages(mDebugger, true))
         emit symbolsUpdated();
@@ -882,96 +849,80 @@ void DbgAdapter::resolveSymbols()
         emit symbolsUpdated();
 }
 
-struct DbgAdapter::DumpJob
-{
-    QFile file;
-    duint start = 0;
-    duint size = 0;
-    duint done = 0;
-    bool unreadable = false;
-};
-
 void DbgAdapter::dumpMemory(const duint start, const duint size, const QString & path)
 {
     mDumpCancelled = false;
     QMetaObject::invokeMethod(&mWorker, [this, start, size, path]
     {
-        auto job = std::make_shared<DumpJob>();
-        job->file.setFileName(path);
-        job->start = start;
-        job->size = size;
-        if(!job->file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        QFile file(path);
+        const auto fail = [&](const QString & message)
         {
-            emit logMessage(QStringLiteral("[x64dbg] %1").arg(dumpWriteError(job->file)));
+            file.remove();
+            emit logMessage(QStringLiteral("[x64dbg] %1").arg(message));
+            emit dumpFinished();
+        };
+
+        if(!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        {
+            emit logMessage(QStringLiteral("[x64dbg] %1").arg(dumpWriteError(file)));
             emit dumpFinished();
             return;
         }
-        dumpChunk(job);
+
+        std::vector<char> buffer(std::min(kMemoryDumpChunkSize, size));
+        duint done = 0;
+        bool unreadable = false;
+        while(done < size)
+        {
+            if(mDumpCancelled)
+            {
+                fail(tr("Memory dump cancelled"));
+                return;
+            }
+            const duint address = start + done;
+            const duint chunk = std::min(kMemoryDumpChunkSize, size - done);
+            std::fill_n(buffer.data(), chunk, 0);
+            if(!ElfBugMemRead(mDebugger, address, buffer.data(), chunk))
+            {
+                if(!isActive())
+                {
+                    fail(tr("Failed to read memory at %1").arg(ToPtrString(address)));
+                    return;
+                }
+                for(duint offset = 0; offset < chunk;)
+                {
+                    const duint pageLen = std::min(kPageSize - (address + offset) % kPageSize, chunk - offset);
+                    if(!ElfBugMemRead(mDebugger, address + offset, buffer.data() + offset, pageLen))
+                        unreadable = true;
+                    offset += pageLen;
+                }
+            }
+            if(file.write(buffer.data(), static_cast<qint64>(chunk)) != static_cast<qint64>(chunk))
+            {
+                fail(dumpWriteError(file));
+                return;
+            }
+            done += chunk;
+            emit dumpProgress(done, size);
+        }
+
+        if(!file.flush())
+        {
+            fail(dumpWriteError(file));
+            return;
+        }
+        file.close();
+        if(unreadable)
+            emit logMessage(QStringLiteral("[x64dbg] %1").arg(tr("Failed to read (all) memory...")));
+        emit logMessage(QStringLiteral("[x64dbg] %1").arg(tr("%1[%2] written to \"%3\" !")
+                        .arg(ToPtrString(start), ToHexString(size), file.fileName())));
+        emit dumpFinished();
     }, Qt::QueuedConnection);
 }
 
 void DbgAdapter::cancelDump()
 {
     mDumpCancelled = true;
-}
-
-void DbgAdapter::dumpChunk(const std::shared_ptr<DumpJob> & job)
-{
-    const auto fail = [&](const QString & message)
-    {
-        job->file.remove();
-        emit logMessage(QStringLiteral("[x64dbg] %1").arg(message));
-        emit dumpFinished();
-    };
-
-    if(mDumpCancelled)
-    {
-        fail(tr("Memory dump cancelled"));
-        return;
-    }
-
-    const duint address = job->start + job->done;
-    const duint chunk = std::min(kMemoryDumpChunkSize, job->size - job->done);
-    std::vector<char> buffer(chunk);
-    if(!ElfBugMemRead(mDebugger, address, buffer.data(), chunk))
-    {
-        if(!isActive())
-        {
-            fail(tr("Failed to read memory at %1").arg(ToPtrString(address)));
-            return;
-        }
-        for(duint offset = 0; offset < chunk;)
-        {
-            const duint size = std::min(kPageSize - (address + offset) % kPageSize, chunk - offset);
-            if(!ElfBugMemRead(mDebugger, address + offset, buffer.data() + offset, size))
-                job->unreadable = true;
-            offset += size;
-        }
-    }
-    if(job->file.write(buffer.data(), static_cast<qint64>(chunk)) != static_cast<qint64>(chunk))
-    {
-        fail(dumpWriteError(job->file));
-        return;
-    }
-    job->done += chunk;
-    emit dumpProgress(job->done, job->size);
-
-    if(job->done < job->size)
-    {
-        QMetaObject::invokeMethod(&mWorker, [this, job] { dumpChunk(job); }, Qt::QueuedConnection);
-        return;
-    }
-    if(!job->file.flush())
-    {
-        fail(dumpWriteError(job->file));
-        return;
-    }
-    job->file.close();
-    if(job->unreadable)
-        emit logMessage(QStringLiteral("[x64dbg] %1").arg(tr("Failed to read (all) memory...")));
-    emit logMessage(QStringLiteral("[x64dbg] %1").arg(tr("%1[%2] written to \"%3\" !")
-                    .arg(ToPtrString(job->start), ToHexString(job->size), job->file.fileName())));
-    emit dumpFinished();
 }
 
 void DbgAdapter::onCreateProcess(const pid_t pid, const uint64_t /*entryPoint*/, void* userdata)
@@ -982,7 +933,7 @@ void DbgAdapter::onCreateProcess(const pid_t pid, const uint64_t /*entryPoint*/,
         self->mThreadNames.clear();
     }
     self->clearBreakpointNames();
-    self->mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
+    self->mSessionGeneration.fetch_add(1, std::memory_order_acq_rel);
     emit self->logMessage(QStringLiteral("[x64dbg] Process created: PID %1").arg(pid));
 }
 
@@ -998,12 +949,9 @@ void DbgAdapter::onExitProcess(const int exitCode, void* userdata)
         self->mThreadNames.clear();
     }
     self->clearBreakpointNames();
-    self->mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
+    self->mSessionGeneration.fetch_add(1, std::memory_order_acq_rel);
     emit self->processExited(exitCode);
     emit self->sessionEnded();
-    self->scheduleThreadRefresh();
-    self->scheduleMemoryMapRefresh();
-    self->scheduleBreakpointRefresh();
 }
 
 void DbgAdapter::onCreateThread(const pid_t tid, void* userdata)
@@ -1057,7 +1005,7 @@ void DbgAdapter::onExec(void* userdata)
                 ++it;
         }
     }
-    self->mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
+    self->mSessionGeneration.fetch_add(1, std::memory_order_acq_rel);
     emit self->logMessage(QStringLiteral("[x64dbg] %1").arg(tr("The debuggee replaced its image with execve")));
     emit self->breakpointsChanged();
     emit self->symbolsUpdated();
@@ -1075,13 +1023,10 @@ void DbgAdapter::onDetach(void* userdata)
         self->mThreadNames.clear();
     }
     self->clearBreakpointNames();
-    self->mBreakpointGeneration.fetch_add(1, std::memory_order_acq_rel);
+    self->mSessionGeneration.fetch_add(1, std::memory_order_acq_rel);
     emit self->logMessage(QStringLiteral("[x64dbg] %1").arg(tr("Detached!")));
     emit self->processDetached();
     emit self->sessionEnded();
-    self->scheduleThreadRefresh();
-    self->scheduleMemoryMapRefresh();
-    self->scheduleBreakpointRefresh();
 }
 
 void DbgAdapter::onBreakpoint(const uint64_t address, void* userdata)

@@ -167,7 +167,6 @@ namespace
         info.address = bp.address;
         info.type = toApiBreakpointType(bp.type);
         info.enabled = bp.enabled;
-        info.singleshot = bp.singleshot;
         info.hit_count = bp.hitCount;
         return info;
     }
@@ -299,19 +298,19 @@ protected:
             mCb.onException(signal, address, mCb.userdata);
     }
 
-    void onSignalFiltered(const int signal, const pid_t tid, const bool passed) override
+    void cbSignalFiltered(const int signal, const pid_t tid, const bool passed) override
     {
         if(mCb.onSignalFiltered)
             mCb.onSignalFiltered(signal, tid, passed, mCb.userdata);
     }
 
-    void onInternalError(const std::string & error) override
+    void cbInternalError(const std::string & error) override
     {
         if(mCb.onError)
             mCb.onError(error.c_str(), mCb.userdata);
     }
 
-    void onDebugString(const std::string & text) override
+    void cbDebugString(const std::string & text) override
     {
         if(mCb.onDebugString)
             mCb.onDebugString(text.c_str(), mCb.userdata);
@@ -475,11 +474,6 @@ extern "C" {
     bool ElfBugSetThreadSuspended(ElfBugDebugger* dbg, const pid_t tid, const bool suspended)
     {
         return dbg && dbg->SetThreadSuspended(tid, suspended);
-    }
-
-    ElfBugArch ElfBugGetArch(const ElfBugDebugger* dbg)
-    {
-        return dbg ? toApiArch(dbg->GetArch()) : ElfBugArch_Unknown;
     }
 
     bool ElfBugMemRead(const ElfBugDebugger* dbg, const uint64_t addr, void* dest, const uint64_t size)

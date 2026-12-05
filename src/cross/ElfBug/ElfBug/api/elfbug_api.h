@@ -152,7 +152,6 @@ typedef struct
     uint64_t address;
     ElfBugBreakpointType type;
     bool enabled;
-    bool singleshot;
     uint32_t hit_count;
 } ElfBugBreakpointInfo;
 
@@ -232,8 +231,6 @@ ELFBUG_EXPORT uint32_t ElfBugGetThreadIds(const ElfBugDebugger* dbg, pid_t* tids
 ELFBUG_EXPORT bool ElfBugSwitchThread(ElfBugDebugger* dbg, pid_t tid);
 
 ELFBUG_EXPORT bool ElfBugSetThreadSuspended(ElfBugDebugger* dbg, pid_t tid, bool suspended);
-
-ELFBUG_EXPORT ElfBugArch ElfBugGetArch(const ElfBugDebugger* dbg);
 
 ELFBUG_EXPORT bool ElfBugMemRead(const ElfBugDebugger* dbg, uint64_t addr, void* dest, uint64_t size);
 ELFBUG_EXPORT bool ElfBugMemWrite(const ElfBugDebugger* dbg, uint64_t addr, const void* src, uint64_t size);

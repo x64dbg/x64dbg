@@ -399,7 +399,7 @@ static bool evalExpr(const char* begin, const char* end, duint & value)
             return false;
 
         duint whole = 0;
-        if(evalSignedAtom(begin, end, whole, false, true))
+        if(evalSignedAtom(begin, end, whole, false, false))
         {
             value = whole + rhsAcc;
             return true;
@@ -413,14 +413,15 @@ static bool evalExpr(const char* begin, const char* end, duint & value)
                 continue;
 
             // Keep the second sign in "rsp + -8" attached to RHS unless LHS is itself a
-            // fast term such as "libstdc++" in "libstdc+++0x1000".
+            // complete atom such as "libstdc++" or "Foo::operator++".
             const char* prev = p;
             while(prev > begin && std::isspace(static_cast<unsigned char>(prev[-1])))
                 --prev;
             if(prev > begin && (prev[-1] == '+' || prev[-1] == '-'))
             {
                 duint lhsProbe = 0;
-                if(!evalAtom(begin, p, lhsProbe, false, true))
+                if(!evalSignedAtom(begin, p, lhsProbe, false, true) &&
+                        !evalSignedAtom(begin, p, lhsProbe, true, false))
                     continue;
             }
 
@@ -432,6 +433,12 @@ static bool evalExpr(const char* begin, const char* end, duint & value)
         }
         if(split)
         {
+            // Keep hyphenated module names like "ld-linux-x86-64" intact before peeling "-64".
+            if(evalSignedAtom(begin, end, whole, false, true))
+            {
+                value = whole + rhsAcc;
+                return true;
+            }
             rhsAcc = (*split == '-') ? (rhsAcc - rhs) : (rhsAcc + rhs);
             end = split;
             continue;

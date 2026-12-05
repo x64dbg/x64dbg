@@ -1138,6 +1138,9 @@ TEST_CASE("Canonical aliases prefer public weak names over __libc_* globals and 
     addSym("_Z9decl_nullIiEDnT_", 0x12A0, 0x10, STB_GLOBAL);
     addSym("_Z8decl_addIilEDtplfp_fp0_ET_T0_", 0x12C0, 0x10, STB_GLOBAL);
     addSym("_ZN3FoolsEi", 0x12E0, 0x10, STB_GLOBAL);
+    addSym("_ZN2nsli3_kmEe", 0x1300, 0x10, STB_GLOBAL);
+    addSym("_Z6shl_fnILi2EE4IBoxIXlsT_Li1EEEv", 0x1320, 0x10, STB_GLOBAL);
+    addSym("_Z4pickIiEDtqufp_fp0_fp1_EbT_S0_", 0x1340, 0x10, STB_GLOBAL);
 
     std::vector<std::byte> bytes(sizeof(Elf64_Ehdr) + sizeof(Elf64_Phdr));
     Elf64_Phdr load{};
@@ -1257,6 +1260,25 @@ TEST_CASE("Canonical aliases prefer public weak names over __libc_* globals and 
     REQUIRE(opShiftSym != nullptr);
     REQUIRE(opShiftSym->vaddr == 0x12E0);
     REQUIRE(table.FindByName("Foo::operator<<") == opShiftSym);
+
+    // GCC unnamed-type embedded '.' (with and without clone suffix), user-defined literals,
+    // shift inside non-type template return types, and ternary decltype ':' in module resolution.
+    REQUIRE(DemangleSymbol("_ZN12_GLOBAL__N_18._anon_01fEv") == "(anonymous namespace)::._anon_0::f()");
+    REQUIRE(DemangleSymbol("_ZN12_GLOBAL__N_18._anon_01fEv.cold") == "(anonymous namespace)::._anon_0::f().cold");
+    REQUIRE(table.FindByName("_km") == nullptr);
+    REQUIRE(table.FindByName("ns::operator\"\" _km") != nullptr);
+    const ElfSymbol* shlSym = table.FindByName("shl_fn<2>");
+    REQUIRE(shlSym != nullptr);
+    REQUIRE(shlSym->vaddr == 0x1320);
+
+    MemoryModule mod;
+    mod.path = "/app/test";
+    mod.base = 0x500000;
+    mod.bias = 0x500000;
+    mod.image = std::make_shared<const ElfImage>(*img);
+    mod.imageResolved = true;
+    const std::string ternaryDecl = DemangleSymbol("_Z4pickIiEDtqufp_fp0_fp1_EbT_S0_");
+    REQUIRE(MemoryMap::ResolveSymbolInModules({mod}, ternaryDecl) == std::optional<uint64_t> {0x501340});
 
     // Also verify real targets: "(anonymous namespace)::sym_static_local" and "sym_ns::AbiTaggedFunc" stem lookups.
     const auto targetImg = ParseBytes(ReadFileBytes(FIXTURE("symbols_target")), ElfImage::Parts::HeadersSectionsAndSymbols);

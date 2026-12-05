@@ -235,7 +235,7 @@ namespace ElfBug
         // If this thread already hit our int3, continue it once so handleTrap reaps and rewinds it.
         if(mThread && mProcess && !mThread->IsSingleStepping() && readRegisters(mThread))
         {
-            const uint64_t rip = mThread->registers.Rip();
+            const uint64_t rip = mThread->regs.rip;
             const pid_t tgid = mMainPid.load(std::memory_order_relaxed);
             if(rip > 0 && tgid > 0 && mProcess->HasBreakpoint(rip - 1) &&
                     procfs::HasPendingSignal(tgid, tid, SIGTRAP))
@@ -481,7 +481,7 @@ namespace ElfBug
             return;
         }
 
-        const uint64_t bpAddr = mThread->registers.Rip() - 1;
+        const uint64_t bpAddr = mThread->regs.rip - 1;
         const bool stepOverHit = mProcess && mStepOver.active && bpAddr == mStepOver.target;
 
         if(mThread->IsSingleStepping())
@@ -507,7 +507,7 @@ namespace ElfBug
                 setRip(mThread, bpAddr);
 
                 const bool rightThread = (tid == mStepOver.tid);
-                const uint64_t rsp = mThread->registers.Rsp();
+                const uint64_t rsp = mThread->regs.rsp;
                 // get-PC idiom: the return address is still pushed when we trap.
                 bool completedWithoutReturn = false;
                 if(rsp == mStepOver.rspFloor - 8)
@@ -570,7 +570,7 @@ namespace ElfBug
 
             if(mProcess->HasBreakpoint(bpAddr))
             {
-                if(const auto silent = takeSilentStepOff(tid, bpAddr, mThread->registers.Rsp()))
+                if(const auto silent = takeSilentStepOff(tid, bpAddr, mThread->regs.rsp))
                 {
                     setRip(mThread, bpAddr);
                     if(!stopAllThreads(tid))

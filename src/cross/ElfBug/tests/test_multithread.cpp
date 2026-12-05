@@ -13,7 +13,7 @@ TEST_CASE("Breakpoint on a hot path does not lose thread-creation events", "[mul
     {
         const auto worker = ResolveRuntimeAddress(path, dbg.process()->pid, "_ZL6workerPv");
         if(worker)
-            dbg.process()->SetBreakpoint(*worker, false);
+            dbg.process()->SetBreakpoint(*worker);
     });
 
     dbg.StartOnThread();
@@ -156,7 +156,7 @@ namespace
             s.tick = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_tick");
             s.counters = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_counters");
             if(s.call)
-                dbg.process()->SetBreakpoint(*s.call, false);
+                dbg.process()->SetBreakpoint(*s.call);
             promise.set_value(s);
         });
 
@@ -240,7 +240,7 @@ TEST_CASE("A process exit racing the stop sweep is still reported", "[multithrea
             s.hot = ResolveRuntimeAddress(path, dbg.process()->pid, "er_hot");
             s.exitNow = ResolveRuntimeAddress(path, dbg.process()->pid, "er_exit_now");
             if(s.hot)
-                dbg.process()->SetBreakpoint(*s.hot, false);
+                dbg.process()->SetBreakpoint(*s.hot);
             promise.set_value(s);
         });
 
@@ -292,7 +292,7 @@ TEST_CASE("Stop while a hot-path breakpoint is armed still reports the exit", "[
         {
             const auto hot = ResolveRuntimeAddress(path, dbg.process()->pid, "er_hot");
             if(hot)
-                dbg.process()->SetBreakpoint(*hot, false);
+                dbg.process()->SetBreakpoint(*hot);
             promise.set_value(hot);
         });
 
@@ -336,7 +336,7 @@ TEST_CASE("The sweep records where a frozen thread was blocked", "[multithread][
         dbg.WaitFor(EventType::CreateThread);
     dbg.Pause();
     dbg.WaitForPaused();
-    REQUIRE(dbg.process()->SetBreakpoint(*site, false));
+    REQUIRE(dbg.process()->SetBreakpoint(*site));
 
     std::string mainReason;
     for(int attempt = 0; attempt < 10 && mainReason.empty(); ++attempt)
@@ -365,7 +365,7 @@ TEST_CASE("Stepping a thread off a queued breakpoint consumes the hit", "[multit
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "ct_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
     });
 
     dbg.StartOnThread();

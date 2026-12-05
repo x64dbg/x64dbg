@@ -67,12 +67,15 @@ private:
     bool canStartSession();
     void launchTarget(const QString & path, const QStringList & args);
     void startDebugSession(bool attached, std::function<bool()> init);
-    void stopDebugThread();
-    void detachDebugThread();
+    void endDebugThread(bool detach);
     void finishDebugThread();
     void requestUntilAccepted(const std::function<bool()> & request);
     void onDebugThreadFinished(const QPointer<QThread> & thread);
     void retireThread(const QPointer<QThread> & thread);
+    void resumeExecution(bool (DbgAdapter::*action)(), const char* logMsg = nullptr);
+    void followInDisasm(duint address);
+    void followInDump(duint address);
+    void followInMemoryMap(duint address);
     void setupActions();
     void setupMenus();
     void setupToolBar();
@@ -119,6 +122,5 @@ private:
     bool mSessionStartPending = false;
     // Terminating a process we only attached to is not ours to do by default.
     bool mAttachedSession = false;
-    bool mRunning = false;
     bool mFirstShow = true;
 };

@@ -22,7 +22,7 @@ namespace ElfBug
         if(stop.kind != StopKind::Trap || !mProcess || !readRegisters(thread))
             return false;
 
-        const uint64_t rip = thread->registers.Rip();
+        const uint64_t rip = thread->regs.rip;
         if(rip == 0)
             return false;
         const uint64_t bpAddr = rip - 1;
@@ -31,7 +31,7 @@ namespace ElfBug
         if(mStepResume.active && thread->tid == mStepResume.tid && bpAddr == mStepResume.address)
             return true;
 
-        const uint64_t rsp = thread->registers.Rsp();
+        const uint64_t rsp = thread->regs.rsp;
         return std::any_of(mSilentStepOffs.begin(), mSilentStepOffs.end(), [&](const SilentStepOff & silent)
         {
             return silent.stepOver && silent.tid == thread->tid && silent.address == bpAddr && silent.rsp == rsp;
@@ -46,7 +46,7 @@ namespace ElfBug
         if(thread->IsSingleStepping())
             return false;
 
-        const uint64_t bpAddr = thread->registers.Rip() - 1;
+        const uint64_t bpAddr = thread->regs.rip - 1;
         if(!mProcess->HasBreakpoint(bpAddr))
             return false;
 
@@ -54,7 +54,7 @@ namespace ElfBug
         if(!setRip(thread, bpAddr))
             return errno == ESRCH;
         thread->SetAtBreakpoint(true);
-        if(const auto silent = takeSilentStepOff(thread->tid, bpAddr, thread->registers.Rsp()))
+        if(const auto silent = takeSilentStepOff(thread->tid, bpAddr, thread->regs.rsp))
         {
             if(silent->ownsInternal)
                 deferredSilentReleases.emplace_back(thread->tid, bpAddr);
@@ -297,7 +297,7 @@ namespace ElfBug
                 if(stop.kind == StopKind::Interrupt && !thread->IsSingleStepping() &&
                         drainedTraps.count(tid) == 0 && readRegisters(thread))
                 {
-                    const uint64_t rip = thread->registers.Rip();
+                    const uint64_t rip = thread->regs.rip;
                     if(rip > 0 && mProcess->HasBreakpoint(rip - 1) &&
                             procfs::HasPendingSignal(tgid, tid, SIGTRAP))
                     {
@@ -384,7 +384,7 @@ namespace ElfBug
             if(!thread->AtBreakpoint() || !readRegisters(thread))
                 continue;
 
-            const uint64_t rip = thread->registers.Rip();
+            const uint64_t rip = thread->regs.rip;
             if(!mProcess->HasBreakpoint(rip))
                 continue;
 
@@ -482,7 +482,7 @@ namespace ElfBug
             Thread* thread = mProcess->FindThread(tid);
             if(!thread || thread->IsSuspended() || thread->IsRunning())
                 return false;
-            return thread->Owed().Undecided() || (thread->AtBreakpoint() && mProcess->HasBreakpoint(thread->registers.Rip()));
+            return thread->Owed().Undecided() || (thread->AtBreakpoint() && mProcess->HasBreakpoint(thread->regs.rip));
         });
     }
 
@@ -499,9 +499,9 @@ namespace ElfBug
         }
 
         if(thread->AtBreakpoint() && readRegisters(thread) &&
-                mProcess->HasBreakpoint(thread->registers.Rip()))
+                mProcess->HasBreakpoint(thread->regs.rip))
         {
-            const uint64_t rip = thread->registers.Rip();
+            const uint64_t rip = thread->regs.rip;
             const StepOff stepped = stepPastBreakpointByte(thread, rip);
             if(stepped == StepOff::Consumed && (!mProcess || !mIsRunning.load(std::memory_order_acquire)))
                 return false;

@@ -7,7 +7,6 @@
 
 class QAction;
 class QHideEvent;
-class QMenu;
 class QProgressDialog;
 class QShowEvent;
 
@@ -72,10 +71,6 @@ private:
     duint mSelectionAbove = 0;
     SortData mSelectionSort;
     bool mSelectPending = false;
-    QMenu* mContextMenu = nullptr;
-    QMenu* mCopyMenu = nullptr;
-    QAction* mDumpMemoryAction = nullptr;
-    QAction* mSwitchViewAction = nullptr;
     QAction* mGotoRipAction = nullptr;
     QProgressDialog* mDumpProgress = nullptr;
 };

@@ -126,10 +126,12 @@ exec "$HERE/usr/bin/debugger" "$@"
 EOF
 chmod 0755 "$APPDIR/AppRun"
 
-# Step 5: Pack the AppImage
+# Step 5: Pack the AppImage (keep libwayland-* excluded during linuxdeploy's existing-files pass)
 export OUTPUT="${OUTPUT:-$BUILD_DIR/x64dbg.AppImage}"
 export LDAI_OUTPUT="$OUTPUT"
-linuxdeploy --appdir "$APPDIR" --output appimage
+linuxdeploy --appdir "$APPDIR" \
+    --exclude-library 'libwayland-*.so*' \
+    --output appimage
 
 echo ""
 echo "Built: $OUTPUT"

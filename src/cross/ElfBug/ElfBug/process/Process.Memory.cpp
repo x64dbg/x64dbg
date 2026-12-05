@@ -104,10 +104,4 @@ namespace ElfBug
             *bytesWritten = done;
         return done == size;
     }
-
-    bool Process::MemIsValidPtr(const uint64_t address) const
-    {
-        uint8_t byte = 0;
-        return MemRead(address, &byte, 1);
-    }
 }

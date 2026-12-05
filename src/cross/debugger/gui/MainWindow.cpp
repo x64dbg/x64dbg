@@ -79,7 +79,7 @@ MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
     connect(mAdapter, &DbgAdapter::registersUpdated, this, [this](const REGDUMP & dump)
     {
         mRegisters->setRegisters(&dump);
-        if(dump.regcontext.cip != 0 && mAdapter->isActive() && !mRunning &&
+        if(dump.regcontext.cip != 0 && mAdapter->isActive() &&
                 !Bridge::getBridge()->mIsRunning && dump.regcontext.cip != Bridge::getBridge()->mLastCip)
         {
             Bridge::getBridge()->setDebugState(paused, dump.regcontext.cip);
@@ -100,10 +100,7 @@ MainWindow::MainWindow(const QString & settingsPath, QWidget* parent)
 
 MainWindow::~MainWindow()
 {
-    if(mAttachedSession)
-        detachDebugThread();
-    else
-        stopDebugThread();
+    endDebugThread(mAttachedSession);
 
     if(mRetiringThread && !mRetiringThread->wait(kDetachWaitMs))
         mAdapter->setParent(nullptr);
@@ -158,7 +155,7 @@ bool MainWindow::endCurrentSession()
 
     if(!mAdapter->isActive())
     {
-        stopDebugThread();
+        endDebugThread(false);
         return true;
     }
 
@@ -195,30 +192,17 @@ bool MainWindow::endCurrentSession()
     else
         detachOnAttach = mAttachedSession || ConfigBool("Engine", "DetachOnAttach");
 
-    if(detachOnAttach)
-        detachDebugThread();
-    else
-        stopDebugThread();
+    endDebugThread(detachOnAttach);
     return true;
 }
 
-void MainWindow::stopDebugThread()
+void MainWindow::endDebugThread(const bool detach)
 {
     if(!mDebugThread)
         return;
 
     mSessionCancelled->store(true);
-    requestUntilAccepted([this] { return mAdapter->stop(); });
-    finishDebugThread();
-}
-
-void MainWindow::detachDebugThread()
-{
-    if(!mDebugThread)
-        return;
-
-    mSessionCancelled->store(true);
-    requestUntilAccepted([this] { return mAdapter->detach(); });
+    requestUntilAccepted([this, detach] { return detach ? mAdapter->detach() : mAdapter->stop(); });
     finishDebugThread();
 }
 
@@ -360,37 +344,22 @@ void MainWindow::setupMenus()
     menuFile->addAction(tr("E&xit"), this, &QWidget::close);
 
     const auto menuView = menuBar()->addMenu(tr("&View"));
-    const auto actionCpu = menuView->addAction(DIcon("processor-cpu"), tr("&CPU"), this, [this]
+    auto addViewAction = [this, menuView](const char* icon, const QString & label, QWidget* tab, const char* shortcut)
     {
-        mTabWidget->setCurrentWidget(mCpuTab);
-    });
-    actionCpu->setShortcut(ConfigShortcut("ViewCpu"));
-    const auto actionLog = menuView->addAction(DIcon("log"), tr("&Log"), this, [this]
-    {
-        mTabWidget->setCurrentWidget(mLog);
-    });
-    actionLog->setShortcut(ConfigShortcut("ViewLog"));
-    const auto actionBreakpoints = menuView->addAction(DIcon("breakpoint"), tr("&Breakpoints"), this, [this]
-    {
-        mTabWidget->setCurrentWidget(mBreakpointsView);
-    });
-    actionBreakpoints->setShortcut(ConfigShortcut("ViewBreakpoints"));
-    const auto actionMemoryMap = menuView->addAction(DIcon("memory-map"), tr("&Memory Map"), this, [this]
-    {
-        mTabWidget->setCurrentWidget(mMemoryMapView);
-    });
-    actionMemoryMap->setShortcut(ConfigShortcut("ViewMemoryMap"));
-    const auto actionSymbols = menuView->addAction(DIcon("pdb"), tr("&Symbols"), this, [this]
-    {
-        mTabWidget->setCurrentWidget(mSymbolView);
-        mSymbolView->focusModuleList();
-    });
-    actionSymbols->setShortcut(ConfigShortcut("ViewModules"));
-    const auto actionThreads = menuView->addAction(DIcon("arrow-threads"), tr("&Threads"), this, [this]
-    {
-        mTabWidget->setCurrentWidget(mThreadView);
-    });
-    actionThreads->setShortcut(ConfigShortcut("ViewThreads"));
+        auto* action = menuView->addAction(DIcon(icon), label, this, [this, tab]
+        {
+            mTabWidget->setCurrentWidget(tab);
+            if(tab == mSymbolView)
+                mSymbolView->focusModuleList();
+        });
+        action->setShortcut(ConfigShortcut(shortcut));
+    };
+    addViewAction("processor-cpu", tr("&CPU"), mCpuTab, "ViewCpu");
+    addViewAction("log", tr("&Log"), mLog, "ViewLog");
+    addViewAction("breakpoint", tr("&Breakpoints"), mBreakpointsView, "ViewBreakpoints");
+    addViewAction("memory-map", tr("&Memory Map"), mMemoryMapView, "ViewMemoryMap");
+    addViewAction("pdb", tr("&Symbols"), mSymbolView, "ViewModules");
+    addViewAction("arrow-threads", tr("&Threads"), mThreadView, "ViewThreads");
 
     const auto menuDebug = menuBar()->addMenu(tr("&Debug"));
     menuDebug->addAction(mActionRun);
@@ -454,47 +423,21 @@ void MainWindow::setupTabs()
     mBreakpointsView = new BreakpointsView(&gArch, mAdapter, this);
     mBreakpointsView->setAccessibleName(tr("Breakpoints"));
     mTabWidget->addTab(mBreakpointsView, DIcon("breakpoint"), tr("Breakpoints"));
-    connect(mBreakpointsView, &BreakpointsView::followDisasmRequested, this, [this](const duint address)
-    {
-        mDisassembly->gotoAddress(address);
-        showInCpu(mDisassembly);
-    });
+    connect(mBreakpointsView, &BreakpointsView::followDisasmRequested, this, &MainWindow::followInDisasm);
+
     mMemoryMapView = new MemoryMapView(mAdapter, this);
     mMemoryMapView->setAccessibleName(tr("Memory Map"));
     mTabWidget->addTab(mMemoryMapView, DIcon("memory-map"), tr("Memory Map"));
-    connect(mMemoryMapView, &MemoryMapView::followDisasmRequested, this, [this](const duint address)
-    {
-        mDisassembly->gotoAddress(address);
-        showInCpu(mDisassembly);
-    });
-    connect(mStack, &CPUStack::followMemoryMapRequested, this, [this](const duint address)
-    {
-        mTabWidget->setCurrentWidget(mMemoryMapView);
-        mMemoryMapView->selectAddress(address);
-    });
-    connect(mMemoryMapView, &MemoryMapView::followDumpRequested, this, [this](const duint address)
-    {
-        mHexDump->printDumpAt(address);
-        showInCpu(mHexDump);
-    });
+    connect(mMemoryMapView, &MemoryMapView::followDisasmRequested, this, &MainWindow::followInDisasm);
+    connect(mMemoryMapView, &MemoryMapView::followDumpRequested, this, &MainWindow::followInDump);
+    connect(mStack, &CPUStack::followMemoryMapRequested, this, &MainWindow::followInMemoryMap);
+
     mSymbolView = new SymbolView(&gArch, mAdapter, this);
     mSymbolView->setAccessibleName(tr("Symbols"));
     mTabWidget->addTab(mSymbolView, DIcon("pdb"), tr("Symbols"));
-    connect(mSymbolView, &SymbolView::followDisasmRequested, this, [this](const duint address)
-    {
-        mDisassembly->gotoAddress(address);
-        showInCpu(mDisassembly);
-    });
-    connect(mSymbolView, &SymbolView::followDumpRequested, this, [this](const duint address)
-    {
-        mHexDump->printDumpAt(address);
-        showInCpu(mHexDump);
-    });
-    connect(mSymbolView, &SymbolView::followMemoryMapRequested, this, [this](const duint address)
-    {
-        mTabWidget->setCurrentWidget(mMemoryMapView);
-        mMemoryMapView->selectAddress(address);
-    });
+    connect(mSymbolView, &SymbolView::followDisasmRequested, this, &MainWindow::followInDisasm);
+    connect(mSymbolView, &SymbolView::followDumpRequested, this, &MainWindow::followInDump);
+    connect(mSymbolView, &SymbolView::followMemoryMapRequested, this, &MainWindow::followInMemoryMap);
     mThreadView = new ThreadView(mAdapter, this);
     mThreadView->setAccessibleName(tr("Threads"));
     mTabWidget->addTab(mThreadView, DIcon("arrow-threads"), tr("Threads"));
@@ -572,21 +515,11 @@ QWidget* MainWindow::createCpuTab()
 
 void MainWindow::startDebugSession(const bool attached, std::function<bool()> init)
 {
-    if(!mAdapter->loadEngine())
-    {
-        mSessionTitle.clear();
-        mRunning = false;
-        Bridge::getBridge()->setDebugState(stopped);
-        updateWindowTitle();
-        updateSessionActions();
-        return;
-    }
-
+    mAdapter->reloadSignalFilters();
     DbgSetMemoryProvider(mAdapter);
 
     mSessionStartPending = true;
     mAttachedSession = attached;
-    mRunning = true;
     Bridge::getBridge()->setDebugState(running);
     mSessionCancelled = std::make_shared<std::atomic<bool>>(false);
 
@@ -646,7 +579,7 @@ void MainWindow::onRestart()
         return;
 
     if(mDebugThread)
-        stopDebugThread();
+        endDebugThread(false);
     if(!canStartSession())
         return;
 
@@ -663,7 +596,7 @@ void MainWindow::onClose()
         endCurrentSession();
         return;
     }
-    stopDebugThread();
+    endDebugThread(false);
     statusBar()->showMessage(tr("Stopped"));
 }
 
@@ -693,13 +626,27 @@ void MainWindow::onDetach()
         onLogMessage(QString("[x64dbg] %1").arg(tr("Not debugging anything")));
         return;
     }
-    detachDebugThread();
+    endDebugThread(true);
 }
 
 void MainWindow::onPreferences()
 {
     SettingsDialog dialog(mAdapter, mSettingsPath, this);
     dialog.exec();
+}
+
+void MainWindow::resumeExecution(bool (DbgAdapter::*action)(), const char* logMsg)
+{
+    if(!mAdapter || !mAdapter->isActive() || !mAdapter->isPaused())
+        return;
+    if(!(mAdapter->*action)())
+        return;
+    if(logMsg)
+        onLogMessage(QString::fromLatin1(logMsg));
+    Bridge::getBridge()->setDebugState(running);
+    mDisassembly->reloadData();
+    statusBar()->showMessage(tr("Running"));
+    updateSessionActions();
 }
 
 void MainWindow::onContinue()
@@ -709,17 +656,7 @@ void MainWindow::onContinue()
         onRestart();
         return;
     }
-    if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
-    {
-        if(!mAdapter->run())
-            return;
-        onLogMessage("[x64dbg] Resuming...");
-        mRunning = true;
-        Bridge::getBridge()->setDebugState(running);
-        mDisassembly->reloadData();
-        statusBar()->showMessage(tr("Running"));
-        updateSessionActions();
-    }
+    resumeExecution(&DbgAdapter::run, "[x64dbg] Resuming...");
 }
 
 void MainWindow::onProcessCreated(const duint entryPoint)
@@ -755,7 +692,6 @@ void MainWindow::onSessionEnded()
 
 void MainWindow::clearDebuggeeViews()
 {
-    mRunning = false;
     mSessionTitle.clear();
     Bridge::getBridge()->setDebugState(stopped);
     constexpr REGDUMP emptyDump{};
@@ -781,8 +717,9 @@ void MainWindow::updateSessionActions()
 {
     const bool hasSession = (mDebugThread != nullptr);
     const bool active = hasSession && mAdapter && mAdapter->isActive();
-    const bool paused = active && !mRunning;
-    const bool running = active && mRunning;
+    const bool isRunning = Bridge::getBridge()->mIsRunning;
+    const bool paused = active && !isRunning;
+    const bool running = active && isRunning;
     const bool canRestart = !mLastTargetPath.isEmpty() && !mRetiringThread;
 
     mActionRestart->setEnabled(canRestart);
@@ -824,30 +761,12 @@ void MainWindow::onPause()
 
 void MainWindow::onStepInto()
 {
-    if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
-    {
-        if(!mAdapter->stepInto())
-            return;
-        mRunning = true;
-        Bridge::getBridge()->setDebugState(running);
-        mDisassembly->reloadData();
-        statusBar()->showMessage(tr("Running"));
-        updateSessionActions();
-    }
+    resumeExecution(&DbgAdapter::stepInto);
 }
 
 void MainWindow::onStepOver()
 {
-    if(mAdapter && mAdapter->isActive() && mAdapter->isPaused())
-    {
-        if(!mAdapter->stepOver())
-            return;
-        mRunning = true;
-        Bridge::getBridge()->setDebugState(running);
-        mDisassembly->reloadData();
-        statusBar()->showMessage(tr("Running"));
-        updateSessionActions();
-    }
+    resumeExecution(&DbgAdapter::stepOver);
 }
 
 void MainWindow::onToggleBreakpoint()
@@ -896,20 +815,14 @@ void MainWindow::onGotoExpression()
 
     const duint addr = mGotoDialog->address();
     if(targetDump)
-    {
-        mHexDump->printDumpAt(addr);
-        showInCpu(mHexDump);
-    }
+        followInDump(addr);
     else if(targetStack)
     {
         mStack->printDumpAt(addr);
         showInCpu(mStack);
     }
     else
-    {
-        mDisassembly->gotoAddress(addr);
-        showInCpu(mDisassembly);
-    }
+        followInDisasm(addr);
 }
 
 void MainWindow::onGotoOrigin()
@@ -921,8 +834,7 @@ void MainWindow::onGotoOrigin()
     if(!mAdapter->readRegister("rip", rip) || rip == 0)
         return;
 
-    mDisassembly->gotoAddress(rip);
-    showInCpu(mDisassembly);
+    followInDisasm(rip);
 }
 
 void MainWindow::onReleaseNotes()
@@ -1024,6 +936,24 @@ void MainWindow::showInCpu(QWidget* focus)
     focus->setFocus();
 }
 
+void MainWindow::followInDisasm(const duint address)
+{
+    mDisassembly->gotoAddress(address);
+    showInCpu(mDisassembly);
+}
+
+void MainWindow::followInDump(const duint address)
+{
+    mHexDump->printDumpAt(address);
+    showInCpu(mHexDump);
+}
+
+void MainWindow::followInMemoryMap(const duint address)
+{
+    mTabWidget->setCurrentWidget(mMemoryMapView);
+    mMemoryMapView->selectAddress(address);
+}
+
 void MainWindow::onSymbolsUpdated()
 {
     if(!mAdapter || !mAdapter->isActive())
@@ -1044,7 +974,6 @@ void MainWindow::onStopped(const duint rip, const QString & reason)
     if(!mAdapter || !mAdapter->isActive())
         return;
 
-    mRunning = false;
     Bridge::getBridge()->setDebugState(paused, rip);
     const bool hadBase = mDisassembly->getBase() != 0;
     mDisassembly->disassembleAtSlot(rip, rip);

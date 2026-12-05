@@ -410,10 +410,13 @@ namespace ElfBug
             return 2;
         }
 
-        // Finds the first single ':' outside [...] (preserving "[vdso]:sym" and ignoring "[abi:cxx11]" / "::").
+        // Finds the first single ':' outside [...], (...), and <...> (preserving "[vdso]:sym",
+        // C++ "::", "[abi:cxx11]", and ternary "decltype(... ? ... : ...)").
         size_t findSingleColon(const std::string_view expr)
         {
             int bracketDepth = 0;
+            int parenDepth = 0;
+            int angleDepth = 0;
             for(size_t i = 0; i < expr.size(); ++i)
             {
                 const char c = expr[i];
@@ -421,7 +424,15 @@ namespace ElfBug
                     ++bracketDepth;
                 else if(c == ']' && bracketDepth > 0)
                     --bracketDepth;
-                else if(c == ':' && bracketDepth == 0)
+                else if(c == '(')
+                    ++parenDepth;
+                else if(c == ')' && parenDepth > 0)
+                    --parenDepth;
+                else if(parenDepth == 0 && c == '<')
+                    ++angleDepth;
+                else if(parenDepth == 0 && c == '>' && angleDepth > 0)
+                    --angleDepth;
+                else if(c == ':' && bracketDepth == 0 && parenDepth == 0 && angleDepth == 0)
                 {
                     const bool prevColon = i > 0 && expr[i - 1] == ':';
                     const bool nextColon = i + 1 < expr.size() && expr[i + 1] == ':';

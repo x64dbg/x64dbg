@@ -292,8 +292,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
 		"ElfBug/ElfBug/process/ProcessList.h"
 		"ElfBug/ElfBug/process/TraceeMemory.cpp"
 		"ElfBug/ElfBug/process/TraceeMemory.h"
-		"ElfBug/ElfBug/thread/Registers.cpp"
-		"ElfBug/ElfBug/thread/Registers.h"
 		"ElfBug/ElfBug/thread/Thread.cpp"
 		"ElfBug/ElfBug/thread/Thread.h"
 		"ElfBug/ElfBug/types/Arch.h"

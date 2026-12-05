@@ -178,18 +178,20 @@ namespace ElfBug
         }
 
         // True when prefix (ending in ' ') looks like a demangled return type rather than a
-        // libiberty thunk/clone/vtable prefix ("... to ", "... for ", "... in ") or conversion op.
+        // libiberty thunk/clone/vtable prefix ("... to ", "... for ", "... in ") or operator.
         bool isValidReturnTypePrefix(const std::string_view prefix)
         {
             if(prefix.empty() || prefix.back() != ' ')
                 return false;
             if(prefix.ends_with(" to ") || prefix.ends_with(" for ") || prefix.ends_with(" in ") ||
-                    prefix.find("operator ") != std::string_view::npos)
+                    prefix.find("operator ") != std::string_view::npos ||
+                    prefix.find("operator\"\"") != std::string_view::npos)
                 return false;
             int parenDepth = 0;
             int angleDepth = 0;
-            for(const char c : prefix)
+            for(size_t i = 0; i < prefix.size(); ++i)
             {
+                const char c = prefix[i];
                 if(c == '(')
                     ++parenDepth;
                 else if(c == ')')
@@ -198,7 +200,12 @@ namespace ElfBug
                         return false;
                 }
                 else if(parenDepth == 0 && c == '<')
-                    ++angleDepth;
+                {
+                    if(angleDepth > 0 && i + 1 < prefix.size() && prefix[i + 1] == '<')
+                        ++i;
+                    else
+                        ++angleDepth;
+                }
                 else if(parenDepth == 0 && c == '>')
                 {
                     if(--angleDepth < 0)
@@ -232,6 +239,22 @@ namespace ElfBug
                 return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
             });
             return pureIdent ? stem : std::string_view{};
+        }
+
+        // Fast reject for module-like strings ("libstdc++", "ld-linux-x86-64") that contain
+        // '+' or '-' in their unqualified stem outside operator names / templates / parens.
+        bool hasImpossibleDemangledStem(const std::string_view query)
+        {
+            const size_t end = query.find_first_of("(<[");
+            std::string_view stem = end == std::string_view::npos ? query : query.substr(0, end);
+            if(stem.find(' ') != std::string_view::npos)
+                return false;
+            const size_t colons = stem.rfind("::");
+            if(colons != std::string_view::npos)
+                stem = stem.substr(colons + 2);
+            if(stem.starts_with("operator"))
+                return false;
+            return stem.find_first_of("+-") != std::string_view::npos;
         }
 
         std::optional<uint64_t> vaddrToFileOffset(const uint64_t vaddr, const std::vector<ElfSegment> & segments)
@@ -460,23 +483,32 @@ namespace ElfBug
         if(rawName.size() < 2 || rawName.size() > kMaxDemangleInputLen || !rawName.starts_with("_Z"))
             return std::string(rawName);
 
-        // Itanium ABI mangled names never contain '.', so any dot begins a compiler/linker clone suffix.
-        const size_t suffixPos = rawName.find('.');
-        const std::string_view core = suffixPos != std::string_view::npos ? rawName.substr(0, suffixPos) : rawName;
-        const std::string_view suffix = suffixPos != std::string_view::npos ? rawName.substr(suffixPos) : std::string_view{};
+        auto tryDemangle = [](const std::string_view core) -> std::optional<std::string>
+        {
+            const std::string nulTerminated(core);
+            int status = -1;
+            const std::unique_ptr<char, decltype(&std::free)> demangled(
+                abi::__cxa_demangle(nulTerminated.c_str(), nullptr, nullptr, &status),
+                &std::free);
+            if(status != 0 || !demangled)
+                return std::nullopt;
+            return std::string(demangled.get());
+        };
 
-        const std::string nulTerminated(core);
-        int status = -1;
-        const std::unique_ptr<char, decltype(&std::free)> demangled(
-            abi::__cxa_demangle(nulTerminated.c_str(), nullptr, nullptr, &status),
-            &std::free);
-        if(status != 0 || !demangled)
-            return std::string(rawName);
-
-        std::string result(demangled.get());
-        if(!suffix.empty())
-            result.append(suffix.data(), suffix.size());
-        return result;
+        // Try splitting at each '.' (compiler/linker clone suffixes like .cold, .part.0, .isra.0)
+        // before trying the full name so clone suffixes stay preserved while GCC unnamed-type
+        // manglings containing '.' (e.g. _ZN12_GLOBAL__N_18._anon_01fEv) still demangle cleanly.
+        for(size_t dot = rawName.find('.'); dot != std::string_view::npos; dot = rawName.find('.', dot + 1))
+        {
+            if(auto demangled = tryDemangle(rawName.substr(0, dot)))
+            {
+                demangled->append(rawName.data() + dot, rawName.size() - dot);
+                return *demangled;
+            }
+        }
+        if(auto demangled = tryDemangle(rawName))
+            return *demangled;
+        return std::string(rawName);
     }
 
     std::string FormatSymbolName(const std::string_view rawName, const ElfSymbolKind kind, const bool undecorate)
@@ -582,11 +614,18 @@ namespace ElfBug
     {
         ElfSymbolTable table;
         Builder builder{table};
+        bool hasAllocRela = false;
         std::unordered_set<size_t> relaLinkedSymtabs;
         for(const auto & shdr : shdrs)
         {
-            if(shdr.sh_type == SHT_RELA && (shdr.sh_flags & SHF_ALLOC) && shdr.sh_link < shdrs.size())
-                relaLinkedSymtabs.insert(shdr.sh_link);
+            if(shdr.sh_type == SHT_RELA && (shdr.sh_flags & SHF_ALLOC) &&
+                    shdr.sh_entsize == sizeof(Elf64_Rela) &&
+                    shdr.sh_size >= sizeof(Elf64_Rela) && shdr.sh_size <= kMaxRelaBytes)
+            {
+                hasAllocRela = true;
+                if(shdr.sh_link < shdrs.size())
+                    relaLinkedSymtabs.insert(shdr.sh_link);
+            }
         }
 
         std::unordered_map<size_t, RawSymtab> loadedSymtabs;
@@ -623,7 +662,7 @@ namespace ElfBug
             }
         }
 
-        if(!relaLinkedSymtabs.empty())
+        if(hasAllocRela)
             table.finalize();
 
         // Collect GOT slots from allocated SHT_RELA sections (.rela.plt, .rela.dyn, .rela.iplt).
@@ -964,7 +1003,7 @@ namespace ElfBug
                             for(const uint32_t b : buckets)
                                 maxBucket = std::max(maxBucket, b);
 
-                            if(maxBucket < symoffset)
+                            if(maxBucket == 0 || maxBucket < symoffset)
                                 symCount = symoffset;
                             else if(maxBucket < maxSyms)
                             {
@@ -1127,6 +1166,8 @@ namespace ElfBug
             return best;
 
         // Pass 2: demangled C++ name match (full signature > return-type-stripped > parameterless stem).
+        if(hasImpossibleDemangledStem(name))
+            return nullptr;
         const std::string_view token = demangledPrefilterToken(name);
         const ElfSymbol* noRetMatch = nullptr;
         const ElfSymbol* stemMatch = nullptr;

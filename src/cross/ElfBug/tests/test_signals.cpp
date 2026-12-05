@@ -40,7 +40,7 @@ TEST_CASE("Continue from a breakpoint on a faulting instruction reports the faul
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "sf_fault_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -90,7 +90,7 @@ TEST_CASE("A step answering a fault reported mid-step-off keeps the other thread
         s.armed = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_fault_armed");
         s.counters = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_counters");
         if(s.tick)
-            dbg.process()->SetBreakpoint(*s.tick, false);
+            dbg.process()->SetBreakpoint(*s.tick);
         promise.set_value(s);
     });
 
@@ -122,7 +122,7 @@ TEST_CASE("A step answering a fault reported mid-step-off keeps the other thread
     const int armed = 1;
     REQUIRE(dbg.process()->MemWrite(*s.armed, &armed, sizeof(armed)));
     REQUIRE(dbg.process()->DeleteBreakpoint(*s.tick));
-    REQUIRE(dbg.process()->SetBreakpoint(*s.fault, false));
+    REQUIRE(dbg.process()->SetBreakpoint(*s.fault));
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*s.fault, std::chrono::seconds(10));
@@ -188,7 +188,7 @@ namespace
             s.handled = ResolveRuntimeAddress(path, pid, "sr_handled");
             s.done = ResolveRuntimeAddress(path, pid, "sr_done");
             if(s.hot)
-                dbg.process()->SetBreakpoint(*s.hot, false);
+                dbg.process()->SetBreakpoint(*s.hot);
             promise.set_value(s);
         });
 

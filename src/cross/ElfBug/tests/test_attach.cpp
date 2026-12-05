@@ -108,7 +108,7 @@ TEST_CASE("Attach acquires every live thread of a multithreaded process", "[atta
         for(const auto & [tid, thread] : dbg.process()->threads)
         {
             known.push_back(tid);
-            if(!thread->registers.Read())
+            if(!thread->ReadRegisters())
                 unreadable.push_back(tid);
         }
         ElfBug::ReadTaskList(target.pid, live);

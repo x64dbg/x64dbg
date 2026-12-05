@@ -47,9 +47,6 @@ private slots:
     void onToggleEnabled();
     void onSetName();
     void onResetHitCount();
-    void onEnableAll();
-    void onDisableAll();
-    void onRemoveAll();
 
 private:
     enum
@@ -66,8 +63,8 @@ private:
     struct RowEntry
     {
         bool isBreakpoint = false;
-        ElfBugBreakpointType type = ElfBugBreakpoint_Software;
         DbgBreakpointInfo bp;
+        RichTextPainter::List richDisasm;
     };
 
     void setupContextMenu();
@@ -77,22 +74,19 @@ private:
     [[nodiscard]] const RowEntry & rowEntry(duint row) const;
     [[nodiscard]] bool isValidBp(duint row) const;
     [[nodiscard]] bool isValidBp() const;
+    [[nodiscard]] duint findBpRow(duint address) const;
     [[nodiscard]] QVector<duint> selectedBpRows() const;
     [[nodiscard]] duint primarySelectedBpRow() const;
     [[nodiscard]] bool hasSelectedWithHits() const;
-    bool selectedGroupType(ElfBugBreakpointType & type) const;
-    static QString bpTypeName(ElfBugBreakpointType type);
 
     DbgAdapter* mAdapter = nullptr;
     std::unique_ptr<QZydis> mDisasm;
     MenuBuilder* mMenuBuilder = nullptr;
     DisassemblyPopup* mDisassemblyPopup = nullptr;
     std::vector<RowEntry> mRows;
-    std::vector<RichTextPainter::List> mRichDisasm;
     duint mRip = 0;
     bool mHasSelectedBp = false;
     duint mSelectedAddr = 0;
-    ElfBugBreakpointType mSelectedType = ElfBugBreakpoint_Software;
     QColor mDisasmBackgroundColor;
     QColor mDisasmSelectionColor;
 };

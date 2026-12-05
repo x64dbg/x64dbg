@@ -53,14 +53,9 @@ CPUStack::CPUStack(Architecture* architecture, DbgAdapter* adapter, QWidget* par
     CPUStack::updateColors();
 
     setupColumns();
-    setupContextMenu();
 
     connect(mAdapter, &DbgAdapter::registersUpdated,
             this, &CPUStack::onRegistersUpdated,
-            Qt::QueuedConnection);
-
-    connect(mAdapter, &DbgAdapter::processCreated,
-            this, &CPUStack::onProcessStarted,
             Qt::QueuedConnection);
 }
 
@@ -93,36 +88,6 @@ void CPUStack::setupColumns()
     appendDescriptor(2000, tr("Comments"), false, colDesc);
 }
 
-void CPUStack::setupContextMenu()
-{
-    mContextMenu = new QMenu(this);
-
-    mRealignAction = mContextMenu->addAction(tr("Align Stack Pointer"), this, &CPUStack::onRealign);
-    mModifyAction = mContextMenu->addAction(tr("Modify"), this, &CPUStack::onModify);
-
-    mContextMenu->addSeparator();
-
-    mGotoCspAction = mContextMenu->addAction(tr("Go to RSP"), this, &CPUStack::onGotoCsp);
-    mGotoCbpAction = mContextMenu->addAction(tr("Go to RBP"), this, &CPUStack::onGotoCbp);
-
-    mContextMenu->addSeparator();
-
-    mFollowDisasmAction = mContextMenu->addAction(tr("Follow in Disassembly"), this, &CPUStack::onFollowDisasm);
-    mFollowMemoryMapAction = mContextMenu->addAction(DIcon("memmap_find_address_page"), tr("Follow in Memory Map"), this, &CPUStack::onFollowMemoryMap);
-
-    QMenu* copyMenu = mContextMenu->addMenu(tr("&Copy"));
-    copyMenu->addAction(tr("&Selection"), this, &HexDump::copySelectionSlot);
-    copyMenu->addAction(tr("&Address"), this, &HexDump::copyAddressSlot);
-    const QString ptrName = sizeof(duint) == 8 ? tr("&QWORD") : tr("&DWORD");
-    copyMenu->addAction(ptrName, this, &CPUStack::onCopyPtrColumn);
-    copyMenu->addAction(tr("&Comments"), this, &CPUStack::onCopyCommentsColumn);
-
-    mContextMenu->addSeparator();
-
-    mFreezeAction = mContextMenu->addAction(tr("Freeze Stack"), this, &CPUStack::onFreezeStack);
-    mFreezeAction->setCheckable(true);
-}
-
 void CPUStack::updateColors()
 {
     HexDump::updateColors();
@@ -138,20 +103,6 @@ void CPUStack::updateColors()
     mStackSelectedAddressColor = ConfigColor("StackSelectedAddressColor");
     mStackSelectedAddressBackgroundColor = ConfigColor("StackSelectedAddressBackgroundColor");
     mStackInactiveTextColor = ConfigColor("StackInactiveTextColor");
-}
-
-void CPUStack::refreshActionState() const
-{
-    const bool debugging = mCsp != 0;
-
-    mRealignAction->setEnabled(debugging && (mCsp & (sizeof(duint) - 1)) != 0);
-    mModifyAction->setEnabled(debugging);
-    mGotoCspAction->setEnabled(debugging);
-    mGotoCbpAction->setEnabled(debugging && mCbp != 0);
-    mFollowDisasmAction->setEnabled(debugging);
-    mFollowMemoryMapAction->setEnabled(debugging);
-    mFreezeAction->setEnabled(debugging);
-    mFreezeAction->setChecked(mStackFrozen);
 }
 
 void CPUStack::stackDumpAt(const duint addr, const duint csp)
@@ -182,24 +133,12 @@ void CPUStack::onRegistersUpdated(const REGDUMP & regs)
     stackDumpAt(regs.regcontext.csp, regs.regcontext.csp);
 }
 
-void CPUStack::onProcessStarted()
-{
-    mCommentCache.clear();
-    mStackFrozen = false;
-    if(mFreezeAction)
-        mFreezeAction->setChecked(false);
-    if(mCsp != 0)
-        stackDumpAt(mCsp, mCsp);
-}
-
 void CPUStack::onSessionEnded()
 {
     mCommentCache.clear();
     mCsp = 0;
     mCbp = 0;
     mStackFrozen = false;
-    if(mFreezeAction)
-        mFreezeAction->setChecked(false);
     reloadData();
 }
 
@@ -207,23 +146,6 @@ void CPUStack::onSymbolsUpdated()
 {
     mCommentCache.clear();
     reloadData();
-}
-
-void CPUStack::onGotoCsp()
-{
-    if(mCsp != 0)
-        stackDumpAt(mCsp, mCsp);
-}
-
-void CPUStack::onGotoCbp()
-{
-    if(mCbp != 0)
-        stackDumpAt(mCbp, mCsp);
-}
-
-void CPUStack::onFollowMemoryMap()
-{
-    emit followMemoryMapRequested(mMemPage->va(static_cast<dsint>(getInitialSelection())));
 }
 
 void CPUStack::onFollowDisasm()
@@ -239,18 +161,6 @@ void CPUStack::onFollowDisasm()
         return;
 
     emit followDisasmRequested(ptr);
-}
-
-void CPUStack::onFreezeStack()
-{
-    mStackFrozen = !mStackFrozen;
-    mFreezeAction->setChecked(mStackFrozen);
-}
-
-void CPUStack::onRealign() const
-{
-    const duint aligned = mCsp & ~(sizeof(duint) - 1);
-    mAdapter->writeRegister("csp", aligned);
 }
 
 void CPUStack::onModify()
@@ -321,8 +231,56 @@ void CPUStack::onCopyCommentsColumn() const
 
 void CPUStack::contextMenuEvent(QContextMenuEvent* event)
 {
-    refreshActionState();
-    mContextMenu->popup(event->globalPos());
+    const bool debugging = mCsp != 0;
+    QMenu menu(this);
+
+    menu.addAction(tr("Align Stack Pointer"), this, [this]
+    {
+        if(mAdapter->isActive() && mCsp != 0)
+            mAdapter->writeRegister("csp", mCsp & ~(sizeof(duint) - 1));
+    })->setEnabled(debugging && (mCsp & (sizeof(duint) - 1)) != 0);
+    menu.addAction(tr("Modify"), this, &CPUStack::onModify)->setEnabled(debugging);
+
+    menu.addSeparator();
+
+    menu.addAction(tr("Go to RSP"), this, [this]
+    {
+        if(mCsp != 0)
+            stackDumpAt(mCsp, mCsp);
+    })->setEnabled(debugging);
+    menu.addAction(tr("Go to RBP"), this, [this]
+    {
+        if(mCbp != 0)
+            stackDumpAt(mCbp, mCsp);
+    })->setEnabled(debugging && mCbp != 0);
+
+    menu.addSeparator();
+
+    menu.addAction(tr("Follow in Disassembly"), this, &CPUStack::onFollowDisasm)->setEnabled(debugging);
+    menu.addAction(DIcon("memmap_find_address_page"), tr("Follow in Memory Map"), this, [this]
+    {
+        if(mAdapter->isActive() && mCsp != 0)
+            emit followMemoryMapRequested(mMemPage->va(static_cast<dsint>(getInitialSelection())));
+    })->setEnabled(debugging);
+
+    QMenu* copyMenu = menu.addMenu(tr("&Copy"));
+    copyMenu->addAction(tr("&Selection"), this, &HexDump::copySelectionSlot);
+    copyMenu->addAction(tr("&Address"), this, &HexDump::copyAddressSlot);
+    copyMenu->addAction(sizeof(duint) == 8 ? tr("&QWORD") : tr("&DWORD"), this, &CPUStack::onCopyPtrColumn);
+    copyMenu->addAction(tr("&Comments"), this, &CPUStack::onCopyCommentsColumn);
+
+    menu.addSeparator();
+
+    QAction* freeze = menu.addAction(tr("Freeze Stack"), this, [this]
+    {
+        if(mAdapter->isActive() && mCsp != 0)
+            mStackFrozen = !mStackFrozen;
+    });
+    freeze->setCheckable(true);
+    freeze->setChecked(mStackFrozen);
+    freeze->setEnabled(debugging);
+
+    menu.exec(event->globalPos());
 }
 
 void CPUStack::mouseDoubleClickEvent(QMouseEvent* event)

@@ -19,7 +19,7 @@ TEST_CASE("Step fires cbStep on single instruction", "[step]")
     dbg.StartOnThread();
     dbg.WaitForSystemBreakpoint();
 
-    const uint64_t rip = dbg.currentThread()->registers.Rip();
+    const uint64_t rip = dbg.currentThread()->regs.rip;
     std::uint8_t bytes[16] = {};
     REQUIRE(dbg.process()->MemRead(rip, bytes, sizeof(bytes)));
     Zydis zydis(true);
@@ -49,8 +49,8 @@ TEST_CASE("StepInto lifts an armed breakpoint byte the thread never hit", "[step
     bool armed = false;
     dbg.OnSystemBreakpoint([&]
     {
-        const uint64_t site = dbg.currentThread()->registers.Rip();
-        armed = dbg.process()->SetBreakpoint(site, false);
+        const uint64_t site = dbg.currentThread()->regs.rip;
+        armed = dbg.process()->SetBreakpoint(site);
         sitePromise.set_value(site);
     });
 
@@ -64,7 +64,7 @@ TEST_CASE("StepInto lifts an armed breakpoint byte the thread never hit", "[step
     dbg.StepInto();
     dbg.WaitForStep();
 
-    const uint64_t stepped = dbg.currentThread()->registers.Rip();
+    const uint64_t stepped = dbg.currentThread()->regs.rip;
     CAPTURE(site, stepped);
     REQUIRE(stepped != site + 1);
     REQUIRE(stepped != site);
@@ -192,7 +192,7 @@ TEST_CASE("StepOver steps over a call", "[stepover]")
         s.site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_call_site");
         s.ranFlag = ResolveRuntimeAddress(path, dbg.process()->pid, "so_callee_ran");
         if(s.site)
-            dbg.process()->SetBreakpoint(*s.site, false);
+            dbg.process()->SetBreakpoint(*s.site);
         sitePromise.set_value(s);
     });
 
@@ -247,7 +247,7 @@ TEST_CASE("StepOver runs a rep-prefixed instruction to completion", "[stepover]"
         {
             s.address = *site;
             (void)dbg.process()->MemRead(*s.address, s.bytes, sizeof(s.bytes));
-            dbg.process()->SetBreakpoint(*s.address, false);
+            dbg.process()->SetBreakpoint(*s.address);
         }
         promise.set_value(s);
     });
@@ -261,13 +261,13 @@ TEST_CASE("StepOver runs a rep-prefixed instruction to completion", "[stepover]"
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*s.address);
-    REQUIRE(dbg.currentThread()->registers.Rcx() == 64);
+    REQUIRE(dbg.currentThread()->regs.rcx == 64);
 
     dbg.StepOver();
     const auto step = dbg.WaitForStep();
 
     REQUIRE(step.instructionPointer == *s.address + 2);
-    REQUIRE(dbg.currentThread()->registers.Rcx() == 0);
+    REQUIRE(dbg.currentThread()->regs.rcx == 0);
 
     dbg.Continue();
     dbg.WaitForExit();
@@ -288,7 +288,7 @@ TEST_CASE("StepOver of pushfq does not leak the trap flag", "[stepover]")
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_pushf_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -304,7 +304,7 @@ TEST_CASE("StepOver of pushfq does not leak the trap flag", "[stepover]")
     const auto step = dbg.WaitForStep();
     REQUIRE(step.instructionPointer == *site + 1);
 
-    const uint64_t rsp = dbg.currentThread()->registers.Rsp();
+    const uint64_t rsp = dbg.currentThread()->regs.rsp;
     std::uint64_t pushed = 0;
     REQUIRE(dbg.process()->MemRead(rsp, &pushed, sizeof(pushed)));
     REQUIRE((pushed & (1ull << 8)) == 0);
@@ -327,7 +327,7 @@ TEST_CASE("StepInto of pushfq does not leak the trap flag", "[step]")
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_pushf_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -343,7 +343,7 @@ TEST_CASE("StepInto of pushfq does not leak the trap flag", "[step]")
     const auto step = dbg.WaitForStep();
     REQUIRE(step.instructionPointer == *site + 1);
 
-    const uint64_t rsp = dbg.currentThread()->registers.Rsp();
+    const uint64_t rsp = dbg.currentThread()->regs.rsp;
     std::uint64_t pushed = 0;
     REQUIRE(dbg.process()->MemRead(rsp, &pushed, sizeof(pushed)));
     REQUIRE((pushed & (1ull << 8)) == 0);
@@ -368,7 +368,7 @@ TEST_CASE("StepOver respects the stack frame under recursion", "[stepover]")
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_recurse_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -381,13 +381,13 @@ TEST_CASE("StepOver respects the stack frame under recursion", "[stepover]")
     dbg.WaitForBreakpointAt(*site);
     REQUIRE(dbg.process()->DeleteBreakpoint(*site));
 
-    const uint64_t rspBefore = dbg.currentThread()->registers.Rsp();
+    const uint64_t rspBefore = dbg.currentThread()->regs.rsp;
 
     dbg.StepOver();
     const auto step = dbg.WaitForStep();
 
     REQUIRE(step.instructionPointer == *site + 5);
-    REQUIRE(dbg.currentThread()->registers.Rsp() >= rspBefore);
+    REQUIRE(dbg.currentThread()->regs.rsp >= rspBefore);
     REQUIRE(dbg.count(EventType::Breakpoint) == 1);
 
     dbg.Continue();
@@ -409,8 +409,8 @@ TEST_CASE("A user breakpoint at the step-over target still fires for inner frame
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_recurse_site");
         if(site)
         {
-            dbg.process()->SetBreakpoint(*site, true);
-            dbg.process()->SetBreakpoint(*site + 5, false);
+            dbg.process()->SetBreakpoint(*site);
+            dbg.process()->SetBreakpoint(*site + 5);
         }
         sitePromise.set_value(site);
     });
@@ -422,12 +422,13 @@ TEST_CASE("A user breakpoint at the step-over target still fires for inner frame
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*site);
-    const uint64_t rspBefore = dbg.currentThread()->registers.Rsp();
+    REQUIRE(dbg.DeleteBreakpoint(*site));
+    const uint64_t rspBefore = dbg.currentThread()->regs.rsp;
 
     dbg.StepOver();
     const auto inner = dbg.WaitForBreakpointAt(*site + 5);
     REQUIRE(inner.instructionPointer == *site + 5);
-    REQUIRE(dbg.currentThread()->registers.Rsp() < rspBefore);
+    REQUIRE(dbg.currentThread()->regs.rsp < rspBefore);
 
     dbg.Continue();
     const auto middle = dbg.WaitForBreakpointAt(*site + 5);
@@ -436,7 +437,7 @@ TEST_CASE("A user breakpoint at the step-over target still fires for inner frame
     dbg.Continue();
     const auto outer = dbg.WaitForBreakpointAt(*site + 5);
     REQUIRE(outer.instructionPointer == *site + 5);
-    REQUIRE(dbg.currentThread()->registers.Rsp() >= rspBefore);
+    REQUIRE(dbg.currentThread()->regs.rsp >= rspBefore);
 
     dbg.Continue();
     const auto exit_ev = dbg.WaitForExit();
@@ -472,10 +473,10 @@ TEST_CASE("A breakpoint inside the callee cancels the step-over", "[stepover]")
             const auto byte = ReadProcessByte(dbg.process(), *s.site + 5);
             if(byte)
                 s.returnByte = *byte;
-            dbg.process()->SetBreakpoint(*s.site, false);
+            dbg.process()->SetBreakpoint(*s.site);
         }
         if(s.callee)
-            dbg.process()->SetBreakpoint(*s.callee, false);
+            dbg.process()->SetBreakpoint(*s.callee);
         promise.set_value(s);
     });
 
@@ -513,8 +514,8 @@ TEST_CASE("StepOver rides an existing breakpoint without deleting it", "[stepove
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_call_site");
         if(site)
         {
-            dbg.process()->SetBreakpoint(*site, false);
-            dbg.process()->SetBreakpoint(*site + 5, false);
+            dbg.process()->SetBreakpoint(*site);
+            dbg.process()->SetBreakpoint(*site + 5);
         }
         sitePromise.set_value(site);
     });
@@ -552,7 +553,7 @@ TEST_CASE("StepOver re-arms the breakpoint it stepped off", "[stepover]")
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_call_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -589,7 +590,7 @@ TEST_CASE("StepOver re-arms the breakpoint it stepped off via the single-step fa
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_plain_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -613,24 +614,20 @@ TEST_CASE("StepOver re-arms the breakpoint it stepped off via the single-step fa
     dbg.JoinThread();
 }
 
-TEST_CASE("StepOver preserves the callback of the breakpoint it stepped off", "[stepover][breakpoint]")
+TEST_CASE("StepOver preserves the breakpoint it stepped off", "[stepover][breakpoint]")
 {
     using namespace ElfBug::test;
     RecordingDebugger dbg;
     const std::string path = FIXTURE("step_over_targets");
     REQUIRE(dbg.Init(path.c_str()));
 
-    std::atomic<int> callbackHits{0};
     std::promise<std::optional<uint64_t>> sitePromise;
     auto siteFuture = sitePromise.get_future();
     dbg.OnSystemBreakpoint([&]
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_call_site");
         if(site)
-        {
-            const ElfBug::BreakpointCallback onHit = [&](const ElfBug::BreakpointInfo &) { ++callbackHits; };
-            dbg.process()->SetBreakpoint(*site, onHit, false);
-        }
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -641,13 +638,11 @@ TEST_CASE("StepOver preserves the callback of the breakpoint it stepped off", "[
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*site);
-    REQUIRE(callbackHits.load() == 1);
 
     dbg.StepOver();
     const auto step = dbg.WaitForStep();
     REQUIRE(step.instructionPointer == *site + 5);
 
-    REQUIRE(dbg.process()->HasBreakpointCallback(*site));
     REQUIRE(dbg.process()->HasBreakpoint(*site));
 
     dbg.Continue();
@@ -668,7 +663,7 @@ TEST_CASE("StepOver a call to the next instruction (get-PC idiom)", "[stepover]"
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_getpc_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -689,49 +684,6 @@ TEST_CASE("StepOver a call to the next instruction (get-PC idiom)", "[stepover]"
     dbg.JoinThread();
 }
 
-TEST_CASE("StepOver completing on a singleshot user breakpoint consumes it", "[stepover][breakpoint]")
-{
-    using namespace ElfBug::test;
-    RecordingDebugger dbg;
-    const std::string path = FIXTURE("step_over_targets");
-    REQUIRE(dbg.Init(path.c_str()));
-
-    std::atomic<int> callbackHits{0};
-    std::promise<std::optional<uint64_t>> sitePromise;
-    auto siteFuture = sitePromise.get_future();
-    dbg.OnSystemBreakpoint([&]
-    {
-        const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_call_site");
-        if(site)
-        {
-            dbg.process()->SetBreakpoint(*site, false);
-            const ElfBug::BreakpointCallback onHit = [&](const ElfBug::BreakpointInfo &) { ++callbackHits; };
-            dbg.process()->SetBreakpoint(*site + 5, onHit, true);
-        }
-        sitePromise.set_value(site);
-    });
-
-    dbg.StartOnThread();
-    dbg.WaitForSystemBreakpoint();
-    const auto site = siteFuture.get();
-    REQUIRE(site.has_value());
-
-    dbg.Continue();
-    dbg.WaitForBreakpointAt(*site);
-
-    dbg.StepOver();
-    const auto step = dbg.WaitForStep();
-    REQUIRE(step.instructionPointer == *site + 5);
-
-    REQUIRE(callbackHits.load() == 1);
-    REQUIRE(dbg.count(EventType::Breakpoint) == 2);
-    REQUIRE_FALSE(dbg.process()->HasBreakpoint(*site + 5));
-
-    dbg.Continue();
-    dbg.WaitForExit();
-    dbg.JoinThread();
-}
-
 TEST_CASE("A breakpoint on the stepped call fires again for inner frames", "[stepover][breakpoint]")
 {
     using namespace ElfBug::test;
@@ -745,7 +697,7 @@ TEST_CASE("A breakpoint on the stepped call fires again for inner frames", "[ste
     {
         const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "so_recurse_site");
         if(site)
-            dbg.process()->SetBreakpoint(*site, false);
+            dbg.process()->SetBreakpoint(*site);
         sitePromise.set_value(site);
     });
 
@@ -756,12 +708,12 @@ TEST_CASE("A breakpoint on the stepped call fires again for inner frames", "[ste
 
     dbg.Continue();
     dbg.WaitForBreakpointAt(*site);
-    const uint64_t rspBefore = dbg.currentThread()->registers.Rsp();
+    const uint64_t rspBefore = dbg.currentThread()->regs.rsp;
 
     dbg.StepOver();
     const auto inner = dbg.WaitForBreakpointAt(*site);
     REQUIRE(inner.instructionPointer == *site);
-    REQUIRE(dbg.currentThread()->registers.Rsp() < rspBefore);
+    REQUIRE(dbg.currentThread()->regs.rsp < rspBefore);
     REQUIRE(WaitForProcessByte(dbg.process(), *site, 0xCC));
 
     dbg.Continue();
