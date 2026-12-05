@@ -27,6 +27,7 @@ struct Instruction_t
     uint8_t group2Size = 0;
     uint8_t group3Size = 0;
     BranchType branchType = None;
+    bool conditionalNonBranch = false; //CMOVcc, FCMOVcc, SETcc
 
     QString instStr;
     QByteArray dump;

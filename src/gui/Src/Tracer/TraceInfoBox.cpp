@@ -71,6 +71,15 @@ void TraceInfoBox::update(TRACEINDEX selection, TraceFileReader* traceFile, cons
             setCellContent(infoline, 0, line);
             infoline++;
         }
+        else if(zydis.IsConditionalNonBranch()) //CMOVcc, FCMOVcc, SETcc
+        {
+            if(zydis.IsBranchGoingToExecute(registers.regcontext.eflags, registers.regcontext.ccx))
+                line = tr("Condition is true");
+            else
+                line = tr("Condition is false");
+            setCellContent(infoline, 0, line);
+            infoline++;
+        }
         //Operands
         QString registerLine, memoryLine;
         for(opindex = 0; opindex < zydis.OpCount(); opindex++)

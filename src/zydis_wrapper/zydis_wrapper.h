@@ -55,6 +55,7 @@ public:
     static bool IsBranchGoingToExecute(ZydisMnemonic id, uint32_t eflags, uint64_t ccx);
     bool IsConditionalGoingToExecute(uint32_t eflags, uint64_t ccx) const;
     static bool IsConditionalGoingToExecute(ZydisMnemonic id, uint32_t eflags, uint64_t ccx);
+    bool IsConditionalNonBranch() const;
     void BytesGroup(uint8_t* prefixSize, uint8_t* opcodeSize, uint8_t* group1Size, uint8_t* group2Size, uint8_t* group3Size) const;
 
     enum RegAccessInfo : uint8_t
