@@ -204,37 +204,40 @@ def main() -> int:
         headless.wait_for_quiescence(idle=2, timeout=30)
 
         if breakin_mode or breakin_events_mode:
-            # Every thread that would hit the pause breakpoint blocks forever,
-            # so the first pause request cannot interrupt anything.
             pause_start = time.monotonic()
             headless.send("pause")
+            if args.engine.lower() == "dbgeng":
+                # DbgEng has a non-invasive native interrupt, so no escalation
+                # is necessary even when every target thread is blocked.
+                if headless.wait_for_line(lambda line: line == "[STATE] paused", 10) is None:
+                    return fail("pause_no_effect", "engine pause request did not stop the blocked debuggee")
+                shutdown_headless()
+                append_log(log_path, '[x64dbg-test] ASSERT PASS source=driver message="native engine pause stopped the blocked debuggee"')
+                append_log(log_path, "[x64dbg-test] FINAL status=pass asserts=1")
+                return 0
+
+            # Win32-based engines prefer a current-IP breakpoint, but may
+            # escalate immediately if that mechanism cannot be armed. If the
+            # request remains pending, a repeated request after the escalation
+            # interval permits the engine-owned break-in-thread fallback.
             if breakin_events_mode:
-                # Wait briefly so the first pause command has armed its
-                # breakpoint, then trigger background thread/debug-string
-                # events before the second pause request.
-                if headless.wait_for_line(lambda line: line == "[STATE] paused", 0.5) is not None:
-                    return fail("unexpected_pause", "first pause request should not break a blocked debuggee")
-                ctypes.windll.user32.PostThreadMessageW(event_tid, WM_APP, 0, 0)
-                if headless.wait_for_line(lambda line: "attach_pause: background event" in line, 5) is None:
-                    return fail("no_background_event", "target did not emit the background debug event")
-                remaining = max(0.0, 4.0 - (time.monotonic() - pause_start))
-                if headless.wait_for_line(lambda line: line == "[STATE] paused", remaining) is not None:
-                    return fail("unexpected_pause", "first pause request should not break a blocked debuggee")
+                paused = headless.wait_for_line(lambda line: line == "[STATE] paused", 0.5)
+                if paused is None:
+                    ctypes.windll.user32.PostThreadMessageW(event_tid, WM_APP, 0, 0)
+                    if headless.wait_for_line(lambda line: "attach_pause: background event" in line, 5) is None:
+                        return fail("no_background_event", "target did not emit the background debug event")
+                    remaining = max(0.0, 4.0 - (time.monotonic() - pause_start))
+                    paused = headless.wait_for_line(lambda line: line == "[STATE] paused", remaining)
             else:
-                if headless.wait_for_line(lambda line: line == "[STATE] paused", 4) is not None:
-                    return fail("unexpected_pause", "first pause request should not break a fully blocked debuggee")
-
-            # A repeated pause request after a few seconds must fall back to a
-            # break-in thread and interrupt the debuggee, even if non-pausing
-            # debug events arrived in between.
-            headless.send("pause")
-            if headless.wait_for_line(lambda line: line == "[STATE] paused", 10) is None:
-                return fail("breakin_no_effect", "repeated pause request did not break in")
-
+                paused = headless.wait_for_line(lambda line: line == "[STATE] paused", 4)
+            if paused is None:
+                headless.send("pause")
+                paused = headless.wait_for_line(lambda line: line == "[STATE] paused", 10)
+            if paused is None:
+                return fail("breakin_no_effect", "engine pause fallback did not break in")
             shutdown_headless()
-            append_log(log_path, '[x64dbg-test] ASSERT PASS source=driver message="first pause request did not pause the blocked debuggee"')
-            append_log(log_path, '[x64dbg-test] ASSERT PASS source=driver message="repeated pause request paused via break-in thread"')
-            append_log(log_path, "[x64dbg-test] FINAL status=pass asserts=2")
+            append_log(log_path, '[x64dbg-test] ASSERT PASS source=driver message="engine pause policy stopped fully blocked threads"')
+            append_log(log_path, "[x64dbg-test] FINAL status=pass asserts=1")
             return 0
 
         # Make a worker thread produce a debug event (OutputDebugString) and
