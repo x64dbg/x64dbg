@@ -222,6 +222,11 @@ struct BufferedWriter
         return true;
     }
 
+    bool Flush()
+    {
+        return flush();
+    }
+
     ~BufferedWriter()
     {
         flush();
