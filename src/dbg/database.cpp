@@ -123,6 +123,7 @@ void DbSave(DbLoadSaveType saveType, const char* dbfile, bool disablecompression
         }
     }
 
+    const bool useCompression = !disablecompression && !settingboolget("Engine", "DisableDatabaseCompression", false);
     auto wdbpath = StringUtils::Utf8ToUtf16(file);
     if(!dbfile)
         CopyFileW(wdbpath.c_str(), (wdbpath + L".bak").c_str(), FALSE); //make a backup
@@ -133,10 +134,11 @@ void DbSave(DbLoadSaveType saveType, const char* dbfile, bool disablecompression
         if(hFile != INVALID_HANDLE_VALUE)
         {
             BufferedWriter bufWriter(hFile);
+            const size_t dumpFlags = useCompression ? JSON_COMPACT : JSON_INDENT(1);
             dumpSuccess = !json_dump_callback(root, [](const char* buffer, size_t size, void* data) -> int
             {
                 return ((BufferedWriter*)data)->Write(buffer, size) ? 0 : -1;
-            }, &bufWriter, JSON_INDENT(1));
+            }, &bufWriter, dumpFlags);
         }
 
         if(!dumpSuccess)
@@ -147,7 +149,7 @@ void DbSave(DbLoadSaveType saveType, const char* dbfile, bool disablecompression
             return;
         }
 
-        if(!disablecompression && !settingboolget("Engine", "DisableDatabaseCompression", false))
+        if(useCompression)
             LZ4_compress_fileW(wdbpath.c_str(), wdbpath.c_str());
     }
     else //remove database when nothing is in there
