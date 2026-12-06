@@ -6,6 +6,7 @@
 
 bool XrefAdd(duint Address, duint From);
 duint XrefAddMulti(const XREF_EDGE* Edges, duint Count);
+duint XrefAddMultiTyped(duint ModuleBase, duint ModuleSize, duint ModuleHash, const XREF_EDGE* Edges, const XREFTYPE* Types, duint Count);
 bool XrefGet(duint Address, XREF_INFO* List);
 duint XrefGetCount(duint Address);
 XREFTYPE XrefGetType(duint Address);

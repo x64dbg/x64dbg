@@ -108,6 +108,11 @@ public:
 
     virtual ~SerializableTMap() = default;
 
+    virtual bool supportsDbOperations() const
+    {
+        return true;
+    }
+
     bool Add(const TValue & value)
     {
         bool added;
@@ -173,6 +178,7 @@ public:
 
     void DeleteWhere(TValuePred predicate)
     {
+        const bool collectValues = supportsDbOperations() && DbCallbackBatcher::IsActive();
         std::vector<TValue> erased;
         {
             EXCLUSIVE_ACQUIRE(TLock);
@@ -180,7 +186,8 @@ public:
             {
                 if(predicate(itr->second))
                 {
-                    erased.emplace_back(std::move(itr->second));
+                    if(collectValues)
+                        erased.emplace_back(std::move(itr->second));
 
                     itr = mMap.erase(itr);
                 }
@@ -265,6 +272,18 @@ public:
         size_t i;
         JSON jsonValue;
         TSerializer deserializer;
+        if(!active)
+        {
+            EXCLUSIVE_ACQUIRE(TLock);
+            json_array_foreach(jsonValues, i, jsonValue)
+            {
+                deserializer.SetJson(jsonValue);
+                TValue value;
+                if(deserializer.Load(value))
+                    addNoLock(value);
+            }
+            return;
+        }
         json_array_foreach(jsonValues, i, jsonValue)
         {
             deserializer.SetJson(jsonValue);
@@ -494,7 +513,7 @@ struct AddrInfoSerializer : JSONWrapper<TValue>
 
     bool Save(const TValue & value) override
     {
-        this->setString("module", value.mod());
+        this->setString("module", moduleName(value.modhash));
         this->setHex("address", value.addr);
         this->setBool("manual", value.manual);
         return true;
@@ -507,9 +526,29 @@ struct AddrInfoSerializer : JSONWrapper<TValue>
         std::string mod;
         if(!this->getString("module", mod))
             return false;
-        value.modhash = ModHashFromName(mod.c_str());
+        value.modhash = moduleHash(mod);
         return this->getHex("address", value.addr);
     }
+
+private:
+    const std::string & moduleName(duint modhash)
+    {
+        auto found = mModuleNames.find(modhash);
+        if(found != mModuleNames.end())
+            return found->second;
+        return mModuleNames.emplace(modhash, ModNameFromHash(modhash)).first->second;
+    }
+
+    duint moduleHash(const std::string & name)
+    {
+        auto found = mModuleHashes.find(name);
+        if(found != mModuleHashes.end())
+            return found->second;
+        return mModuleHashes.emplace(name, ModHashFromName(name.c_str())).first->second;
+    }
+
+    std::unordered_map<duint, std::string> mModuleNames;
+    std::unordered_map<std::string, duint> mModuleHashes;
 };
 
 template<SectionLock TLock, class TValue, class TSerializer>

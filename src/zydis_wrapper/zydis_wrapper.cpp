@@ -81,6 +81,21 @@ bool Zydis::Disassemble(uint64_t addr, const unsigned char data[MAX_DISASM_BUFFE
 
 bool Zydis::Disassemble(uint64_t addr, const unsigned char* data, size_t size)
 {
+    return decodeInternal(addr, data, size, true);
+}
+
+bool Zydis::Decode(uint64_t addr, const unsigned char data[MAX_DISASM_BUFFER])
+{
+    return decodeInternal(addr, data, MAX_DISASM_BUFFER, false);
+}
+
+bool Zydis::Decode(uint64_t addr, const unsigned char* data, size_t size)
+{
+    return decodeInternal(addr, data, size, false);
+}
+
+bool Zydis::decodeInternal(uint64_t addr, const unsigned char* data, size_t size, bool format)
+{
     if(data == nullptr || size == 0)
         return false;
 
@@ -91,17 +106,22 @@ bool Zydis::Disassemble(uint64_t addr, const unsigned char* data, size_t size)
     if(!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&mDecoder, data, size, &mInstr.info, mInstr.operands)))
         return false;
 
-    // Format it to human readable representation.
-    if(!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(
-                         &mFormatter,
-                         &mInstr.info,
-                         mInstr.operands,
-                         mInstr.info.operand_count,
-                         mInstrText,
-                         sizeof(mInstrText),
-                         mAddr,
-                         nullptr)))
-        return false;
+    if(format)
+    {
+        // Format it to human readable representation.
+        if(!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(
+                             &mFormatter,
+                             &mInstr.info,
+                             mInstr.operands,
+                             mInstr.info.operand_count,
+                             mInstrText,
+                             sizeof(mInstrText),
+                             mAddr,
+                             nullptr)))
+            return false;
+    }
+    else
+        mInstrText[0] = '\0';
 
     for(ZyanU8 i = 0; i < mInstr.info.operand_count; ++i)
     {
@@ -658,33 +678,6 @@ uint64_t Zydis::BranchDestination() const
         return 0;
 
     return uint64_t(mInstr.operands[0].imm.value.u);
-}
-
-uint64_t Zydis::ResolveOpValue(uint8_t opindex, const std::function<uint64_t(ZydisRegister)> & resolveReg) const
-{
-    uint64_t dest = 0;
-    const auto & op = mInstr.operands[opindex];
-    switch(op.type)
-    {
-    case ZYDIS_OPERAND_TYPE_IMMEDIATE:
-        dest = uint64_t(op.imm.value.u);
-        if(!IsBranchType(Zydis::BTJmp | Zydis::BTCall | Zydis::BTLoop | Zydis::BTXbegin))
-            dest &= (uint64_t(-1) >> (sizeof(uint64_t) * 8 - mInstr.info.operand_width));
-        break;
-    case ZYDIS_OPERAND_TYPE_REGISTER:
-        dest = resolveReg(op.reg.value);
-        break;
-    case ZYDIS_OPERAND_TYPE_MEMORY:
-        dest = uint64_t(op.mem.disp.value);
-        if(op.mem.base == ZYDIS_REGISTER_RIP) //rip-relative
-            dest += Address() + Size();
-        else
-            dest += resolveReg(op.mem.base) + resolveReg(op.mem.index) * op.mem.scale;
-        break;
-    default:
-        break;
-    }
-    return dest;
 }
 
 Zydis::VectorElementType Zydis::getVectorElementType(uint8_t opindex) const

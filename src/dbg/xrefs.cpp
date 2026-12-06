@@ -55,6 +55,11 @@ struct Xrefs : AddrInfoHashMap<LockCrossReferences, XREFSINFO, XrefSerializer>
         return "xrefs";
     }
 
+    bool supportsDbOperations() const override // Xrefs don't have database notifications
+    {
+        return false;
+    }
+
 protected:
     bool populateDbOperation(DbOperation & op, const XREFSINFO & value) const override // Xrefs don't have database notifications
     {
@@ -165,6 +170,46 @@ duint XrefAddMulti(const XREF_EDGE* Edges, duint Count)
         auto & xrefRecord = fromInfo.xrefRecord;
         info.references.emplace(xrefRecord.addr, xrefRecord);
         info.type = std::max(info.type, xrefRecord.type);
+
+        succeeded++;
+    }
+
+    return succeeded;
+}
+
+duint XrefAddMultiTyped(duint ModuleBase, duint ModuleSize, duint ModuleHash, const XREF_EDGE* Edges, const XREFTYPE* Types, duint Count)
+{
+    if(!ModuleBase || !ModuleSize || !Edges || !Types)
+        return XrefAddMulti(Edges, Count);
+
+    EXCLUSIVE_ACQUIRE(LockCrossReferences);
+    auto & mapData = xrefs.GetDataUnsafe();
+    duint succeeded = 0;
+
+    mapData.reserve(mapData.size() + size_t(Count / 4) + 16);
+
+    for(duint i = 0; i < Count; i++)
+    {
+        duint address = Edges[i].address;
+        duint from = Edges[i].from;
+        if(address < ModuleBase || address >= ModuleBase + ModuleSize)
+            continue;
+        if(from < ModuleBase || from >= ModuleBase + ModuleSize)
+            continue;
+
+        XREFSINFO preparedInfo;
+        preparedInfo.modhash = ModuleHash;
+        preparedInfo.manual = false;
+        preparedInfo.addr = address - ModuleBase;
+
+        auto insertResult = mapData.emplace(ModuleHash + preparedInfo.addr, preparedInfo);
+        auto & info = insertResult.first->second;
+
+        XREF_RECORD record;
+        record.addr = from - ModuleBase;
+        record.type = Types[i];
+        info.references.emplace(record.addr, record);
+        info.type = std::max(info.type, record.type);
 
         succeeded++;
     }

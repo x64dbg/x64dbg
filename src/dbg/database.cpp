@@ -5,6 +5,7 @@
 */
 
 #include "lz4/lz4file.h"
+#include "lz4/lz4file_memory.h"
 #include "console.h"
 #include "breakpoint.h"
 #include "patches.h"
@@ -123,6 +124,7 @@ void DbSave(DbLoadSaveType saveType, const char* dbfile, bool disablecompression
         }
     }
 
+    const bool useCompression = !disablecompression && !settingboolget("Engine", "DisableDatabaseCompression", false);
     auto wdbpath = StringUtils::Utf8ToUtf16(file);
     if(!dbfile)
         CopyFileW(wdbpath.c_str(), (wdbpath + L".bak").c_str(), FALSE); //make a backup
@@ -132,11 +134,22 @@ void DbSave(DbLoadSaveType saveType, const char* dbfile, bool disablecompression
         auto hFile = CreateFileW(wdbpath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
         if(hFile != INVALID_HANDLE_VALUE)
         {
-            BufferedWriter bufWriter(hFile);
-            dumpSuccess = !json_dump_callback(root, [](const char* buffer, size_t size, void* data) -> int
+            if(useCompression)
             {
-                return ((BufferedWriter*)data)->Write(buffer, size) ? 0 : -1;
-            }, &bufWriter, JSON_INDENT(1));
+                Lz4FileMemory::StreamWriter lz4Writer(hFile);
+                dumpSuccess = !json_dump_callback(root, [](const char* buffer, size_t size, void* data) -> int
+                {
+                    return ((Lz4FileMemory::StreamWriter*)data)->Write(buffer, size) ? 0 : -1;
+                }, &lz4Writer, JSON_COMPACT) && lz4Writer.Finish();
+            }
+            else
+            {
+                BufferedWriter bufWriter(hFile);
+                dumpSuccess = !json_dump_callback(root, [](const char* buffer, size_t size, void* data) -> int
+                {
+                    return ((BufferedWriter*)data)->Write(buffer, size) ? 0 : -1;
+                }, &bufWriter, JSON_INDENT(1)) && bufWriter.Flush();
+            }
         }
 
         if(!dumpSuccess)
@@ -146,9 +159,6 @@ void DbSave(DbLoadSaveType saveType, const char* dbfile, bool disablecompression
             json_decref(root);
             return;
         }
-
-        if(!disablecompression && !settingboolget("Engine", "DisableDatabaseCompression", false))
-            LZ4_compress_fileW(wdbpath.c_str(), wdbpath.c_str());
     }
     else //remove database when nothing is in there
     {
@@ -222,38 +232,25 @@ void DbLoad(DbLoadSaveType loadType, const char* dbfile)
         }
     }
 
-    // Decompress the file if compression was enabled
-    bool useCompression = !settingboolget("Engine", "DisableDatabaseCompression", false);
-    LZ4_STATUS lzmaStatus = LZ4_INVALID_ARCHIVE;
-    {
-        lzmaStatus = LZ4_decompress_fileW(databasePathW.c_str(), databasePathW.c_str());
-
-        // Check return code
-        if(useCompression && lzmaStatus != LZ4_SUCCESS && lzmaStatus != LZ4_INVALID_ARCHIVE)
-        {
-            dputs(QT_TRANSLATE_NOOP("DBG", "\nInvalid database file!"));
-            return;
-        }
-    }
-
-    // Map the database file
-    FileMap<char> dbMap;
-    if(!dbMap.Map(databasePathW.c_str()))
+    // Read and decompress the file in memory without modifying it on disk
+    std::vector<char> dbData;
+    LZ4_STATUS lzmaStatus = Lz4FileMemory::ReadIntoMemory(databasePathW.c_str(), dbData);
+    if(lzmaStatus == LZ4_FAILED_OPEN_INPUT)
     {
         String error = stringformatinline(StringUtils::sprintf("{winerror@%x}", GetLastError()));
         dprintf(QT_TRANSLATE_NOOP("DBG", "\nFailed to read database file !(GetLastError() = %s)\n"), error.c_str());
         return;
     }
+    if(lzmaStatus != LZ4_SUCCESS && lzmaStatus != LZ4_INVALID_ARCHIVE)
+    {
+        dputs(QT_TRANSLATE_NOOP("DBG", "\nInvalid database file!"));
+        return;
+    }
 
     // Deserialize JSON and validate
-    JSON root = json_loadb(dbMap.Data(), dbMap.Size(), 0, 0);
-
-    // Unmap the database file
-    dbMap.Unmap();
-
-    // Restore the old, compressed file
-    if(lzmaStatus != LZ4_INVALID_ARCHIVE && useCompression)
-        LZ4_compress_fileW(databasePathW.c_str(), databasePathW.c_str());
+    JSON root = json_loadb(dbData.data(), dbData.size(), 0, 0);
+    dbData.clear();
+    dbData.shrink_to_fit();
 
     if(!root)
     {

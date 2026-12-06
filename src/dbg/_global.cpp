@@ -126,7 +126,7 @@ void* json_malloc(size_t size)
 #ifdef ENABLE_MEM_TRACE
     return emalloc(size, "json:ptr");
 #else
-    return emalloc(size);
+    return malloc(size);
 #endif
 }
 
@@ -135,7 +135,7 @@ void json_free(void* ptr)
 #ifdef ENABLE_MEM_TRACE
     return efree(ptr, "json:ptr");
 #else
-    return efree(ptr);
+    free(ptr);
 #endif
 }
 

@@ -1,7 +1,9 @@
 #pragma once
 
 #include <Windows.h>
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 enum class FileMapAccess
 {
@@ -196,28 +198,33 @@ private:
 
 struct BufferedWriter
 {
-    explicit BufferedWriter(HANDLE hFile, size_t size = 65536)
+    explicit BufferedWriter(HANDLE hFile, size_t size = 1u << 20)
         : hFile(hFile),
           mBuffer(new char[size]),
           mSize(size),
           mIndex(0)
     {
-        memset(mBuffer, 0, size);
     }
 
     bool Write(const void* buffer, size_t size)
     {
-        for(size_t i = 0; i < size; i++)
+        auto source = static_cast<const char*>(buffer);
+        while(size)
         {
-            mBuffer[mIndex++] = ((const char*)buffer)[i];
-            if(mIndex == mSize)
-            {
-                if(!flush())
-                    return false;
-                mIndex = 0;
-            }
+            if(mIndex == mSize && !flush())
+                return false;
+            const size_t chunk = std::min(size, mSize - mIndex);
+            memcpy(mBuffer + mIndex, source, chunk);
+            mIndex += chunk;
+            source += chunk;
+            size -= chunk;
         }
         return true;
+    }
+
+    bool Flush()
+    {
+        return flush();
     }
 
     ~BufferedWriter()
@@ -237,9 +244,10 @@ private:
     {
         if(!mIndex)
             return true;
-        DWORD written;
-        auto result = WriteFile(hFile, mBuffer, DWORD(mIndex), &written, nullptr);
+        DWORD written = 0;
+        const auto toWrite = DWORD(mIndex);
+        auto result = WriteFile(hFile, mBuffer, toWrite, &written, nullptr);
         mIndex = 0;
-        return !!result;
+        return result && written == toWrite;
     }
 };

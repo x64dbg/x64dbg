@@ -97,7 +97,7 @@ void AdvancedAnalysis::analyzeFunction(duint entryPoint, bool writedata)
         while(true)
         {
             node.icount++;
-            if(!mZydis.Disassemble(node.end, translateAddr(node.end)))
+            if(!mZydis.Decode(node.end, translateAddr(node.end)))
             {
                 if(writedata)
                     mEncMap[node.end - mBase] = (uint8_t)enc_byte;
@@ -176,7 +176,7 @@ void AdvancedAnalysis::linearXrefPass()
 
     for(auto addr = mBase; addr < mBase + mSize;)
     {
-        if(!mZydis.Disassemble(addr, translateAddr(addr)))
+        if(!mZydis.Decode(addr, translateAddr(addr)))
         {
             addr++;
             continue;
@@ -273,7 +273,7 @@ void AdvancedAnalysis::writeDataXrefs()
         {
             if(xref.type == XREF_DATA && xref.valid)
             {
-                if(!mZydis.Disassemble(xref.from, translateAddr(xref.from)))
+                if(!mZydis.Decode(xref.from, translateAddr(xref.from)))
                 {
                     xref.valid = false;
                     continue;

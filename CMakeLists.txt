@@ -360,6 +360,7 @@ set(dbg_SOURCES
 	"src/dbg/loop.h"
 	"src/dbg/lz4/lz4.h"
 	"src/dbg/lz4/lz4file.h"
+	"src/dbg/lz4/lz4file_memory.h"
 	"src/dbg/lz4/lz4hc.h"
 	"src/dbg/main.cpp"
 	"src/dbg/memory.cpp"

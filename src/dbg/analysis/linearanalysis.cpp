@@ -48,7 +48,7 @@ void LinearAnalysis::populateReferences()
     for(duint i = 0; i < mSize;)
     {
         auto addr = mBase + i;
-        if(mZydis.Disassemble(addr, translateAddr(addr), MAX_DISASM_BUFFER))
+        if(mZydis.Decode(addr, translateAddr(addr), MAX_DISASM_BUFFER))
         {
             auto ref = getReferenceOperand();
             if(ref)
@@ -75,7 +75,7 @@ void LinearAnalysis::analyseFunctions()
         auto end = findFunctionEnd(function.start, maxaddr);
         if(end)
         {
-            if(mZydis.Disassemble(end, translateAddr(end), MAX_DISASM_BUFFER))
+            if(mZydis.Decode(end, translateAddr(end), MAX_DISASM_BUFFER))
                 function.end = end + mZydis.Size() - 1;
             else
                 function.end = end;
@@ -86,7 +86,7 @@ void LinearAnalysis::analyseFunctions()
 duint LinearAnalysis::findFunctionEnd(duint start, duint maxaddr)
 {
     //disassemble first instruction for some heuristics
-    if(mZydis.Disassemble(start, translateAddr(start), MAX_DISASM_BUFFER))
+    if(mZydis.Decode(start, translateAddr(start), MAX_DISASM_BUFFER))
     {
         //JMP [123456] ; import
         if(mZydis.IsJump() && mZydis.OpCount() && mZydis[0].type == ZYDIS_OPERAND_TYPE_MEMORY)
@@ -98,7 +98,7 @@ duint LinearAnalysis::findFunctionEnd(duint start, duint maxaddr)
     duint jumpback = 0;
     for(duint addr = start, fardest = 0; addr < maxaddr;)
     {
-        if(mZydis.Disassemble(addr, translateAddr(addr), MAX_DISASM_BUFFER))
+        if(mZydis.Decode(addr, translateAddr(addr), MAX_DISASM_BUFFER))
         {
             if(addr + mZydis.Size() > maxaddr) //we went past the maximum allowed address
                 break;

@@ -8,6 +8,7 @@ XrefsAnalysis::XrefsAnalysis(duint base, duint size)
 {
     modbase = ModBaseFromAddr(base);
     modsize = ModSizeFromAddr(modbase);
+    modhash = ModHashFromAddr(modbase);
 }
 
 void XrefsAnalysis::Analyse()
@@ -15,9 +16,10 @@ void XrefsAnalysis::Analyse()
     dputs("Starting xref analysis...");
     auto ticks = GetTickCount();
 
+    mXrefs.reserve(mSize / 16);
     for(auto addr = mBase; addr < mBase + mSize;)
     {
-        if(!mZydis.Disassemble(addr, translateAddr(addr)))
+        if(!mZydis.Decode(addr, translateAddr(addr)))
         {
             addr++;
             continue;
@@ -27,6 +29,12 @@ void XrefsAnalysis::Analyse()
         XREF xref;
         xref.addr = 0;
         xref.from = (duint)mZydis.Address();
+        if(mZydis.IsCall())
+            xref.type = XREF_CALL;
+        else if(mZydis.IsJump() || mZydis.IsLoop())
+            xref.type = XREF_JMP;
+        else
+            xref.type = XREF_DATA;
         for(auto i = 0; i < mZydis.OpCount(); i++)
         {
             auto dest = (duint)mZydis.ResolveOpValue(i, [](ZydisRegister) -> uint64_t
@@ -49,6 +57,23 @@ void XrefsAnalysis::Analyse()
 void XrefsAnalysis::SetMarkers()
 {
     XrefDelRange(mBase, mBase + mSize - 1);
-    for(const auto & xref : mXrefs)
-        XrefAdd(xref.addr, xref.from);
+    const size_t total = mXrefs.size();
+    const size_t batch = 32768;
+    std::vector<XREF_EDGE> edges;
+    std::vector<XREFTYPE> types;
+    edges.reserve(std::min(total, batch));
+    types.reserve(std::min(total, batch));
+    for(size_t offset = 0; offset < total; offset += batch)
+    {
+        const size_t count = std::min(batch, total - offset);
+        edges.clear();
+        types.clear();
+        for(size_t i = 0; i < count; i++)
+        {
+            const auto & xref = mXrefs[offset + i];
+            edges.push_back({ xref.addr, xref.from });
+            types.push_back(xref.type);
+        }
+        XrefAddMultiTyped(modbase, modsize, modhash, edges.data(), types.data(), duint(count));
+    }
 }

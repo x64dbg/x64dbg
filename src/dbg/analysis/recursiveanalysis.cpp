@@ -64,7 +64,7 @@ void RecursiveAnalysis::SetMarkers()
         {
             auto disasmLen = [this](duint addr) -> size_t
             {
-                if(!mZydis.Disassemble(addr, translateAddr(addr)))
+                if(!mZydis.Decode(addr, translateAddr(addr)))
                     return 1;
                 return mZydis.Size();
             };
@@ -154,7 +154,7 @@ void RecursiveAnalysis::analyzeFunction(duint entryPoint)
     CFGraph graph(entryPoint);
     UintSet visited;
     std::queue<duint> queue;
-    visited.reserve(queue.size());
+    visited.reserve(1024);
     queue.push(graph.entryPoint);
     while(!queue.empty())
     {
@@ -183,7 +183,7 @@ void RecursiveAnalysis::analyzeFunction(duint entryPoint)
             }
 
             node.icount++;
-            if(!mZydis.Disassemble(node.end, translateAddr(node.end)))
+            if(!mZydis.Decode(node.end, translateAddr(node.end)))
             {
                 node.end++;
                 continue;
@@ -284,7 +284,7 @@ void RecursiveAnalysis::analyzeFunction(duint entryPoint)
         while(addr < node.end)
         {
             icount++;
-            auto size = mZydis.Disassemble(addr, translateAddr(addr)) ? mZydis.Size() : 1;
+            auto size = mZydis.Decode(addr, translateAddr(addr)) ? mZydis.Size() : 1;
             if(graph.nodes.count(addr + size))
             {
                 node.end = addr;
@@ -317,7 +317,7 @@ void RecursiveAnalysis::analyzeFunction(duint entryPoint)
         auto addr = node.start;
         while(addr <= node.end) //disassemble all instructions
         {
-            auto size = mZydis.Disassemble(addr, translateAddr(addr)) ? mZydis.Size() : 1;
+            auto size = mZydis.Decode(addr, translateAddr(addr)) ? mZydis.Size() : 1;
             if(mZydis.IsCall() && mZydis.OpCount()) //call reg / call [reg+X]
             {
                 auto & op = mZydis[0];

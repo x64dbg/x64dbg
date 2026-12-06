@@ -12,6 +12,7 @@
 #include "jobqueue.h"
 #include "threading.h"
 #include <atomic>
+#include <unordered_map>
 
 static JobQueue scriptQueue;
 
@@ -48,6 +49,8 @@ struct SCRIPTFRAME
 };
 
 static std::vector<LINEMAPENTRY> scriptLineMap;
+static std::unordered_map<String, int> scriptLabelMap;
+static std::vector<int> scriptNextExec;
 static std::vector<SCRIPTBP> scriptBpList;
 static std::vector<SCRIPTFRAME> scriptStack;
 static int scriptIp = 0;
@@ -162,11 +165,8 @@ static SCRIPTBRANCHTYPE scriptGetBranchType(const String & text)
 static int scriptLabelFind(const String & labelname)
 {
     SHARED_ACQUIRE(LockScriptLineMap);
-    int linecount = (int)scriptLineMap.size();
-    for(int i = 0; i < linecount; i++)
-        if(scriptLineMap.at(i).type == linelabel && (scriptLineMap.at(i).label == labelname))
-            return i + 1;
-    return 0;
+    auto found = scriptLabelMap.find(labelname);
+    return found == scriptLabelMap.end() ? 0 : found->second;
 }
 
 static bool isEmptyLine(SCRIPTLINETYPE type)
@@ -174,16 +174,27 @@ static bool isEmptyLine(SCRIPTLINETYPE type)
     return type == lineempty || type == linecomment || type == linelabel;
 }
 
+static void scriptBuildNextExec()
+{
+    scriptNextExec.resize(scriptLineMap.size());
+    int nextExecutable = (int)scriptLineMap.size();
+    for(size_t i = scriptLineMap.size(); i > 0; i--)
+    {
+        size_t index = i - 1;
+        if(!isEmptyLine(scriptLineMap[index].type))
+            nextExecutable = (int)index + 1;
+        scriptNextExec[index] = nextExecutable;
+    }
+}
+
 static int scriptNextIp(int fromIp) //internal step routine
 {
     SHARED_ACQUIRE(LockScriptLineMap);
-    int maxIp = (int)scriptLineMap.size(); //maximum ip
-    if(fromIp >= maxIp) //script end
+    if(fromIp < 0)
+        fromIp = 0;
+    if((size_t)fromIp >= scriptNextExec.size()) //script end
         return fromIp;
-    while((fromIp < maxIp) && isEmptyLine(scriptLineMap.at(fromIp).type)) //skip empty lines
-        fromIp++;
-    fromIp++;
-    return fromIp;
+    return scriptNextExec[(size_t)fromIp];
 }
 
 static bool scriptIsInternalCommand(const String & text, const String & cmd)
@@ -210,39 +221,29 @@ static bool scriptCreateLineMap(const char* filename, bool gui)
         return false;
     }
     auto len = filedata.length();
-    String temp;
     LINEMAPENTRY entry = {};
     scriptLineMap.clear();
-    for(size_t i = 0; i < len; i++) //make raw line map
+    scriptLabelMap.clear();
+    scriptNextExec.clear();
     {
-        if(filedata[i] == '\r' && ((i + 1) < len) && filedata[i + 1] == '\n') //windows file
-        {
-            entry = {};
-            entry.raw = StringUtils::Trim(temp);
-            temp = "";
-            i++;
-            scriptLineMap.push_back(entry);
-        }
-        else if(filedata[i] == '\n') //other file
-        {
-            entry = {};
-            entry.raw = StringUtils::Trim(temp);
-            temp = "";
-            scriptLineMap.push_back(entry);
-        }
-        else
-        {
-            temp += filedata[i];
-        }
+        size_t estimatedLines = 1;
+        for(size_t i = 0; i < len; i++)
+            if(filedata[i] == '\n')
+                estimatedLines++;
+        scriptLineMap.reserve(estimatedLines + 1);
     }
-
-    temp = StringUtils::Trim(temp);
-
-    if(temp.length())
+    size_t lineStart = 0;
+    for(size_t lineEnd = 0; lineEnd <= len; lineEnd++) //make raw line map
     {
+        if(lineEnd != len && filedata[lineEnd] != '\n')
+            continue;
+        size_t contentEnd = lineEnd;
+        if(contentEnd > lineStart && filedata[contentEnd - 1] == '\r') //windows file
+            contentEnd--;
         entry = {};
-        entry.raw = temp;
+        entry.raw = StringUtils::Trim(filedata.substr(lineStart, contentEnd - lineStart));
         scriptLineMap.push_back(entry);
+        lineStart = lineEnd + 1;
     }
 
     int linemapsize = (int)scriptLineMap.size();
@@ -313,6 +314,8 @@ static bool scriptCreateLineMap(const char* filename, bool gui)
                 sprintf_s(message, GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "Empty label detected on line %d!")), i + 1);
                 scriptError(0, message, gui);
                 scriptLineMap.clear();
+                scriptLabelMap.clear();
+                scriptNextExec.clear();
                 return false;
             }
             int foundlabel = scriptLabelFind(cur.label);
@@ -322,8 +325,11 @@ static bool scriptCreateLineMap(const char* filename, bool gui)
                 sprintf_s(message, GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "Duplicate label \"%s\" detected on lines %d and %d!")), cur.label.c_str(), foundlabel, i + 1);
                 scriptError(0, message, gui);
                 scriptLineMap.clear();
+                scriptLabelMap.clear();
+                scriptNextExec.clear();
                 return false;
             }
+            scriptLabelMap.insert({cur.label, i + 1});
         }
         else if(scriptGetBranchType(cur.raw) != scriptnobranch) //branch
         {
@@ -355,17 +361,16 @@ static bool scriptCreateLineMap(const char* filename, bool gui)
         auto & currentLine = scriptLineMap.at(i);
         if(currentLine.type == linebranch) //invalid branch label
         {
-            int labelline = scriptLabelFind(currentLine.branch.branchlabel);
-            if(!labelline) //invalid branch label
+            if(!scriptLabelFind(currentLine.branch.branchlabel)) //invalid branch label
             {
                 char message[256] = "";
                 sprintf_s(message, GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "Invalid branch label \"%s\" detected on line %d!")), currentLine.branch.branchlabel, i + 1);
                 scriptError(0, message, gui);
                 scriptLineMap.clear();
+                scriptLabelMap.clear();
+                scriptNextExec.clear();
                 return false;
             }
-            else //set the branch destination line
-                currentLine.branch.dest = scriptNextIp(labelline);
         }
     }
     // append a ret instruction at the end of the script when appropriate
@@ -403,6 +408,10 @@ static bool scriptCreateLineMap(const char* filename, bool gui)
             break;
         }
     }
+    scriptBuildNextExec();
+    for(auto & currentLine : scriptLineMap)
+        if(currentLine.type == linebranch)
+            currentLine.branch.dest = scriptNextIp(scriptLabelMap.at(currentLine.branch.branchlabel));
     return true;
 }
 
@@ -699,6 +708,8 @@ static bool scriptLoad(const char* filename, bool gui)
     scriptIpOld = 0;
     scriptBpList.clear();
     scriptStack.clear();
+    scriptLabelMap.clear();
+    scriptNextExec.clear();
     gScriptCreatedDebugSession = false;
     scriptResetInterruptState();
     if(!scriptCreateLineMap(filename, gui))
@@ -729,6 +740,8 @@ void ScriptUnloadAwait()
         ExclusiveSectionLocker<LockScriptBreakpoints> lockBreakpoints;
         GuiScriptClear();
         scriptLineMap.clear();
+        scriptLabelMap.clear();
+        scriptNextExec.clear();
         scriptBpList.clear();
         scriptStack.clear();
         scriptIp = 0;
