@@ -108,6 +108,11 @@ public:
 
     virtual ~SerializableTMap() = default;
 
+    virtual bool supportsDbOperations() const
+    {
+        return true;
+    }
+
     bool Add(const TValue & value)
     {
         bool added;
@@ -173,6 +178,7 @@ public:
 
     void DeleteWhere(TValuePred predicate)
     {
+        const bool collectValues = supportsDbOperations() && DbCallbackBatcher::IsActive();
         std::vector<TValue> erased;
         {
             EXCLUSIVE_ACQUIRE(TLock);
@@ -180,7 +186,8 @@ public:
             {
                 if(predicate(itr->second))
                 {
-                    erased.emplace_back(std::move(itr->second));
+                    if(collectValues)
+                        erased.emplace_back(std::move(itr->second));
 
                     itr = mMap.erase(itr);
                 }
