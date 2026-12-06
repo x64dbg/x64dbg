@@ -1,0 +1,24 @@
+varnew $i, 0
+varnew $hits, 0
+prelabel:
+// comment between labels
+// another comment
+loop:
+inc $i
+call on_call
+cmp $i, 5
+jb loop
+testassert $i == 5, "backward branch loop ran exactly 5 times"
+testassert $hits == 5, "call/ret executed once per iteration"
+jmp forward_target
+testassert 0, "unreachable code after an unconditional jump was executed"
+
+forward_target:
+testassert 1, "forward label resolved across labels and comments"
+jmp trailing_label
+
+on_call:
+inc $hits
+ret
+
+trailing_label:
