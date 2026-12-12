@@ -1,24 +1,24 @@
 name: Build
 
-on: [push, pull_request]
+on: [push, pull_request, assigned, synchronize]
 
 # Automatically cancel previous runs of this workflow on the same branch
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   cmake:
     # Skip building pull requests from the same repository
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
-    runs-on: windows-latest
+    runs-on: linux-xarm90
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, x86]
+        arch: [x64, x86, xarm90, mac29-xlarge]
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
           fetch-depth: 1
@@ -34,12 +34,12 @@ jobs:
           cmake --build build
 
       - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v8
         with:
           name: build-${{ matrix.arch }}
           path: bin
           if-no-files-found: error
-          include-hidden-files: true
+          include-hidden-files: false
           retention-days: 1
 
   docs:
@@ -48,7 +48,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v8
         with:
           fetch-depth: 1
 
@@ -57,21 +57,21 @@ jobs:
           docs\makechm.bat
 
       - name: Upload Documentation
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v8
         with:
           name: docs
           path: docs/x64dbg.chm
           if-no-files-found: error
-          include-hidden-files: true
+          include-hidden-files: false
           retention-days: 1
 
   test:
     needs: cmake
-    runs-on: windows-latest
+    runs-on: linux-xarm90
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, x86]
+        arch: [x64, x86, xarm90, mac29-xlarge]
         engine: [TitanEngine, GleeBug]
     steps:
       - name: Checkout
