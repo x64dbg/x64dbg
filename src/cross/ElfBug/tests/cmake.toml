@@ -1,0 +1,326 @@
+# Reference: https://build-cpp.github.io/cmkr/cmake-toml
+[cmake]
+version = "3.19"
+cmkr-include = false
+
+[project]
+name = "ElfBug_tests"
+
+[fetch-content.Catch2]
+git = "https://github.com/catchorg/Catch2"
+tag = "v3.14.0"
+shallow = true
+
+[target.ElfBug_tests]
+type = "executable"
+sources = [
+    "test_api.cpp",
+    "test_attach.cpp",
+    "test_breakpoints.cpp",
+    "test_detach.cpp",
+    "test_elf_image.cpp",
+    "test_lifecycle.cpp",
+    "test_memory_map.cpp",
+    "test_memory_map_api.cpp",
+    "test_multithread.cpp",
+    "test_procfs.cpp",
+    "test_signal_filters.cpp",
+    "test_signals.cpp",
+    "test_stepping.cpp",
+    "test_suspend.cpp",
+    "test_symbols.cpp",
+    "api_c_compat.c",
+]
+headers = [
+    "TestHarness.h",
+    "TestSupport.h",
+    "SymbolHelper.h",
+    "ApiSession.h",
+    "targets/TargetUtil.h",
+]
+link-libraries = ["ElfBug", "Catch2::Catch2WithMain"]
+compile-features = ["cxx_std_20", "c_std_11"]
+compile-definitions = ['ELFBUG_TESTS_TARGETS_DIR="${CMAKE_BINARY_DIR}/tests/targets"']
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests"
+properties.C_STANDARD = 11
+properties.C_STANDARD_REQUIRED = true
+# The per-file helper namespaces would collide if these were concatenated.
+properties.UNITY_BUILD = false
+cmake-after = """
+list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
+include(Catch)
+catch_discover_tests(ElfBug_tests)
+add_dependencies(ElfBug_tests
+    elfbug_fixture_end_immediately
+    elfbug_fixture_exit_code_42
+    elfbug_fixture_hello_elfbug
+    elfbug_fixture_run_endlessly
+    elfbug_fixture_segfault
+    elfbug_fixture_int3_target
+    elfbug_fixture_multi_threaded
+    elfbug_fixture_step_over_targets
+    elfbug_fixture_exec_target
+    elfbug_fixture_exec_peer_a
+    elfbug_fixture_exec_peer_b
+    elfbug_fixture_threads_spin
+    elfbug_fixture_exit_race
+    elfbug_fixture_signal_race
+    elfbug_fixture_clone_trap
+    elfbug_fixture_thread_storm
+    elfbug_fixture_signal_pending
+    elfbug_fixture_signal_filter
+    elfbug_fixture_signal_storm
+    elfbug_fixture_clone_relay
+    elfbug_fixture_clone_process
+    elfbug_fixture_vfork_wait
+    elfbug_fixture_vfork_signal
+    elfbug_fixture_mem_map_target
+    elfbug_fixture_mm_gap
+    elfbug_fixture_mm_data
+    elfbug_fixture_huge_text_target
+    elfbug_fixture_static_target
+    elfbug_fixture_static_pie_target
+    elfbug_fixture_symbols_target
+    elfbug_fixture_symbols_no_cet
+    elfbug_fixture_symbols_bind_now
+    elfbug_fixture_symbols_no_plt
+    elfbug_fixture_symbols_nopie
+)
+"""
+
+[template.elfbug_fixture]
+type = "executable"
+compile-options = ["-g", "-O0", "-pie"]
+link-options = ["-pie"]
+
+[target.elfbug_fixture_end_immediately]
+type = "elfbug_fixture"
+sources = ["targets/end_immediately.cpp"]
+properties.OUTPUT_NAME = "end_immediately"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_run_endlessly]
+type = "elfbug_fixture"
+sources = ["targets/run_endlessly.cpp"]
+properties.OUTPUT_NAME = "run_endlessly"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_hello_elfbug]
+type = "elfbug_fixture"
+sources = ["targets/hello_elfbug.cpp"]
+properties.OUTPUT_NAME = "hello_elfbug"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_int3_target]
+type = "elfbug_fixture"
+sources = ["targets/int3_target.cpp"]
+properties.OUTPUT_NAME = "int3_target"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_segfault]
+type = "elfbug_fixture"
+sources = ["targets/segfault.cpp"]
+properties.OUTPUT_NAME = "segfault"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_exit_code_42]
+type = "elfbug_fixture"
+sources = ["targets/exit_code_42.cpp"]
+properties.OUTPUT_NAME = "exit_code_42"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_multi_threaded]
+type = "elfbug_fixture"
+sources = ["targets/multi_threaded.cpp"]
+link-libraries = ["pthread"]
+properties.OUTPUT_NAME = "multi_threaded"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_step_over_targets]
+type = "elfbug_fixture"
+sources = ["targets/step_over_targets.cpp"]
+properties.OUTPUT_NAME = "step_over_targets"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_exec_target]
+type = "elfbug_fixture"
+sources = ["targets/exec_target.cpp"]
+properties.OUTPUT_NAME = "exec_target"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+# One source, two binaries: same addresses, different inodes.
+[target.elfbug_fixture_exec_peer_a]
+type = "elfbug_fixture"
+sources = ["targets/exec_peer.cpp"]
+properties.OUTPUT_NAME = "exec_peer_a"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_exec_peer_b]
+type = "elfbug_fixture"
+sources = ["targets/exec_peer.cpp"]
+properties.OUTPUT_NAME = "exec_peer_b"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_threads_spin]
+type = "elfbug_fixture"
+sources = ["targets/threads_spin.cpp"]
+link-libraries = ["pthread"]
+properties.OUTPUT_NAME = "threads_spin"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_exit_race]
+type = "elfbug_fixture"
+sources = ["targets/exit_race.cpp"]
+link-libraries = ["pthread"]
+properties.OUTPUT_NAME = "exit_race"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_signal_race]
+type = "elfbug_fixture"
+sources = ["targets/signal_race.cpp"]
+link-libraries = ["pthread"]
+properties.OUTPUT_NAME = "signal_race"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_clone_trap]
+type = "elfbug_fixture"
+sources = ["targets/clone_trap.cpp"]
+properties.OUTPUT_NAME = "clone_trap"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_thread_storm]
+type = "elfbug_fixture"
+sources = ["targets/thread_storm.cpp"]
+link-libraries = ["pthread"]
+properties.OUTPUT_NAME = "thread_storm"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_signal_pending]
+type = "elfbug_fixture"
+sources = ["targets/signal_pending.cpp"]
+properties.OUTPUT_NAME = "signal_pending"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_signal_filter]
+type = "elfbug_fixture"
+sources = ["targets/signal_filter.cpp"]
+link-libraries = ["pthread"]
+properties.OUTPUT_NAME = "signal_filter"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_signal_storm]
+type = "elfbug_fixture"
+sources = ["targets/signal_storm.cpp"]
+link-libraries = ["pthread"]
+properties.OUTPUT_NAME = "signal_storm"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_clone_relay]
+type = "elfbug_fixture"
+sources = ["targets/clone_relay.cpp"]
+link-libraries = ["pthread"]
+properties.OUTPUT_NAME = "clone_relay"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_clone_process]
+type = "elfbug_fixture"
+sources = ["targets/clone_process.cpp"]
+properties.OUTPUT_NAME = "clone_process"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_vfork_wait]
+type = "elfbug_fixture"
+sources = ["targets/vfork_wait.cpp"]
+properties.OUTPUT_NAME = "vfork_wait"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_vfork_signal]
+type = "elfbug_fixture"
+sources = ["targets/vfork_signal.cpp"]
+properties.OUTPUT_NAME = "vfork_signal"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_mem_map_target]
+type = "elfbug_fixture"
+sources = ["targets/mem_map_target.cpp"]
+link-libraries = ["pthread", "dl"]
+properties.OUTPUT_NAME = "mem_map_target"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_huge_text_target]
+type = "elfbug_fixture"
+sources = ["targets/huge_text_target.cpp"]
+link-options = ["-Wl,-z,max-page-size=0x200000"]
+properties.OUTPUT_NAME = "huge_text_target"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_static_target]
+type = "executable"
+sources = ["targets/static_target.c"]
+compile-options = ["-g", "-O0", "-fno-pie"]
+link-options = ["-static", "-no-pie"]
+properties.OUTPUT_NAME = "static_target"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_static_pie_target]
+type = "executable"
+sources = ["targets/static_target.c"]
+compile-options = ["-g", "-O0", "-fPIE"]
+link-options = ["-static-pie"]
+properties.OUTPUT_NAME = "static_pie_target"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_mm_gap]
+type = "shared"
+sources = ["targets/libmm_gap.cpp"]
+private-compile-options = ["-g", "-O0"]
+private-link-options = ["-Wl,-z,max-page-size=0x10000"]
+properties.OUTPUT_NAME = "mm_gap"
+properties.LIBRARY_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_mm_data]
+type = "shared"
+sources = ["targets/libmm_data.cpp"]
+private-compile-options = ["-g", "-O0"]
+private-link-options = ["-nostdlib", "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/targets/libmm_data.ld"]
+properties.OUTPUT_NAME = "mm_data"
+properties.LINK_DEPENDS = "${CMAKE_CURRENT_SOURCE_DIR}/targets/libmm_data.ld"
+properties.LIBRARY_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_symbols_target]
+type = "elfbug_fixture"
+sources = ["targets/symbols_target.cpp"]
+properties.OUTPUT_NAME = "symbols_target"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_symbols_no_cet]
+type = "executable"
+sources = ["targets/symbols_target.cpp"]
+compile-options = ["-g", "-O0", "-fPIE", "-fcf-protection=none"]
+link-options = ["-pie", "-Wl,-z,lazy"]
+properties.OUTPUT_NAME = "symbols_no_cet"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_symbols_bind_now]
+type = "executable"
+sources = ["targets/symbols_target.cpp"]
+compile-options = ["-g", "-O0", "-fPIE", "-fcf-protection=full"]
+link-options = ["-pie", "-Wl,-z,ibtplt,-z,now"]
+properties.OUTPUT_NAME = "symbols_bind_now"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_symbols_no_plt]
+type = "executable"
+sources = ["targets/symbols_target.cpp"]
+compile-options = ["-g", "-O0", "-fPIE", "-fno-plt"]
+link-options = ["-pie"]
+properties.OUTPUT_NAME = "symbols_no_plt"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
+
+[target.elfbug_fixture_symbols_nopie]
+type = "executable"
+sources = ["targets/symbols_target.cpp"]
+compile-options = ["-g", "-O0", "-fno-pie"]
+link-options = ["-no-pie"]
+properties.OUTPUT_NAME = "symbols_nopie"
+properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"

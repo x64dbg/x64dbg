@@ -10,9 +10,9 @@ extern bool bTruncateBreakpointLogs;
 #define TITANGETDRX(titantype) UE_DR0 + ((titantype >> 8) & 0xF)
 #define TITANDRXVALID(titantype) TITANGETDRX(titantype) != UE_DR7
 #define TITANSETTYPE(titantype, type) titantype &= 0xF0F, titantype |= ((type & 0xF) << 4)
-#define TITANGETTYPE(titantype) (titantype >> 4) & 0xF
+#define TITANGETTYPE(titantype) TitanHardwareBreakpointType((titantype >> 4) & 0xF)
 #define TITANSETSIZE(titantype, size) titantype &= 0xFF0, titantype |= (size & 0xF);
-#define TITANGETSIZE(titantype) titantype & 0xF
+#define TITANGETSIZE(titantype) TitanHardwareBreakpointSize(titantype & 0xF)
 
 enum BP_TYPE
 {
@@ -58,6 +58,7 @@ bool BpGetAny(BP_TYPE Type, const char* Name, BREAKPOINT* Bp);
 bool BpDelete(duint Address, BP_TYPE Type);
 bool BpDelete(const BREAKPOINT & Bp);
 bool BpEnable(duint Address, BP_TYPE Type, bool Enable);
+bool BpEnable(const BREAKPOINT & Bp, bool Enable);
 bool BpSetName(duint Address, BP_TYPE Type, const char* Name);
 bool BpSetTitanType(duint Address, BP_TYPE Type, int TitanType);
 bool BpSetBreakCondition(duint Address, BP_TYPE Type, const char* Condition);
@@ -78,7 +79,7 @@ bool BpResetHitCount(duint Address, BP_TYPE Type, uint32 newHitCount);
 void BpToBridge(const BREAKPOINT* Bp, BRIDGEBP* BridgeBp);
 void BpCacheSave(JSON Root);
 void BpCacheLoad(JSON Root, bool migrateCommandCondition);
-void BpClear();
+void BpClear(bool Terminating);
 void BpLogFileAcquire(const std::string & logFile);
 void BpLogFileRelease(const std::string & logFile);
 HANDLE BpLogFileOpen(const std::string & logFile);

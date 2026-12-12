@@ -5,6 +5,9 @@
 
 CallStackView::CallStackView(StdTable* parent) : StdIconTable(parent)
 {
+    mHighlightMode = HighlightNone;
+    mHighlightKey.clear();
+
     int charwidth = getCharWidth();
 
     addColumnAt(32 * charwidth, tr("Thread ID"), false);
@@ -16,6 +19,7 @@ CallStackView::CallStackView(StdTable* parent) : StdIconTable(parent)
     addColumnAt(50 * charwidth, tr("Comment"), false);
     setIconColumn(ColParty);
     loadColumnFromConfig("CallStack");
+    Initialize();
 
     connect(Bridge::getBridge(), SIGNAL(updateCallStack()), this, SLOT(updateCallStackSlot()));
     connect(this, SIGNAL(contextMenuSignal(QPoint)), this, SLOT(contextMenuSlot(QPoint)));
@@ -62,6 +66,21 @@ void CallStackView::setupContextMenu()
     mCommonActions->build(mMenuBuilder, CommonActions::ActionBreakpoint);
     mMenuBuilder->addSeparator();
 
+    mMenuBuilder->addAction(makeAction(tr("Highlight by Module"), SLOT(highlightByModuleSlot())), [this](QMenu*)
+    {
+        return isSelectionValid() && (getCellUserdata(getInitialSelection(), ColFrom) || getCellUserdata(getInitialSelection(), ColTo));
+    });
+    mMenuBuilder->addAction(makeAction(tr("Highlight by Symbol"), SLOT(highlightBySymbolSlot())), [this](QMenu*)
+    {
+        return isSelectionValid() && (getCellUserdata(getInitialSelection(), ColFrom) || getCellUserdata(getInitialSelection(), ColTo));
+    });
+    mMenuBuilder->addAction(makeAction(tr("Clear Highlight"), SLOT(clearHighlightSlot())), [this](QMenu*)
+    {
+        return mHighlightMode != HighlightNone;
+    });
+
+    mMenuBuilder->addSeparator();
+
     QAction* showSuspectedCallStack = makeAction(tr("Show Suspected Call Stack Frame"), SLOT(showSuspectedCallStackSlot()));
     mMenuBuilder->addAction(showSuspectedCallStack, [showSuspectedCallStack](QMenu*)
     {
@@ -96,6 +115,41 @@ void CallStackView::setupContextMenu()
     mMenuBuilder->loadFromConfig();
 }
 
+bool CallStackView::rowMatchesHighlight(duint row)
+{
+    if(mHighlightMode == HighlightNone || mHighlightKey.isEmpty())
+        return false;
+
+    if(!getCellContent(row, ColThread).isEmpty())
+        return false;
+
+    duint addr = getCellUserdata(row, ColFrom);
+    if(!addr)
+        addr = getCellUserdata(row, ColTo);
+    if(!addr)
+        return false;
+
+    if(mHighlightMode == HighlightModule)
+    {
+        char module[MAX_MODULE_SIZE] = "";
+        if(!DbgGetModuleAt(addr, module))
+            return false;
+        return mHighlightKey.compare(QString::fromUtf8(module), Qt::CaseInsensitive) == 0;
+    }
+
+    if(mHighlightMode == HighlightSymbol)
+    {
+        char label[MAX_LABEL_SIZE] = "";
+        if(DbgGetLabelAt(addr, SEG_DEFAULT, label))
+            return mHighlightKey.compare(QString::fromUtf8(label), Qt::CaseInsensitive) == 0;
+
+        QString comment = getCellContent(row, ColComment);
+        return !comment.isEmpty() && mHighlightKey.compare(comment, Qt::CaseInsensitive) == 0;
+    }
+
+    return false;
+}
+
 QString CallStackView::paintContent(QPainter* painter, duint row, duint col, int x, int y, int w, int h)
 {
     if(isSelected(row))
@@ -119,6 +173,31 @@ QString CallStackView::paintContent(QPainter* painter, duint row, duint col, int
         auto mid = h / 2.0;
         painter->drawLine(QPointF(x, y + mid), QPointF(x + w, y + mid));
     }
+
+    bool isHighlight = rowMatchesHighlight(row) && !isSelected(row);
+    if(isHighlight)
+    {
+        if(col == ColFrom || col == ColTo || col == ColAddress)
+        {
+            BPXTYPE bpxtype = DbgGetBpxTypeAt(getCellUserdata(row, col));
+            if(!(bpxtype & (bp_normal | bp_hardware)))
+            {
+                QString ret = getCellContent(row, col);
+                painter->fillRect(QRect(x, y, w, h), QBrush(ConfigColor("CallStackHighlightBackgroundColor")));
+                painter->setPen(QPen(ConfigColor("CallStackHighlightColor")));
+                painter->drawText(QRect(x + 4, y, w - 4, h), Qt::AlignVCenter | Qt::AlignLeft, ret);
+                return "";
+            }
+        }
+        else
+        {
+            QString ret = getCellContent(row, col);
+            painter->fillRect(QRect(x, y, w, h), QBrush(ConfigColor("CallStackHighlightBackgroundColor")));
+            painter->setPen(QPen(ConfigColor("CallStackHighlightColor")));
+            painter->drawText(QRect(x + 4, y, w - 4, h), Qt::AlignVCenter | Qt::AlignLeft, ret);
+            return "";
+        }
+    }
     else if(col == ColFrom || col == ColTo || col == ColAddress)
     {
         QString ret = getCellContent(row, col);
@@ -139,6 +218,19 @@ QString CallStackView::paintContent(QPainter* painter, duint row, duint col, int
         }
     }
     return StdIconTable::paintContent(painter, row, col, x, y, w, h);
+}
+
+QColor CallStackView::getCellColor(duint row, duint col)
+{
+    if(getCellContent(row, ColThread).isEmpty() && getCellUserdata(row, ColTo) && getCellUserdata(row, ColParty) == mod_user)
+        return mUserColor;
+    return StdIconTable::getCellColor(row, col);
+}
+
+void CallStackView::updateColors()
+{
+    StdIconTable::updateColors();
+    mUserColor = ConfigColor("CallStackUserColor");
 }
 
 void CallStackView::updateCallStackSlot()
@@ -199,6 +291,7 @@ void CallStackView::updateCallStackSlot()
                 setCellContent(currentRow, ColSize, "");
             setCellContent(currentRow, ColComment, callstack.entries[i].comment);
             int party = DbgFunctions()->ModGetParty(callstack.entries[i].to);
+            setCellUserdata(currentRow, ColParty, party);
             switch(party)
             {
             case mod_user:
@@ -237,15 +330,21 @@ void CallStackView::contextMenuSlot(const QPoint pos)
 void CallStackView::followAddressSlot()
 {
     QString addrText = getCellContent(getInitialSelection(), ColAddress);
-    DbgCmdExecDirect(QString("sdump " + addrText));
-    switchThread();
+    if(!addrText.isEmpty() && isSelectionValid())
+    {
+        switchThread();
+        DbgCmdExecDirect(QString("sdump " + addrText));
+    }
 }
 
 void CallStackView::followToSlot()
 {
     QString addrText = getCellContent(getInitialSelection(), ColTo);
-    DbgCmdExecDirect(QString("disasm " + addrText));
-    switchThread();
+    if(!addrText.isEmpty() && isSelectionValid())
+    {
+        switchThread();
+        DbgCmdExecDirect(QString("disasm " + addrText));
+    }
 }
 
 void CallStackView::followFromSlot()
@@ -254,9 +353,67 @@ void CallStackView::followFromSlot()
     // Double click signal is recieved by this as well, so we must check again.
     if(!addrText.isEmpty() && isSelectionValid())
     {
-        DbgCmdExecDirect(QString("disasm " + addrText));
         switchThread();
+        DbgCmdExecDirect(QString("disasm " + addrText));
     }
+}
+
+void CallStackView::highlightByModuleSlot()
+{
+    if(!isSelectionValid())
+        return;
+
+    duint addr = getCellUserdata(getInitialSelection(), ColFrom);
+    if(!addr)
+        addr = getCellUserdata(getInitialSelection(), ColTo);
+    if(!addr)
+        return;
+
+    char module[MAX_MODULE_SIZE] = "";
+    if(!DbgGetModuleAt(addr, module))
+        return;
+
+    mHighlightMode = HighlightModule;
+    mHighlightKey = module;
+    reloadData();
+}
+
+void CallStackView::highlightBySymbolSlot()
+{
+    if(!isSelectionValid())
+        return;
+
+    duint addr = getCellUserdata(getInitialSelection(), ColFrom);
+    if(!addr)
+        addr = getCellUserdata(getInitialSelection(), ColTo);
+    if(!addr)
+        return;
+
+    char label[MAX_LABEL_SIZE] = "";
+    if(DbgGetLabelAt(addr, SEG_DEFAULT, label))
+    {
+        mHighlightKey = label;
+    }
+    else
+    {
+        QString comment = getCellContent(getInitialSelection(), ColComment);
+        if(comment.isEmpty())
+            return;
+        mHighlightKey = comment;
+    }
+
+    mHighlightMode = HighlightSymbol;
+    reloadData();
+}
+
+void CallStackView::clearHighlightSlot()
+{
+    if(mHighlightMode == HighlightNone)
+        return;
+
+    mHighlightMode = HighlightNone;
+    mHighlightKey.clear();
+    reloadData();
 }
 
 void CallStackView::renameThreadSlot()
@@ -332,11 +489,9 @@ duint CallStackView::getSelectionVa()
         return 0;
 }
 
-// Switch to the new thread if it is not the current thread
+// Switch to the selected thread if needed
 void CallStackView::switchThread()
 {
-    DWORD currentThread = DbgGetThreadId();
     DWORD newThread = getCellUserdata(getInitialSelection(), ColThread);
-    if(currentThread != newThread)
-        DbgCmdExecDirect(QString("switchthread %1").arg(ToHexString(newThread)).toUtf8().constData());
+    DbgCmdExecDirect(QString("switchthread %1, quiet").arg(ToHexString(newThread)).toUtf8().constData());
 }

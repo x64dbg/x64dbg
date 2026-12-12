@@ -1,6 +1,7 @@
 #include "encodemap.h"
 #include <unordered_map>
 #include "addrinfo.h"
+#include "database_cb_batcher.h"
 #include <zydis_wrapper.h>
 
 struct ENCODEMAP : AddrInfo
@@ -78,6 +79,12 @@ struct EncodeMap : AddrInfoHashMap<LockEncodeMaps, ENCODEMAP, EncodeMapSerialize
     {
         return "encodemaps";
     }
+
+protected:
+    bool populateDbOperation(DbOperation & op, const ENCODEMAP & value) const override // Encode maps don't have database notifications
+    {
+        return false;
+    }
 };
 
 static EncodeMap encmaps;
@@ -93,8 +100,8 @@ static bool EncodeMapValidateModuleInfo(duint key, ENCODEMAP & map, duint segsiz
 
         memcpy(newData, map.data, map.size);
 
-        DecreaseReferenceCount(map.data);
-        VirtualFree(map.data, 0, MEM_RELEASE);
+        if(DecreaseReferenceCount(map.data) == 0)
+            VirtualFree(map.data, 0, MEM_RELEASE);
         encmaps.Delete(key);
 
         map.size = segsize;
@@ -215,6 +222,8 @@ duint GetEncodeTypeSize(ENCODETYPE type)
         return 16;
     case enc_ymmword:
         return 32;
+    case enc_zmmword:
+        return 64;
     case enc_real4:
         return 4;
     case enc_real8:
@@ -338,6 +347,8 @@ void EncodeMapDelSegment(duint Start)
 
 void EncodeMapDelRange(duint Start, duint End)
 {
+    if(End < Start)
+        return;
     EncodeMapSetType(Start, End - Start + 1, enc_unknown);
 }
 
@@ -348,14 +359,15 @@ void EncodeMapCacheSave(JSON Root)
 
 void EncodeMapCacheLoad(JSON Root)
 {
+    DbCallbackBatcher batcher(true);
     encmaps.CacheLoad(Root);
 }
 
-void EncodeMapClear()
+void EncodeMapClear(bool Terminating)
 {
     EXCLUSIVE_ACQUIRE(LockEncodeMaps);
     for(auto & encmap : encmaps.GetDataUnsafe())
         EncodeMapReleaseBuffer(encmap.second.data, false);
     EXCLUSIVE_RELEASE();
-    encmaps.Clear();
+    encmaps.Clear(Terminating);
 }
