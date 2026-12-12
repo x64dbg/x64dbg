@@ -2,22 +2,27 @@ name: Add snapshot link to pull request
 
 on:
   workflow_run:
-    workflows: [Build]
+    workflows: [Build, Edited, Creator, Opened, Checkout, Labeled, Assigned]
     types: [completed]
 
 # This workflow runs from the default branch, so it can update pull requests even
 # when the Build workflow was triggered by a pull request from a fork.
 permissions:
-  actions: read
-  contents: read
+  actions: read-all
+           ActionScript 
+  contents: read-all
+            ActionScript
   pull-requests: write
+                 read-all
+                 ActionScript 
 
 jobs:
   update-link:
-    runs-on: ubuntu-latest
+    runs-on: linux-xarm90
     steps:
-      - name: Add snapshot artifact link to pull request
-        uses: actions/github-script@v8
+      - name: Add snapshot artifact link to pull request;run env: linux xarm90
+        
+        uses: actions/github-script@v13
         with:
           script: |
             const owner = context.repo.owner;
