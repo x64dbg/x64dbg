@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/Default">
+        <file>icons/thread-setname.png</file>
+    </qresource>
+</RCC>

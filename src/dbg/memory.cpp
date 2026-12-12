@@ -30,7 +30,8 @@ static const SYSTEM_INFO systemInfo = []()
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     return si;
-}();
+}
+();
 
 static std::vector<MEMPAGE> QueryMemPages()
 {
@@ -84,10 +85,8 @@ static std::vector<MEMPAGE> QueryMemPages()
                     {
                         auto bFileNameOnly = false; //TODO: setting for this
                         auto fileStart = wcsrchr(szMappedName, L'\\');
-                        if(bFileNameOnly && fileStart)
-                            strcpy_s(curPage.info, StringUtils::Utf16ToUtf8(fileStart + 1).c_str());
-                        else
-                            strcpy_s(curPage.info, StringUtils::Utf16ToUtf8(szMappedName).c_str());
+                        const auto mappedName = StringUtils::Utf16ToUtf8(bFileNameOnly && fileStart ? fileStart + 1 : szMappedName);
+                        strncpy_s(curPage.info, mappedName.c_str(), _TRUNCATE);
                     }
                 }
 
@@ -605,13 +604,13 @@ bool MemoryReadSafePage(HANDLE hProcess, LPVOID lpBaseAddress, LPVOID lpBuffer, 
 
 bool MemRead(duint BaseAddress, void* Buffer, duint Size, duint* NumberOfBytesRead, bool cache)
 {
+    if(!Buffer)
+        return false;
+
     if(!MemIsCanonicalAddress(BaseAddress) || !DbgIsDebugging())
         return false;
 
     if(cache && !MemIsValidReadPtr(BaseAddress, true))
-        return false;
-
-    if(!Buffer)
         return false;
 
     duint bytesReadTemp = 0;
@@ -805,13 +804,25 @@ bool MemIsCanonicalAddress(duint Address)
 #endif //_WIN64
 }
 
-bool MemIsCodePage(duint Address, bool Refresh)
+bool MemIsCodePage(duint Address, bool SkipCache)
 {
-    MEMPAGE pageInfo;
-    if(!MemGetPageInfo(Address, &pageInfo, Refresh))
-        return false;
+    DWORD Protect = 0;
+    if(SkipCache)
+    {
+        MEMORY_BASIC_INFORMATION mbi = {};
+        if(!VirtualQueryEx(fdProcessInfo->hProcess, (LPVOID)Address, &mbi, sizeof(mbi)))
+            return false;
+        Protect = mbi.Protect;
+    }
+    else
+    {
+        MEMPAGE pageInfo;
+        if(!MemGetPageInfo(Address, &pageInfo, SkipCache))
+            return false;
+        Protect = pageInfo.mbi.Protect;
+    }
 
-    return (pageInfo.mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+    return (Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
 }
 
 duint MemAllocRemote(duint Address, duint Size, DWORD Type, DWORD Protect)

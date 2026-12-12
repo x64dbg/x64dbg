@@ -54,11 +54,38 @@ static void setBpActive(BREAKPOINT & bp, duint addrAdjust = 0)
     }
 }
 
+static BREAKPOINT* findMemoryBreakpoint(duint Address)
+{
+    auto it = breakpoints.upper_bound(BreakpointKey(BPMEMORY, ModHashFromAddr(Address)));
+    if(it == breakpoints.begin())
+        return nullptr;
+
+    // upper_bound always returns an iterator greater than the given key
+    --it;
+
+    if(it->first.first == BPMEMORY)
+    {
+        auto & bp = it->second;
+
+        duint bpStart = ModBaseFromAddr(Address) + bp.addr; // Breakpoints that are put outside modules (heap, stack, etc), use the actual address and not RVA
+        duint bpEnd = bpStart + bp.memsize;
+
+        if(Address >= bpStart && Address < bpEnd)
+            return &bp;
+    }
+
+    return nullptr;
+}
+
 BREAKPOINT* BpInfoFromAddr(BP_TYPE Type, duint Address)
 {
     //
     // NOTE: THIS DOES _NOT_ USE LOCKS
     //
+
+    if(Type == BPMEMORY)
+        return findMemoryBreakpoint(Address);
+
     std::map<BreakpointKey, BREAKPOINT>::iterator found;
     if(Type != BPDLL && Type != BPEXCEPTION)
         found = breakpoints.find(BreakpointKey(Type, ModHashFromAddr(Address)));
@@ -272,8 +299,11 @@ bool BpGet(duint Address, BP_TYPE Type, const char* Name, BREAKPOINT* Bp)
         if(Bp)
         {
             *Bp = i.second;
-            if(i.second.type != BPDLL && i.second.type != BPEXCEPTION)
-                Bp->addr += ModBaseFromAddr(Address);
+            if(i.second.type != BPDLL && i.second.type != BPEXCEPTION && !i.second.module.empty())
+            {
+                duint base = ModBaseFromName(i.second.module.c_str());
+                Bp->addr += base ? base : ModHashFromName(i.second.module.c_str());
+            }
             setBpActive(*Bp); // address adjusted
         }
 
@@ -354,7 +384,7 @@ bool BpDelete(const BREAKPOINT & Bp)
     // Extract the RVA from the breakpoint
     auto rva = Bp.addr;
     auto loadedBase = ModBaseFromName(Bp.module.c_str());
-    if(loadedBase != 0 && Bp.addr > loadedBase)
+    if(loadedBase != 0 && Bp.addr >= loadedBase)
         rva -= loadedBase;
 
     // Calculate the breakpoint key with the module hash and rva
@@ -376,12 +406,20 @@ bool BpEnable(duint Address, BP_TYPE Type, bool Enable)
     bpInfo->enabled = Enable;
 
     //Re-read oldbytes
-    if(Enable && Type == BPNORMAL)
+    if(Enable && Type == BPNORMAL && MemIsValidReadPtr(Address))
     {
         if(!MemRead(Address, &bpInfo->oldbytes, sizeof(bpInfo->oldbytes)))
             return false;
     }
     return true;
+}
+
+bool BpEnable(const BREAKPOINT & Bp, bool Enable)
+{
+    if(Bp.type == BPDLL || Bp.type == BPEXCEPTION || Bp.module.empty() || ModBaseFromName(Bp.module.c_str()))
+        return BpEnable(Bp.addr, Bp.type, Enable);
+
+    return BpEnable(ModHashFromName(Bp.module.c_str()) + Bp.addr, Bp.type, Enable);
 }
 
 bool BpSetName(duint Address, BP_TYPE Type, const char* Name)
@@ -559,9 +597,11 @@ bool BpSetSingleshoot(duint Address, BP_TYPE Type, bool singleshoot)
         {
             if(!RemoveMemoryBPX(Address, bpInfo->memsize))
                 dprintf(QT_TRANSLATE_NOOP("DBG", "Delete memory breakpoint failed (RemoveMemoryBPX): %p\n"), Address);
-            if(!SetMemoryBPXEx(Address, bpInfo->memsize, bpInfo->titantype, !singleshoot, cbMemoryBreakpoint))
+            if(!SetMemoryBPXEx(Address, bpInfo->memsize, (TitanMemoryBreakpointType)bpInfo->titantype, !singleshoot, cbMemoryBreakpoint))
                 dprintf(QT_TRANSLATE_NOOP("DBG", "Could not enable memory breakpoint %p (SetMemoryBPXEx)\n"), Address);
         }
+        break;
+    default:
         break;
     }
     return true;
@@ -985,7 +1025,7 @@ void BpCacheLoad(JSON Root, bool migrateCommandCondition)
     }
 }
 
-void BpClear()
+void BpClear(bool Terminating)
 {
     EXCLUSIVE_ACQUIRE(LockBreakpoints);
     breakpoints.clear();
