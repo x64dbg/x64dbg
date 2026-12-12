@@ -88,19 +88,18 @@ static bool readwritejitkey(const wchar_t* jit_key_value, DWORD* jit_key_vale_si
 
 bool dbggetjitauto(bool* auto_on, arch arch_in, arch* arch_out, readwritejitkey_error_t* rw_error_out)
 {
+    *auto_on = false;
+    if(rw_error_out != NULL)
+        *rw_error_out = ERROR_RW;
     wchar_t jit_entry[4] = L"";
     DWORD jit_entry_size = sizeof(jit_entry) - 1;
     readwritejitkey_error_t rw_error;
 
     if(!readwritejitkey(jit_entry, &jit_entry_size, "Auto", arch_in, arch_out, &rw_error, false))
     {
-        if(rw_error == ERROR_RW_FILE_NOT_FOUND)
-        {
-            if(rw_error_out != NULL)
-                *rw_error_out = rw_error;
-            return true;
-        }
-        return false;
+        if(rw_error_out != NULL)
+            *rw_error_out = rw_error;
+        return rw_error == ERROR_RW_FILE_NOT_FOUND;
     }
     if(_wcsicmp(jit_entry, L"1") == 0)
         *auto_on = true;
