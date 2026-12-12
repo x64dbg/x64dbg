@@ -1,7 +1,5 @@
 #pragma once
 
-#include <QRegularExpression>
-
 #include "AbstractStdTable.h"
 
 class AbstractSearchList
@@ -14,10 +12,9 @@ public:
         FilterContainsTextCaseSensitive, //unused
         FilterContainsTextCaseInsensitive,
         FilterRegexCaseSensitive,
-        FilterRegexCaseInsensitive,
+        FilterRegexCaseInsensitive
     };
 
-    virtual ~AbstractSearchList() = default;
     virtual void lock() = 0;
     virtual void unlock() = 0;
     virtual AbstractStdTable* list() const = 0;
@@ -49,24 +46,12 @@ public:
         case FilterRegexCaseSensitive:
             cs = Qt::CaseSensitive;
         case FilterRegexCaseInsensitive:
-        {
-            QRegularExpression::PatternOptions options = QRegularExpression::UseUnicodePropertiesOption;
-            if(cs == Qt::CaseInsensitive)
-                options |= QRegularExpression::CaseInsensitiveOption;
-            const QRegularExpression regex(filter, options);
-            if(!regex.isValid())
-                return false;
             for(duint i = startColumn; i < count; i++)
-                if(list()->getCellContent(row, i).contains(regex))
+                if(list()->getCellContent(row, i).contains(QRegExp(filter, cs)))
                     return true;
             break;
-        }
         default:
-#ifdef _WIN32
             __debugbreak();
-#else
-            qFatal("unreachable filter type");
-#endif
         }
         return false;
     }

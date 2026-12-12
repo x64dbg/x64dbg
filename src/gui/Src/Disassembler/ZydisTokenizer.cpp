@@ -1,8 +1,8 @@
 #include "ZydisTokenizer.h"
 #include "Configuration.h"
 #include "StringUtil.h"
-#include <Utils/CachedFontMetrics.h>
-#include <Bridge.h>
+#include "CachedFontMetrics.h"
+#include "Bridge.h"
 
 ZydisTokenizer::ZydisTokenizer(int maxModuleLength, Architecture* architecture)
     : mMaxModuleLength(maxModuleLength),
@@ -45,7 +45,6 @@ void ZydisTokenizer::UpdateColors()
     addColorName(TokenType::Uncategorized, "InstructionUncategorizedColor", "InstructionUncategorizedBackgroundColor");
     addColorName(TokenType::Address, "InstructionAddressColor", "InstructionAddressBackgroundColor"); //jump/call destinations
     addColorName(TokenType::Value, "InstructionValueColor", "InstructionValueBackgroundColor");
-    addColorName(TokenType::TraceNewValue, "TraceNewValueColor", "TraceNewValueBackgroundColor");
     //mnemonics
     addColorName(TokenType::MnemonicNormal, "InstructionMnemonicColor", "InstructionMnemonicBackgroundColor");
     addColorName(TokenType::MnemonicPushPop, "InstructionPushPopColor", "InstructionPushPopBackgroundColor");
@@ -112,22 +111,6 @@ void ZydisTokenizer::UpdateStringPool()
     addStringsToPool("xmm13 ymm13 zmm13");
     addStringsToPool("xmm14 ymm14 zmm14");
     addStringsToPool("xmm15 ymm15 zmm15");
-    addStringsToPool("xmm16 ymm16 zmm16");
-    addStringsToPool("xmm17 ymm17 zmm17");
-    addStringsToPool("xmm18 ymm18 zmm18");
-    addStringsToPool("xmm19 ymm19 zmm19");
-    addStringsToPool("xmm20 ymm20 zmm20");
-    addStringsToPool("xmm21 ymm21 zmm21");
-    addStringsToPool("xmm22 ymm22 zmm22");
-    addStringsToPool("xmm23 ymm23 zmm23");
-    addStringsToPool("xmm24 ymm24 zmm24");
-    addStringsToPool("xmm25 ymm25 zmm25");
-    addStringsToPool("xmm26 ymm26 zmm26");
-    addStringsToPool("xmm27 ymm27 zmm27");
-    addStringsToPool("xmm28 ymm28 zmm28");
-    addStringsToPool("xmm29 ymm29 zmm29");
-    addStringsToPool("xmm30 ymm30 zmm30");
-    addStringsToPool("xmm31 ymm31 zmm31");
 }
 
 bool ZydisTokenizer::Tokenize(duint addr, const unsigned char* data, int datasize, InstructionToken & instruction)
@@ -215,8 +198,8 @@ void ZydisTokenizer::TokenizeTraceRegister(const char* reg, duint oldValue, duin
     tokens.push_back(SingleToken(TokenType::GeneralRegister, ConfigBool("Disassembler", "Uppercase") ? regName.toUpper() : regName, TokenValue()));
     tokens.push_back(SingleToken(TokenType::ArgumentSpace, ": ", TokenValue()));
     tokens.push_back(SingleToken(TokenType::Value, ToHexString(oldValue), TokenValue(8, oldValue)));
-    tokens.push_back(SingleToken(TokenType::ArgumentSpace, QString::fromUtf8("\xe2\x86\x92"), TokenValue())); // Right Arrow
-    tokens.push_back(SingleToken(TokenType::TraceNewValue, ToHexString(newValue), TokenValue(8, newValue)));
+    tokens.push_back(SingleToken(TokenType::ArgumentSpace, "-> ", TokenValue()));
+    tokens.push_back(SingleToken(TokenType::Value, ToHexString(newValue), TokenValue(8, newValue)));
 }
 
 void ZydisTokenizer::TokenizeTraceMemory(duint address, duint oldValue, duint newValue, std::vector<SingleToken> & tokens)
@@ -228,8 +211,8 @@ void ZydisTokenizer::TokenizeTraceMemory(duint address, duint oldValue, duint ne
     tokens.push_back(SingleToken(TokenType::Address, ToPtrString(address), TokenValue(8, address)));
     tokens.push_back(SingleToken(TokenType::ArgumentSpace, ": ", TokenValue()));
     tokens.push_back(SingleToken(TokenType::Value, ToHexString(oldValue), TokenValue(8, oldValue)));
-    tokens.push_back(SingleToken(TokenType::ArgumentSpace, QString::fromUtf8("\xe2\x86\x92"), TokenValue())); // Right Arrow
-    tokens.push_back(SingleToken(TokenType::TraceNewValue, ToHexString(newValue), TokenValue(8, newValue)));
+    tokens.push_back(SingleToken(TokenType::ArgumentSpace, "-> ", TokenValue()));
+    tokens.push_back(SingleToken(TokenType::Value, ToHexString(newValue), TokenValue(8, newValue)));
 }
 
 void ZydisTokenizer::UpdateConfig()
@@ -242,7 +225,7 @@ void ZydisTokenizer::UpdateConfig()
     mMemorySpaces = ConfigBool("Disassembler", "MemorySpaces");
     mNoHighlightOperands = ConfigBool("Disassembler", "NoHighlightOperands");
     mNoCurrentModuleText = ConfigBool("Disassembler", "NoCurrentModuleText");
-    mValueNotation = (DisasmValueNotationType)ConfigUint("Disassembler", "0xPrefixValues");
+    m0xPrefixValues = ConfigBool("Disassembler", "0xPrefixValues");
     mMaxModuleLength = (int)ConfigUint("Disassembler", "MaxModuleSize");
     UpdateStringPool();
 }
@@ -252,7 +235,7 @@ void ZydisTokenizer::UpdateArchitecture()
     mZydis.Reset(mArchitecture->disasm64());
 }
 
-void ZydisTokenizer::SetConfig(bool bUppercase, bool bTabbedMnemonic, bool bArgumentSpaces, bool bHidePointerSizes, bool bHideNormalSegments, bool bMemorySpaces, bool bNoHighlightOperands, bool bNoCurrentModuleText, DisasmValueNotationType ValueNotation)
+void ZydisTokenizer::SetConfig(bool bUppercase, bool bTabbedMnemonic, bool bArgumentSpaces, bool bHidePointerSizes, bool bHideNormalSegments, bool bMemorySpaces, bool bNoHighlightOperands, bool bNoCurrentModuleText, bool b0xPrefixValues)
 {
     mUppercase = bUppercase;
     mTabbedMnemonic = bTabbedMnemonic;
@@ -262,7 +245,7 @@ void ZydisTokenizer::SetConfig(bool bUppercase, bool bTabbedMnemonic, bool bArgu
     mMemorySpaces = bMemorySpaces;
     mNoHighlightOperands = bNoHighlightOperands;
     mNoCurrentModuleText = bNoCurrentModuleText;
-    mValueNotation = ValueNotation;
+    m0xPrefixValues = b0xPrefixValues;
 }
 
 int ZydisTokenizer::Size() const
@@ -445,31 +428,16 @@ QString ZydisTokenizer::printValue(const TokenValue & value, bool expandModule) 
         moduleText += ".";
     QString addrText = ToHexString(addr);
     QString finalText;
-    if(bHasLabel && bHasModule)  //<module.label>
+    if(bHasLabel && bHasModule) //<module.label>
         finalText = QString("<%1%2>").arg(moduleText).arg(labelText);
-    else if(bHasModule)  //module.addr
+    else if(bHasModule) //module.addr
         finalText = QString("%1%2").arg(moduleText).arg(addrText);
-    else if(bHasLabel)  //<label>
+    else if(bHasLabel) //<label>
         finalText = QString("<%1>").arg(labelText);
+    else if(m0xPrefixValues)
+        finalText = QString("0x") + addrText;
     else
-    {
-        switch(mValueNotation)
-        {
-        case DisasmValueNotationC:
-            finalText = "0x" + addrText;
-            break;
-        case DisasmValueNotationMASM:
-            if((addrText[0] >= 'A' && addrText[0] <= 'F') || (addrText[0] >= 'a' && addrText[0] <= 'f'))
-                finalText = "0" + addrText + "h";
-            else
-                finalText = addrText + "h";
-            break;
-        default:
-            finalText = addrText;
-            break;
-        }
-    }
-
+        finalText = addrText;
     return finalText;
 }
 
@@ -625,36 +593,15 @@ bool ZydisTokenizer::tokenizeImmOperand(const ZydisDecodedOperand & op)
 bool ZydisTokenizer::tokenizeMemOperand(const ZydisDecodedOperand & op)
 {
     auto opsize = op.size / 8;
-    const char* sizeText = mZydis.MemSizeName(opsize);
 
     //memory size
-    if(sizeText)
+    if(!mHidePointerSizes)
     {
-        if(!mHidePointerSizes)
+        const char* sizeText = mZydis.MemSizeName(opsize);
+        if(sizeText)
         {
             addToken(TokenType::MemorySize, QString(sizeText) + " ptr");
             addToken(TokenType::Space, " ");
-        }
-        else
-        {
-            //ambiguous operand sizes
-            for(auto i = 0; i < mZydis.GetInstr()->info.operand_count; i += 1)
-            {
-                const auto & op_ = mZydis.GetInstr()->operands[i];
-
-                if(op_.id == op.id)
-                    continue;
-
-                if(op_.type == ZYDIS_OPERAND_TYPE_REGISTER && op_.size == op.size)
-                    continue;
-
-                if(op_.type == ZYDIS_OPERAND_TYPE_MEMORY)
-                    continue;
-
-                addToken(TokenType::MemorySize, QString(sizeText) + " ptr");
-                addToken(TokenType::Space, " ");
-                break;
-            }
         }
     }
 

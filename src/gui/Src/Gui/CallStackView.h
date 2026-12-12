@@ -13,8 +13,6 @@ public:
 
 protected:
     QString paintContent(QPainter* painter, duint row, duint col, int x, int y, int w, int h) override;
-    QColor getCellColor(duint row, duint col) override;
-    void updateColors() override;
 
 protected slots:
     void updateCallStackSlot();
@@ -26,9 +24,6 @@ protected slots:
     void followInThreadsSlot();
     void renameThreadSlot();
     void loadSymbolsForThreadSlot();
-    void highlightByModuleSlot();
-    void highlightBySymbolSlot();
-    void clearHighlightSlot();
 
 private:
     enum
@@ -42,21 +37,9 @@ private:
         ColComment
     };
 
-    enum HighlightMode
-    {
-        HighlightNone,
-        HighlightModule,
-        HighlightSymbol
-    };
-
-    HighlightMode mHighlightMode;
-    QString mHighlightKey;
-    QColor mUserColor;
-
     MenuBuilder* mMenuBuilder;
     CommonActions* mCommonActions;
     bool isSelectionValid();
-    bool isThreadHeaderSelected();
-    bool rowMatchesHighlight(duint row);
+    bool CallStackView::isThreadHeaderSelected();
     void switchThread();
 };

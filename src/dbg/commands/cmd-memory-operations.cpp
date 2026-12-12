@@ -7,28 +7,6 @@
 #include "value.h"
 #include "stringformat.h"
 #include "comment.h"
-#include <vector>
-
-static bool FillDebugMemory(duint addr, duint size, uint8_t value)
-{
-    if(size == 0)
-        return true;
-
-    constexpr duint patchTrackThreshold = 0x100;
-    const bool trackPatches = size <= patchTrackThreshold;
-
-    std::vector<uint8_t> buffer(std::min<duint>(size, PAGE_SIZE), value);
-    for(duint offset = 0; offset < size; offset += buffer.size())
-    {
-        const auto chunkSize = std::min<duint>(duint(buffer.size()), size - offset);
-        const bool ok = trackPatches
-                        ? MemPatch(addr + offset, buffer.data(), chunkSize)
-                        : MemWrite(addr + offset, buffer.data(), chunkSize);
-        if(!ok)
-            return false;
-    }
-    return true;
-}
 
 bool cbDebugAlloc(int argc, char* argv[])
 {
@@ -111,7 +89,7 @@ bool cbDebugMemset(int argc, char* argv[])
         size -= diff;
     }
     BYTE fi = value & 0xFF;
-    if(!FillDebugMemory(addr, size & 0xFFFFFFFF, fi))
+    if(!Fill((void*)addr, size & 0xFFFFFFFF, &fi))
         dputs(QT_TRANSLATE_NOOP("DBG", "Memset failed"));
     else
         dprintf(QT_TRANSLATE_NOOP("DBG", "Memory %p (size: %.8X) set to %.2X\n"), addr, DWORD(size & 0xFFFFFFFF), BYTE(value & 0xFF));
@@ -238,9 +216,6 @@ bool cbInstrMinidump(int argc, char* argv[])
     if(IsArgumentsLessThan(argc, 2))
         return false;
 
-    // TODO: allow this with all threads suspended
-    // TODO: add an option to only dump modules
-    // TODO: add to the context menu
     if(DbgIsRunning())
     {
         dputs(QT_TRANSLATE_NOOP("DBG", "Cannot dump while running..."));

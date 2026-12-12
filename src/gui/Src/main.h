@@ -27,18 +27,17 @@ struct TranslatedStringStorage
 {
     char Data[4096];
 };
-
-extern thread_local TranslatedStringStorage TLS_TranslatedString;
+extern std::map<DWORD, TranslatedStringStorage>* TLS_TranslatedStringMap;
 
 #if QT_VERSION >= QT_VERSION_CHECK(5,0,0)
 class MyEventFilter : public QAbstractNativeEventFilter
 {
-protected:
-    bool nativeEventFilter(const QByteArray & eventType, void* message, long* result) override
+public:
+    virtual bool nativeEventFilter(const QByteArray & eventType, void* message, long* result) Q_DECL_OVERRIDE
     {
         if(eventType == "windows_dispatcher_MSG")
             return DbgWinEventGlobal((MSG*)message);
-        if(eventType == "windows_generic_MSG")
+        else if(eventType == "windows_generic_MSG")
             return DbgWinEvent((MSG*)message, result);
         return false;
     }

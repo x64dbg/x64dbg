@@ -13,7 +13,7 @@ class SimpleTraceDialog : public QDialog
 
 public:
     explicit SimpleTraceDialog(QWidget* parent = nullptr);
-    ~SimpleTraceDialog() override;
+    ~SimpleTraceDialog();
     void setTraceCommand(const QString & command);
 
 private slots:

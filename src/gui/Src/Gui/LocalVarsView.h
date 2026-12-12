@@ -1,7 +1,6 @@
 #pragma once
 
 #include "StdTable.h"
-#include "Configuration.h" // DisasmValueNotationType
 
 class CPUMultiDump;
 
@@ -32,7 +31,7 @@ private:
     void setupContextMenu();
     MenuBuilder* mMenu;
 
-    DisasmValueNotationType ValueNotation;
+    bool HexPrefixValues;
     bool MemorySpaces;
 #ifdef _WIN64
     QAction* baseRegisters[16];

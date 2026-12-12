@@ -1,8 +1,9 @@
-#pragma once
+#ifndef _MODULE_H
+#define _MODULE_H
 
+#include "_global.h"
 #include "jansson/jansson_x64dbg.h" // addrinfo.h and serializablemap.h use functions defined here so can't be included
 #include <functional>
-#include <memory>
 
 #include "symbolsourcebase.h"
 
@@ -21,16 +22,16 @@
 
 struct MODSECTIONINFO
 {
-    duint addr = 0; // Virtual address
-    duint size = 0; // Virtual size
-    char name[MAX_SECTION_SIZE * 5] = {}; // Escaped section name
+    duint addr; // Virtual address
+    duint size; // Virtual size
+    char name[MAX_SECTION_SIZE * 5]; // Escaped section name
 };
 
 struct MODRELOCATIONINFO
 {
-    DWORD rva = 0; // Virtual address
-    BYTE type = 0; // Relocation type (IMAGE_REL_BASED_*)
-    WORD size = 0;
+    DWORD rva; // Virtual address
+    BYTE type; // Relocation type (IMAGE_REL_BASED_*)
+    WORD size;
 
     bool Contains(duint Address) const
     {
@@ -40,9 +41,14 @@ struct MODRELOCATIONINFO
 
 struct PdbValidationData
 {
-    GUID guid = {};
+    GUID guid;
     DWORD signature = 0;
     DWORD age = 0;
+
+    PdbValidationData()
+    {
+        memset(&guid, 0, sizeof(guid));
+    }
 };
 
 struct MODEXPORT : SymbolInfoGui
@@ -54,7 +60,7 @@ struct MODEXPORT : SymbolInfoGui
     String name;
     String undecoratedName;
 
-    void convertToGuiSymbol(duint base, SYMBOLINFO* info) const override;
+    virtual void convertToGuiSymbol(duint base, SYMBOLINFO* info) const override;
 };
 
 struct MODIMPORT : SymbolInfoGui
@@ -65,7 +71,7 @@ struct MODIMPORT : SymbolInfoGui
     String name;
     String undecoratedName;
 
-    void convertToGuiSymbol(duint base, SYMBOLINFO* info) const override;
+    virtual void convertToGuiSymbol(duint base, SYMBOLINFO* info) const override;
 };
 
 struct MODINFO
@@ -76,9 +82,9 @@ struct MODINFO
     duint entry = 0; // Entry point
     duint headerImageBase = 0; // ImageBase field in OptionalHeader
 
-    char name[MAX_MODULE_SIZE] = {}; // Module name (without extension)
-    char extension[MAX_MODULE_SIZE] = {}; // File extension (including the dot)
-    char path[MAX_PATH] = {}; // File path (in UTF8)
+    char name[MAX_MODULE_SIZE]; // Module name (without extension)
+    char extension[MAX_MODULE_SIZE]; // File extension (including the dot)
+    char path[MAX_PATH]; // File path (in UTF8)
 
     PIMAGE_NT_HEADERS headers = nullptr; // Image headers. Always use HEADER_FIELD() to access OptionalHeader values
 
@@ -110,25 +116,28 @@ struct MODINFO
     std::vector<String> pdbPaths; // Possible PDB paths (tried in order)
 
     HANDLE fileHandle = nullptr;
-    uint64_t loadedSize = 0;
+    DWORD loadedSize = 0;
     HANDLE fileMap = nullptr;
     ULONG_PTR fileMapVA = 0;
-    bool ownsFileHandle = false;
 
-    MODULEPARTY party = mod_user;  // Party. Currently used value: 0: User, 1: System
+    MODULEPARTY party;  // Party. Currently used value: 0: User, 1: System
     bool isVirtual = false;
-    bool invalidateSymbolSourceOnDestruction = true;
-    std::vector<uint8_t> mappedData;
+    Memory<unsigned char*> mappedData;
+
+    MODINFO()
+    {
+        memset(name, 0, sizeof(name));
+        memset(extension, 0, sizeof(extension));
+        memset(path, 0, sizeof(path));
+    }
 
     ~MODINFO()
     {
         unmapFile();
         unloadSymbols();
-        if(invalidateSymbolSourceOnDestruction)
-            GuiInvalidateSymbolSource(base);
+        GuiInvalidateSymbolSource(base);
     }
 
-    static std::unique_ptr<MODINFO> load(duint Base, duint Size, const char* FullPath, bool loadSymbols = true, HANDLE hFile = nullptr, bool allowRemoteMemoryFallback = true);
     bool loadSymbols(const String & pdbPath, bool forceLoad);
     void unloadSymbols();
     void unmapFile();
@@ -137,12 +146,10 @@ struct MODINFO
     duint getProcAddress(const String & name, int maxForwardDepth = 10) const;
 };
 
-NTSTATUS ModImageNtHeaders(duint base, uint64_t size, PIMAGE_NT_HEADERS* outHeaders);
-ULONG64 ModRvaToOffset(ULONG64 base, PIMAGE_NT_HEADERS ntHeaders, uint64_t loadedSize, ULONG64 rva);
-bool ModOffsetToRva(PIMAGE_NT_HEADERS ntHeaders, uint64_t loadedSize, ULONG64 offset, ULONG64* rva);
-bool ModLoad(duint Base, duint Size, const char* FullPath, bool loadSymbols = true, HANDLE hFile = nullptr);
+ULONG64 ModRvaToOffset(ULONG64 base, PIMAGE_NT_HEADERS ntHeaders, ULONG64 rva);
+bool ModLoad(duint Base, duint Size, const char* FullPath, bool loadSymbols = true);
 bool ModUnload(duint Base);
-void ModClear();
+void ModClear(bool updateGui = true);
 MODINFO* ModInfoFromAddr(duint Address);
 bool ModNameFromAddr(duint Address, char* Name, bool Extension);
 duint ModBaseFromAddr(duint Address);
@@ -170,8 +177,9 @@ MODULEPARTY ModGetParty(duint Address);
 void ModSetParty(duint Address, MODULEPARTY Party);
 void ModCacheSave(JSON root);
 void ModCacheLoad(JSON root);
-void ModCacheClear(bool Terminating);
+void ModCacheClear();
 bool ModRelocationsFromAddr(duint Address, std::vector<MODRELOCATIONINFO> & Relocations);
 bool ModRelocationAtAddr(duint Address, MODRELOCATIONINFO* Relocation);
 bool ModRelocationsInRange(duint Address, duint Size, std::vector<MODRELOCATIONINFO> & Relocations);
-duint ModFunctionEntryGuessFromAddr(duint Address);
+
+#endif // _MODULE_H

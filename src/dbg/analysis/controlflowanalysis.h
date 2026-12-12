@@ -5,12 +5,12 @@
 #include "analysis.h"
 #include "addrinfo.h"
 #include <functional>
-#include <unordered_set>
 
 class ControlFlowAnalysis : public Analysis
 {
 public:
-    ControlFlowAnalysis(duint base, duint size, bool exceptionDirectory);
+    explicit ControlFlowAnalysis(duint base, duint size, bool exceptionDirectory);
+    ~ControlFlowAnalysis();
     void Analyse() override;
     void SetMarkers() override;
 
@@ -45,7 +45,9 @@ private:
 
     typedef std::unordered_set<duint> UintSet;
 
-    duint mModuleBase = 0;
+    duint mModuleBase;
+    duint mFunctionInfoSize;
+    void* mFunctionInfoData;
 
     UintSet mBlockStarts;
     UintSet mFunctionStarts;
@@ -67,7 +69,7 @@ private:
     duint getReferenceOperand() const;
 
 #ifdef _WIN64
-    std::vector<RUNTIME_FUNCTION> mRuntimeFunctions;
+    void enumerateFunctionRuntimeEntries64(const std::function<bool(PRUNTIME_FUNCTION)> & Callback) const;
 #endif // _WIN64
 };
 

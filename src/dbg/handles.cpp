@@ -75,7 +75,7 @@ bool HandlesEnum(std::vector<HANDLEINFO> & handles)
         info.GrantedAccess = handle.GrantedAccess;
         auto typeNameItr = HandleTypeNames.find(handle.ObjectTypeIndex);
         if(typeNameItr != HandleTypeNames.end())
-            HandleTypeCache.emplace((HANDLE)(duint)handle.HandleValue, typeNameItr->second);
+            HandleTypeCache.emplace((HANDLE)handle.HandleValue, typeNameItr->second);
         handles.push_back(info);
     }
     return true;
@@ -163,15 +163,36 @@ bool HandlesGetName(HANDLE remoteHandle, String & name, String & typeName)
         }
         else if(strcmp(typeName.c_str(), "Thread") == 0)
         {
-            auto TID = GetThreadId(hLocalHandle);
-            auto PID = GetProcessIdOfThread(hLocalHandle);
+            auto getTidPid = [](HANDLE hThread, DWORD & TID, DWORD & PID)
+            {
+                static auto pGetThreadId = (DWORD(__stdcall*)(HANDLE))GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadId");
+                static auto pGetProcessIdOfThread = (DWORD(__stdcall*)(HANDLE))GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetProcessIdOfThread");
+                if(pGetThreadId != NULL && pGetProcessIdOfThread != NULL) //Vista or Server 2003 only
+                {
+                    TID = pGetThreadId(hThread);
+                    PID = pGetProcessIdOfThread(hThread);
+                }
+                else //Windows XP
+                {
+                    THREAD_BASIC_INFORMATION threadInfo;
+                    ULONG threadInfoSize = 0;
+                    NTSTATUS isok = NtQueryInformationThread(hThread, ThreadBasicInformation, &threadInfo, sizeof(threadInfo), &threadInfoSize);
+                    if(NT_SUCCESS(isok))
+                    {
+                        TID = (DWORD)(duint)threadInfo.ClientId.UniqueThread;
+                        PID = (DWORD)(duint)threadInfo.ClientId.UniqueProcess;
+                    }
+                }
+            };
+
+            DWORD TID, PID;
+            getTidPid(hLocalHandle, TID, PID);
             if(TID == 0 || PID == 0) //The first time could fail because the process didn't specify query permissions.
             {
                 HANDLE hLocalQueryHandle;
                 if(DuplicateHandle(hProcess, remoteHandle, GetCurrentProcess(), &hLocalQueryHandle, THREAD_QUERY_INFORMATION, FALSE, 0))
                 {
-                    TID = GetThreadId(hLocalQueryHandle);
-                    PID = GetProcessIdOfThread(hLocalQueryHandle);
+                    getTidPid(hLocalQueryHandle, TID, PID);
                     CloseHandle(hLocalQueryHandle);
                 }
             }
@@ -278,7 +299,7 @@ static WINDOW_INFO getWindowInfo(HWND hWnd)
         limitedbuffer[255] = 0;
     }
     auto UTF8WindowTitle = StringUtils::Utf16ToUtf8(limitedbuffer);
-    memcpy(info.windowTitle, UTF8WindowTitle.c_str(), std::min(UTF8WindowTitle.size(), sizeof(info.windowTitle) - 1)); //Copy window title with repect to buffer size constraints
+    memcpy(info.windowTitle, UTF8WindowTitle.c_str(), std::min(UTF8WindowTitle.size(), sizeof(info.windowTitle))); //Copy window title with repect to buffer size constraints
     GetClassNameW(hWnd, limitedbuffer, 256);
     if(limitedbuffer[255] != 0) //Window class too long. Add "..." to the end of buffer.
     {
@@ -289,7 +310,7 @@ static WINDOW_INFO getWindowInfo(HWND hWnd)
         limitedbuffer[255] = 0;
     }
     UTF8WindowTitle = StringUtils::Utf16ToUtf8(limitedbuffer);
-    memcpy(info.windowClass, UTF8WindowTitle.c_str(), std::min(UTF8WindowTitle.size(), sizeof(info.windowClass) - 1)); //Copy window class with repect to buffer size constraints
+    memcpy(info.windowClass, UTF8WindowTitle.c_str(), std::min(UTF8WindowTitle.size(), sizeof(info.windowClass))); //Copy window class with repect to buffer size constraints
     return info;
 }
 

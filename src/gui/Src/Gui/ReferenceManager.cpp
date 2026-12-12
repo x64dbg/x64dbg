@@ -41,7 +41,6 @@ void ReferenceManager::newReferenceView(QString name)
     if(mCurrentReferenceView) //disconnect previous reference view
         mCurrentReferenceView->disconnectBridge();
     mCurrentReferenceView = new ReferenceView(false, this);
-    mCurrentReferenceView->setAccessibleName(name);
     mCurrentReferenceView->connectBridge();
     connect(mCurrentReferenceView, SIGNAL(showCpu()), this, SIGNAL(showCpu()));
     insertTab(0, mCurrentReferenceView, name);

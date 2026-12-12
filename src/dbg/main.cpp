@@ -7,7 +7,7 @@
 #include "debugger.h"
 #include "threading.h"
 
-BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
+extern "C" DLL_EXPORT BOOL APIENTRY DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
 {
     switch(fdwReason)
     {
@@ -32,8 +32,10 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
         }
     }
 
-    default:
-        break;
+    case DLL_THREAD_ATTACH:
+    {
+
+    }
     }
     return TRUE;
 }

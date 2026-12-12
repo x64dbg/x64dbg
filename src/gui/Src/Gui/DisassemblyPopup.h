@@ -1,9 +1,10 @@
 #pragma once
 
 #include <QFrame>
-#include <Imports.h>
-#include <Disassembler/QZydis.h>
-#include <BasicView/AbstractTableView.h>
+#include "Imports.h"
+#include "QZydis.h"
+#include "AbstractTableView.h"
+#include "StdSearchListView.h"
 
 class CachedFontMetrics;
 

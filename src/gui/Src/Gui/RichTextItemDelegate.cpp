@@ -5,8 +5,9 @@
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
 
-RichTextItemDelegate::RichTextItemDelegate(QObject* parent)
-    : QStyledItemDelegate(parent)
+RichTextItemDelegate::RichTextItemDelegate(QColor* textColor, QObject* parent)
+    : QStyledItemDelegate(parent),
+      mTextColor(textColor)
 {
 }
 
@@ -32,16 +33,7 @@ void RichTextItemDelegate::paint(QPainter* painter, const QStyleOptionViewItem &
 
     QTextDocument doc;
     doc.setDefaultTextOption(textOption);
-    QString textColor;
-    if(option.state & QStyle::State_Selected)
-    {
-        textColor = option.palette.highlightedText().color().name();
-    }
-    else
-    {
-        textColor = option.palette.text().color().name();
-    }
-    doc.setHtml(QString("<font color=\"%1\">%2</font>").arg(textColor, option.text));
+    doc.setHtml(QString("<font color=\"%1\">%2</font>").arg(mTextColor->name(), option.text));
     doc.setDefaultFont(option.font);
     doc.setDocumentMargin(0);
     doc.setTextWidth(option.rect.width());

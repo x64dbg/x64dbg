@@ -1,13 +1,13 @@
 #include "msgqueue.h"
 
 // Allocate a message stack
-MESSAGE_QUEUE* MsgAllocQueue()
+MESSAGE_STACK* MsgAllocStack()
 {
-    return new MESSAGE_QUEUE();
+    return new MESSAGE_STACK();
 }
 
 // Free a message stack
-void MsgFreeQueue(MESSAGE_QUEUE* Stack)
+void MsgFreeStack(MESSAGE_STACK* Stack)
 {
     ASSERT_NONNULL(Stack);
 
@@ -26,7 +26,7 @@ void MsgFreeQueue(MESSAGE_QUEUE* Stack)
 }
 
 // Add a message to the stack
-bool MsgSend(MESSAGE_QUEUE* Stack, int Msg, duint Param1, duint Param2)
+bool MsgSend(MESSAGE_STACK* Stack, int Msg, duint Param1, duint Param2)
 {
     if(Stack->Destroy)
         return false;
@@ -37,28 +37,28 @@ bool MsgSend(MESSAGE_QUEUE* Stack, int Msg, duint Param1, duint Param2)
     newMessage.param2 = Param2;
 
     // Asynchronous send
-    Stack->msgs.enqueue(newMessage);
+    asend(Stack->msgs, newMessage);
     return true;
 }
 
 // Get a message from the stack (will return false when there are no messages)
-bool MsgGet(MESSAGE_QUEUE* Stack, MESSAGE* Msg)
+bool MsgGet(MESSAGE_STACK* Stack, MESSAGE* Msg)
 {
     if(Stack->Destroy)
         return false;
 
     // Don't increment the wait count because this does not wait
-    return Stack->msgs.try_dequeue(*Msg);
+    return try_receive(Stack->msgs, *Msg);
 }
 
 // Wait for a message on the specified stack
-void MsgWait(MESSAGE_QUEUE* Stack, MESSAGE* Msg)
+void MsgWait(MESSAGE_STACK* Stack, MESSAGE* Msg)
 {
     if(Stack->Destroy)
         return;
 
     // Increment/decrement wait count
     InterlockedIncrement((volatile long*)&Stack->WaitingCalls);
-    Stack->msgs.wait_dequeue(*Msg);
+    *Msg = Stack->msgs.dequeue();
     InterlockedDecrement((volatile long*)&Stack->WaitingCalls);
 }

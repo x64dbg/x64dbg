@@ -139,22 +139,20 @@ struct TraceState
     {
         delete cmdCondition;
         cmdCondition = nullptr;
-        // An empty expression means the command condition defaults to the break
-        // condition. The trace condition is not initialized yet at this point
-        // (TraceSetCommand executes before the trace is started), so the break
-        // condition evaluated during the trace is used in EvaluateCmd instead.
-        cmdConditionDefault = expression.empty();
         if(text.empty())
             return true;
-        cmdCondition = new TextCondition(cmdConditionDefault ? "1" : expression, text);
+        if(expression.empty())
+        {
+            cmdCondition = new TextCondition(traceCondition->condition.GetExpression(), text);
+        }
+        else
+            cmdCondition = new TextCondition(expression, text);
         return cmdCondition->condition.IsValidExpression();
     }
 
     char EvaluateCmd(char defaultValue) const
     {
-        if(cmdCondition == nullptr || cmdConditionDefault)
-            return defaultValue;
-        return cmdCondition->Evaluate();
+        return cmdCondition ? cmdCondition->Evaluate() : defaultValue;
     }
 
     const String & CmdText() const
@@ -177,16 +175,6 @@ struct TraceState
         forceBreakTrace = true;
     }
 
-    void SetPartyFilter(int party)
-    {
-        partyFilter = party;
-    }
-
-    int GetPartyFilter() const
-    {
-        return partyFilter;
-    }
-
     void Clear()
     {
         delete traceCondition;
@@ -195,24 +183,20 @@ struct TraceState
         logCondition = nullptr;
         delete cmdCondition;
         cmdCondition = nullptr;
-        cmdConditionDefault = false;
         logFile.clear();
         delete logWriter;
         logWriter = nullptr;
         writeUtf16 = false;
         forceBreakTrace = false;
-        partyFilter = -1;
     }
 
 private:
     TraceCondition* traceCondition = nullptr;
     TextCondition* logCondition = nullptr;
     TextCondition* cmdCondition = nullptr;
-    bool cmdConditionDefault = false;
     String emptyString;
     WString logFile;
     BufferedWriter* logWriter = nullptr;
     bool writeUtf16 = false;
     bool forceBreakTrace = false;
-    int partyFilter = -1;  // -1 = none, mod_user = 0, mod_system = 1
 };

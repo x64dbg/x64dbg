@@ -28,7 +28,7 @@ CustomizeMenuDialog::CustomizeMenuDialog(QWidget* parent) :
         else // Invalid or unsupported type. Continue
             continue;
         // Get localized string for the name of individual views
-        if(id == "CPUDisassemblyV2")
+        if(id == "CPUDisassembly")
             viewName = tr("Disassembler");
         else if(id == "CPUDump")
             viewName = tr("Dump");

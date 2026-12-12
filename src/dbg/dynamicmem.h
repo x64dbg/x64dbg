@@ -1,11 +1,8 @@
 #pragma once
 
-#include <type_traits>
-
 template<typename T>
 class Memory
 {
-    static_assert(std::is_pointer<T>::value, "Memory template parameter must be a pointer type");
 public:
     //
     // This class guarantees that the returned allocated memory
@@ -49,8 +46,7 @@ public:
         m_Reason = Reason;
 #endif //ENABLE_MEM_TRACE
 
-        memset(m_Ptr, 0, m_Size);
-        return m_Ptr;
+        return (T)memset(m_Ptr, 0, m_Size);
     }
 
     size_t size() const

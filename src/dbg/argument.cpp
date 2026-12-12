@@ -2,42 +2,51 @@
 #include "module.h"
 #include "memory.h"
 #include "threading.h"
-#include "database_cb_batcher.h"
 
-struct ArgumentSerializer : RangeInfoSerializer<ARGUMENTSINFO>
+struct ArgumentSerializer : JSONWrapper<ARGUMENTSINFO>
 {
     bool Save(const ARGUMENTSINFO & value) override
     {
-        RangeInfoSerializer::Save(value);
+        setString("module", value.mod());
+        setHex("start", value.start);
+        setHex("end", value.end);
         setHex("icount", value.instructioncount);
+        setBool("manual", value.manual);
         return true;
     }
 
     bool Load(ARGUMENTSINFO & value) override
     {
-        if(!getBool("manual", value.manual) || !RangeInfoSerializer::Load(value))
+        std::string mod;
+        if(!getString("module", mod))
             return false;
-        return getHex("icount", value.instructioncount);
+        value.modhash = ModHashFromName(mod.c_str());
+        return getHex("start", value.start) &&
+               getHex("end", value.end) &&
+               getBool("manual", value.manual) &&
+               getHex("icount", value.instructioncount) &&
+               value.end >= value.start;
     }
 };
 
-struct Arguments : RangeInfoMap<LockArguments, ARGUMENTSINFO, ArgumentSerializer>
+struct Arguments : SerializableModuleRangeMap<LockArguments, ARGUMENTSINFO, ArgumentSerializer>
 {
+    void AdjustValue(ARGUMENTSINFO & value) const override
+    {
+        auto base = ModBaseFromName(value.mod().c_str());
+        value.start += base;
+        value.end += base;
+    }
+
 protected:
     const char* jsonKey() const override
     {
         return "arguments";
     }
 
-    bool populateDbOperation(DbOperation & op, const ARGUMENTSINFO & value) const override
+    ModuleRange makeKey(const ARGUMENTSINFO & value) const override
     {
-        op.itemType = DbItemTypeArgument;
-        op.manual = value.manual;
-        op.modhash = value.modhash;
-        op.address = value.start;
-        op.argument.end = value.end;
-        op.argument.icount = value.instructioncount;
-        return true;
+        return ModuleRange(value.modhash, Range(value.start, value.end));
     }
 };
 
@@ -45,10 +54,25 @@ static Arguments arguments;
 
 bool ArgumentAdd(duint Start, duint End, bool Manual, duint InstructionCount)
 {
-    ARGUMENTSINFO argument;
-    if(!arguments.PrepareValue(argument, Start, End, Manual) || ArgumentOverlaps(Start, End))
+    // Make sure memory is readable
+    if(!MemIsValidReadPtr(Start))
         return false;
 
+    // Fail if boundary exceeds module size
+    auto moduleBase = ModBaseFromAddr(Start);
+
+    if(moduleBase != ModBaseFromAddr(End))
+        return false;
+
+    // Fail if 'Start' and 'End' are incompatible
+    if(Start > End || ArgumentOverlaps(Start, End))
+        return false;
+
+    ARGUMENTSINFO argument;
+    argument.modhash = ModHashFromAddr(moduleBase);
+    argument.start = Start - moduleBase;
+    argument.end = End - moduleBase;
+    argument.manual = Manual;
     argument.instructioncount = InstructionCount;
 
     return arguments.Add(argument);
@@ -88,7 +112,7 @@ void ArgumentDelRange(duint Start, duint End, bool DeleteManual)
     // 0x00000000 - 0xFFFFFFFF
     if(Start == 0 && End == ~0)
     {
-        ArgumentClear(false);
+        ArgumentClear();
     }
     else
     {
@@ -101,8 +125,6 @@ void ArgumentDelRange(duint Start, duint End, bool DeleteManual)
         // Convert these to a relative offset
         Start -= moduleBase;
         End -= moduleBase;
-
-        DbCallbackBatcher batcher;
 
         arguments.DeleteWhere([ = ](const ARGUMENTSINFO & value)
         {
@@ -120,14 +142,12 @@ void ArgumentCacheSave(JSON Root)
 
 void ArgumentCacheLoad(JSON Root)
 {
-    DbCallbackBatcher batcher(true);
     arguments.CacheLoad(Root);
 }
 
-void ArgumentClear(bool Terminating)
+void ArgumentClear()
 {
-    DbCallbackBatcher batcher;
-    arguments.Clear(Terminating);
+    arguments.Clear();
 }
 
 void ArgumentGetList(std::vector<ARGUMENTSINFO> & list)

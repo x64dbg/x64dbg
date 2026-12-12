@@ -39,7 +39,7 @@ TraceWidget::TraceWidget(Architecture* architecture, const QString & fileName, Q
         mMemoryPage = nullptr;
         mDump = nullptr;
         mStack = nullptr;
-        mLoadDump = new QPushButton(DIcon("dump"), tr("Load dump"), this);
+        mLoadDump = new QPushButton(tr("Load dump"), this);
         connect(mLoadDump, SIGNAL(clicked()), this, SLOT(loadDump()));
     }
     mXrefDlg = nullptr;
@@ -47,15 +47,29 @@ TraceWidget::TraceWidget(Architecture* architecture, const QString & fileName, Q
     //disasm
     ui->mTopLeftUpperRightFrameLayout->addWidget(mTraceBrowser);
     //registers
-    mGeneralRegs->setFrameShape(QFrame::NoFrame);
+    mGeneralRegs->setFixedWidth(1000);
     mGeneralRegs->ShowFPU(true);
 
+    QScrollArea* upperScrollArea = new QScrollArea(this);
+    upperScrollArea->setFrameShape(QFrame::NoFrame);
+    upperScrollArea->setWidget(mGeneralRegs);
+    upperScrollArea->setWidgetResizable(true);
+
+    //upperScrollArea->horizontalScrollBar()->setStyleSheet(ConfigHScrollBarStyle());
+    //upperScrollArea->verticalScrollBar()->setStyleSheet(ConfigVScrollBarStyle());
+
+    QPushButton* button_changeview = new QPushButton("", this);
+    button_changeview->setStyleSheet("Text-align:left;padding: 4px;padding-left: 10px;");
+    connect(button_changeview, SIGNAL(clicked()), mGeneralRegs, SLOT(onChangeFPUViewAction()));
     connect(mTraceBrowser, SIGNAL(selectionChanged(TRACEINDEX)), this, SLOT(traceSelectionChanged(TRACEINDEX)));
     connect(mTraceBrowser, SIGNAL(displayLogWidget()), this, SLOT(displayLogWidgetSlot()));
     connect(mTraceFile, SIGNAL(parseFinished()), this, SLOT(parseFinishedSlot()));
     connect(mTraceBrowser, SIGNAL(closeFile()), this, SLOT(closeFileSlot()));
 
-    ui->mTopRightUpperFrameLayout->addWidget(mGeneralRegs);
+    mGeneralRegs->SetChangeButton(button_changeview);
+
+    ui->mTopRightUpperFrameLayout->addWidget(button_changeview);
+    ui->mTopRightUpperFrameLayout->addWidget(upperScrollArea);
     ui->mTopHSplitter->setCollapsible(1, true); // allow collapsing the RegisterView
 
     //info
@@ -83,7 +97,7 @@ TraceWidget::TraceWidget(Architecture* architecture, const QString & fileName, Q
     ui->mTopLeftVSplitter->setSizes(QList<int>({1000, 1}));
 
     mTraceBrowser->setAccessibleName(tr("Disassembly"));
-    mGeneralRegs->setAccessibleName(tr("Registers"));
+    upperScrollArea->setAccessibleName(tr("Registers"));
     if(mDump != nullptr)
     {
         mDump->setAccessibleName(tr("Dump"));
@@ -106,19 +120,12 @@ TraceWidget::~TraceWidget()
 void TraceWidget::traceSelectionChanged(TRACEINDEX selection)
 {
     REGDUMP registers;
-    REGDUMP previousRegisters;
-    const REGDUMP* previousRegistersPtr = nullptr;
     if(mTraceFile != nullptr)
     {
         if(selection < mTraceFile->Length())
         {
             // update registers view
             registers = mTraceFile->Registers(selection);
-            if(selection > 0)
-            {
-                previousRegisters = mTraceFile->Registers(selection - 1);
-                previousRegistersPtr = &previousRegisters;
-            }
             mInfo->update(selection, mTraceFile, registers);
             // update dump view
             if(mDump != nullptr)
@@ -134,7 +141,7 @@ void TraceWidget::traceSelectionChanged(TRACEINDEX selection)
     }
     else
         memset(&registers, 0, sizeof(registers));
-    mGeneralRegs->setRegisters(&registers, previousRegistersPtr);
+    mGeneralRegs->setRegisters(&registers);
 }
 
 void TraceWidget::xrefSlot(duint addr)

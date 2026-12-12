@@ -5,9 +5,9 @@ using namespace Types;
 
 #include "btparser/btparser/lexer.h"
 
-int LoadModel(const std::string & owner, Model & model);
+void LoadModel(const std::string & owner, Model & model);
 
-bool ParseTypes(const std::string & parse, const std::string & owner, int & errorCount)
+bool ParseTypes(const std::string & parse, const std::string & owner)
 {
     Lexer lexer;
     lexer.SetInputData(parse);
@@ -45,7 +45,6 @@ bool ParseTypes(const std::string & parse, const std::string & owner, int & erro
 
     auto errLine = [&]()
     {
-        errorCount++;
         dprintf("[line %d:%d] ", curToken().CurLine, curToken().LineIndex);
     };
     auto eatSemic = [&]()
@@ -137,7 +136,7 @@ bool ParseTypes(const std::string & parse, const std::string & owner, int & erro
                         dputs("expected number token");
                         return false;
                     }
-                    m.arraySize = int(memToks[i + 1].NumberVal);
+                    m.arrsize = int(memToks[i + 1].NumberVal);
                     if(i + 2 >= memToks.size())
                     {
                         errLine();
@@ -191,7 +190,7 @@ bool ParseTypes(const std::string & parse, const std::string & owner, int & erro
         if(isToken(Lexer::tok_struct) || isToken(Lexer::tok_union))
         {
             StructUnion su;
-            su.isUnion = isToken(Lexer::tok_union);
+            su.isunion = isToken(Lexer::tok_union);
             index++;
             if(isTokenList({ Lexer::tok_identifier, Lexer::tok_bropen }))
             {
@@ -202,7 +201,7 @@ bool ParseTypes(const std::string & parse, const std::string & owner, int & erro
                     if(isToken(Lexer::tok_eof))
                     {
                         errLine();
-                        dprintf("unexpected eof in %s\n", su.isUnion ? "union" : "struct");
+                        dprintf("unexpected eof in %s\n", su.isunion ? "union" : "struct");
                         return false;
                     }
                     if(isToken(Lexer::tok_bropen))
@@ -252,6 +251,7 @@ bool ParseTypes(const std::string & parse, const std::string & owner, int & erro
         }
     }
 
-    errorCount = LoadModel(owner, model);
-    return errorCount == 0;
+    LoadModel(owner, model);
+
+    return true;
 }

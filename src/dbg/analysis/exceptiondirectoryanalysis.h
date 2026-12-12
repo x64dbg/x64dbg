@@ -7,16 +7,19 @@
 class ExceptionDirectoryAnalysis : public Analysis
 {
 public:
-    ExceptionDirectoryAnalysis(duint base, duint size);
+    explicit ExceptionDirectoryAnalysis(duint base, duint size);
+    ~ExceptionDirectoryAnalysis();
     void Analyse() override;
     void SetMarkers() override;
 
 private:
-    duint mModuleBase = 0;
+    duint mModuleBase;
+    duint mFunctionInfoSize;
+    void* mFunctionInfoData;
     std::vector<std::pair<duint, duint>> mFunctions;
 
 #ifdef _WIN64
-    std::vector<RUNTIME_FUNCTION> mRuntimeFunctions;
+    void EnumerateFunctionRuntimeEntries64(const std::function<bool(PRUNTIME_FUNCTION)> & Callback) const;
 #endif // _WIN64
 };
 

@@ -1,5 +1,5 @@
-#include "SelectFields.h"
-#include "ui_SelectFields.h"
+#include "selectfields.h"
+#include "ui_selectfields.h"
 
 SelectFields::SelectFields(QWidget* parent) :
     QDialog(parent),

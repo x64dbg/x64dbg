@@ -8,12 +8,16 @@ class FunctionPass : public AnalysisPass
 {
 public:
     FunctionPass(duint VirtualStart, duint VirtualEnd, BBlockArray & MainBlocks);
+    virtual ~FunctionPass();
 
-    const char* GetName() override;
-    bool Analyse() override;
+    virtual const char* GetName() override;
+    virtual bool Analyse() override;
 
 private:
-    duint mModuleStart = 0;
+    duint m_ModuleStart;
+
+    PVOID m_FunctionInfo;
+    ULONG m_FunctionInfoSize;
 
     void AnalysisWorker(duint Start, duint End, std::vector<FunctionDef>* Blocks);
     void FindFunctionWorkerPrepass(duint Start, duint End, std::vector<FunctionDef>* Blocks);
@@ -23,6 +27,6 @@ private:
     bool ResolveFunctionEnd(FunctionDef* Function, BasicBlock* LastBlock);
 
 #ifdef _WIN64
-    std::vector<RUNTIME_FUNCTION> mRuntimeFunctions;
+    void EnumerateFunctionRuntimeEntries64(const std::function<bool(PRUNTIME_FUNCTION)> & Callback);
 #endif // _WIN64
 };

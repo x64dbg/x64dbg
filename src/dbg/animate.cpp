@@ -8,7 +8,7 @@ HANDLE hAnimateThread = nullptr;
 
 static DWORD WINAPI animateThread(void* arg1)
 {
-    auto ignoreError = settingboolget("Misc", "AnimateIgnoreError", false);
+    auto ignoreError = settingboolget("Misc", "AnimateIgnoreError");
     while(animate_command[0] != 0)
     {
         auto beforeTime = GetTickCount();

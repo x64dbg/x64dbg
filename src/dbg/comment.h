@@ -16,7 +16,7 @@ void CommentDelRange(duint Start, duint End, bool Manual);
 void CommentCacheSave(JSON Root);
 void CommentCacheLoad(JSON Root);
 bool CommentEnum(COMMENTSINFO* List, size_t* Size);
-void CommentClear(bool Terminating);
+void CommentClear();
 void CommentGetList(std::vector<COMMENTSINFO> & list);
 bool CommentGetInfo(duint Address, COMMENTSINFO* info);
 

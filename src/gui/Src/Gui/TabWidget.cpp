@@ -1,6 +1,6 @@
 // Qt includes
-#include "TabBar.h"
-#include "TabWidget.h"
+#include "tabbar.h"
+#include "tabwidget.h"
 #include <QMoveEvent>
 #include <QApplication>
 #include <QDesktopWidget>

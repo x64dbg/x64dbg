@@ -1,13 +1,7 @@
 [submodule "src/dbg/btparser"]
 	path = src/dbg/btparser
-	url = ../../x64dbg/btparser
+	url = ../btparser
 [submodule "deps"]
 	path = deps
-	url = ../../x64dbg/deps
+	url = ../deps
 	shallow = true
-[submodule "src/third_party/TitanEngine"]
-	path = src/third_party/TitanEngine
-	url = ../../x64dbg/TitanEngine
-[submodule "src/third_party/GleeBug"]
-	path = src/third_party/GleeBug
-	url = ../../x64dbg/GleeBug

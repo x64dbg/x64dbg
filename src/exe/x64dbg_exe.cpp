@@ -8,7 +8,6 @@
 #include <windows.h>
 #include "crashdump.h"
 #include "../bridge/bridgemain.h"
-#include "../bridge/startupargs.h"
 #include "LoadResourceString.h"
 #include "signaturecheck.h"
 
@@ -33,12 +32,7 @@ int APIENTRY WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLi
 
     CrashDumpInitialize();
 
-    const auto startupOptions = ParseHostStartupOptions();
-
-    BRIDGE_CONFIG config = {};
-    if(!startupOptions.userDirectory.empty())
-        config.szUserDirectory = startupOptions.userDirectory.c_str();
-    const wchar_t* errormsg = BridgeInit(&config);
+    const wchar_t* errormsg = BridgeInit();
     if(errormsg)
     {
         MessageBoxW(0, errormsg, LoadResString(IDS_BRIDGEINITERR), MB_ICONERROR | MB_SYSTEMMODAL);

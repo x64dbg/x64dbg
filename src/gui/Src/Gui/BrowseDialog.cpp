@@ -1,7 +1,7 @@
 #include "BrowseDialog.h"
 #include "ui_BrowseDialog.h"
 #include "MiscUtil.h"
-#include <QFileSystemModel>
+#include <QDirModel>
 #include <QCompleter>
 #include <QFileDialog>
 #include <Configuration.h>
@@ -26,7 +26,7 @@ BrowseDialog::BrowseDialog(QWidget* parent, const QString & title, const QString
         ui->lineEdit->setSelection(lastSlashIdx + 1, periodIdx - lastSlashIdx - 1);
     }
     QCompleter* completer = new QCompleter(ui->lineEdit);
-    completer->setModel(new QFileSystemModel(completer));
+    completer->setModel(new QDirModel(completer));
     ui->lineEdit->setCompleter(completer);
     Config()->loadWindowGeometry(this);
 }

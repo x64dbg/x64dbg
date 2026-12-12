@@ -1,5 +1,4 @@
 #include "EncodeMap.h"
-#include "Bridge.h"
 
 EncodeMap::EncodeMap(QObject* parent)
     : QObject(parent),
@@ -18,22 +17,13 @@ EncodeMap::~EncodeMap()
 
 void EncodeMap::setMemoryRegion(duint addr)
 {
-    duint size = 0;
-    auto base = DbgMemFindBaseAddr(addr, &size);
-
-    if(mBuffer)
-    {
-        DbgReleaseEncodeTypeBuffer(mBuffer);
-        mBuffer = nullptr;
-    }
-
-    mBase = base;
-    mSize = size;
-    mBufferSize = 0;
+    mBase = DbgMemFindBaseAddr(addr, &mSize);
     if(!mBase)
         return;
 
-    mBuffer = (uint8_t*)DbgGetEncodeTypeBuffer(addr, &mBufferSize);
+    if(mBuffer)
+        DbgReleaseEncodeTypeBuffer(mBuffer);
+    mBuffer = (byte*)DbgGetEncodeTypeBuffer(addr, &mBufferSize);
 }
 
 void EncodeMap::setDataType(duint va, ENCODETYPE type)
@@ -50,8 +40,7 @@ void EncodeMap::setDataType(duint va, duint size, ENCODETYPE type)
 
 void EncodeMap::delRange(duint start, duint size)
 {
-    if(size)
-        DbgDelEncodeTypeRange(start, start + size - 1);
+    DbgDelEncodeTypeRange(start, size);
 }
 
 void EncodeMap::delSegment(duint va)
@@ -59,9 +48,8 @@ void EncodeMap::delSegment(duint va)
     DbgDelEncodeTypeSegment(va);
     if(mBuffer && va >= mBase && va < mBase + mSize)
     {
-        DbgReleaseEncodeTypeBuffer(mBuffer);
         mBuffer = nullptr;
-        mBufferSize = 0;
+        DbgReleaseEncodeTypeBuffer(mBuffer);
     }
 }
 

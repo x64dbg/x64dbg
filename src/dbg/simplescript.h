@@ -1,49 +1,46 @@
-#pragma once
+#ifndef _SIMPLESCRIPT_H
+#define _SIMPLESCRIPT_H
 
-#include "_global.h"
+#include "command.h"
 
-enum SCRIPTSTATE
+//structures
+struct SCRIPTBP
 {
-    SCRIPT_PAUSED = 0,
-    SCRIPT_STEPPING,
-    SCRIPT_RUNNING,
+    int line;
+    bool silent; //do not show in GUI
 };
 
-enum class ScriptInterrupt
+struct LINEMAPENTRY
 {
-    None = 0,
-    YieldDebugEvent,
-    AbortUser,
-    AbortAssertion,
-    AbortShutdown,
+    SCRIPTLINETYPE type;
+    char raw[256];
+    union
+    {
+        char command[256];
+        SCRIPTBRANCH branch;
+        char label[256];
+        char comment[256];
+    } u;
 };
 
-struct ScriptInterruptState
-{
-    SCRIPTSTATE state;
-    bool gui;
-};
+//functions
+void scriptload(const char* filename);
+void scriptunload();
+void scriptrun(int destline, bool silentRet = false);
+void scriptstep();
+bool scriptbptoggle(int line);
+bool scriptbpget(int line);
+bool scriptcmdexec(const char* command);
+void scriptabort();
+SCRIPTLINETYPE scriptgetlinetype(int line);
+void scriptsetip(int line);
+void scriptreset();
+bool scriptgetbranchinfo(int line, SCRIPTBRANCH* info);
+void scriptlog(const char* msg);
+bool scriptLoadSync(const char* filename);
+bool scriptRunSync(int destline, bool silentRet = false);
 
-enum class ScriptCommandOutcome
-{
-    Continue = 0,
-    Pause,
-    Abort,
-};
+//script commands
 
-bool ScriptLoadAwait(const char* filename, bool gui);
-void ScriptUnloadAwait();
-void ScriptRunAsync(int destline, bool gui);
-bool ScriptRunAwait(int destline, bool gui);
-void ScriptStepAsync(bool gui);
-bool ScriptBpGetLocked(int line);
-bool ScriptBpToggleLocked(int line);
-ScriptCommandOutcome ScriptCmdExecAwait(const char* command, bool gui, const SCRIPTSTATE* interruptState);
-bool ScriptIsExecutingCommand();
-void ScriptSetIpAwait(int line);
-ScriptInterruptState ScriptInterruptAwait(ScriptInterrupt reason);
-void ScriptResume();
-SCRIPTLINETYPE ScriptGetLineTypeLocked(int line);
-bool ScriptGetBranchInfoLocked(int line, SCRIPTBRANCH* info);
-void ScriptLogLocked(const char* msg);
-bool ScriptExecAwait(const char* filename, bool gui);
+
+#endif // _SIMPLESCRIPT_H

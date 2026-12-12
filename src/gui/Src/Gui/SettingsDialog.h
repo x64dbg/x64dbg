@@ -3,7 +3,6 @@
 #include <QDialog>
 #include <QListWidgetItem>
 #include "Imports.h"
-#include "Configuration.h" // DisasmValueNotationType
 
 namespace Ui
 {
@@ -65,8 +64,6 @@ private slots:
     void on_chkVerboseExceptionLogging_toggled(bool checked);
     void on_chkNoWow64SingleStepWorkaround_toggled(bool checked);
     void on_chkDisableAslr_toggled(bool checked);
-    void on_chkDetachOnAttach_toggled(bool checked);
-    void on_chkDetachOnExit_toggled(bool checked);
     void on_spinMaxTraceCount_valueChanged(int arg1);
     void on_spinAnimateInterval_valueChanged(int arg1);
     //Exception tab
@@ -93,12 +90,11 @@ private slots:
     void on_chkNoHighlightOperands_toggled(bool checked);
     void on_chkNoCurrentModuleText_toggled(bool checked);
     void on_chkPermanentHighlightingMode_toggled(bool checked);
-    void on_comboValueNotation_currentIndexChanged(int index);
+    void on_chk0xPrefixValues_toggled(bool checked);
     void on_chkNoBranchDisasmPreview_toggled(bool checked);
     void on_chkNoSourceLinesAutoComments_toggled(bool checked);
     void on_chkDoubleClickAssemble_toggled(bool checked);
     void on_spinMaximumModuleNameSize_valueChanged(int arg1);
-    void on_chkUseRunTrace_toggled(bool checked);
     //Gui Tab
     void on_chkFpuRegistersLittleEndian_stateChanged(int arg1);
     void on_chkSaveColumnOrder_stateChanged(int arg1);
@@ -107,7 +103,6 @@ private slots:
     void on_chkSidebarWatchLabels_stateChanged(int arg1);
     void on_chkNoForegroundWindow_toggled(bool checked);
     void on_chkShowExitConfirmation_toggled(bool checked);
-    void on_chkShowAttachConfirmation_toggled(bool checked);
     void on_chkDisableAutoComplete_toggled(bool checked);
     void on_chkAutoFollowInStack_toggled(bool checked);
     void on_chkHideSeasonalIcons_toggled(bool checked);
@@ -216,8 +211,6 @@ private:
         bool engineVerboseExceptionLogging = true;
         bool engineNoWow64SingleStepWorkaround = false;
         bool engineDisableAslr = false;
-        bool engineDetachOnAttach = false;
-        bool engineDetachOnExit = false;
         int engineMaxTraceCount = 50000;
         int engineAnimateInterval = 50;
         //Exception Tab
@@ -230,15 +223,14 @@ private:
         bool disasmUppercase = false;
         bool disasmOnlyCipAutoComments = false;
         bool disasmTabBetweenMnemonicAndArguments = false;
-        bool disasmNoHighlightOperands = false;
+        bool disasmNoHighlightOperands;
         bool disasmNoCurrentModuleText = false;
-        bool disasmPermanentHighlightingMode = false;
-        DisasmValueNotationType disasmValueNotation = DisasmValueNotationNone;
+        bool disasmPermanentHighlightingMode;
+        bool disasm0xPrefixValues = false;
         bool disasmNoBranchDisasmPreview = false;
         bool disasmNoSourceLineAutoComments = false;
         bool disasmAssembleOnDoubleClick = false;
         int disasmMaxModuleSize = -1;
-        bool disasmUseRunTrace = false;
         //Gui Tab
         bool guiFpuRegistersLittleEndian = false;
         bool guiSaveColumnOrder = false;
@@ -249,7 +241,6 @@ private:
         bool guiShowGraphRva = false;
         bool guiGraphZoomMode = true;
         bool guiShowExitConfirmation = true;
-        bool guiShowAttachConfirmation = true;
         bool guiDisableAutoComplete = false;
         bool guiAutoFollowInStack = false;
         bool guiHideSeasonalIcons = false;

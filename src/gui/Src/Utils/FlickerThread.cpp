@@ -1,5 +1,6 @@
 #include "FlickerThread.h"
 #include <QStyle>
+#include <Windows.h>
 
 FlickerThread::FlickerThread(QWidget* widget, QObject* parent) : QThread(parent)
 {
@@ -20,8 +21,8 @@ void FlickerThread::run()
     for(int i = 0; i < count; i++)
     {
         emit setStyleSheet(QString("QWidget { border: %1px solid red; }").arg(width));
-        msleep(delay);
+        Sleep(delay);
         emit setStyleSheet(oldStyle);
-        msleep(delay);
+        Sleep(delay);
     }
 }

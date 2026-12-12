@@ -1,24 +1,23 @@
 #include "_scriptapi_flag.h"
 #include "value.h"
-#include "debugger.h"
 
 static const char* flagTable[] =
 {
-    "ZF",
-    "OF",
-    "CF",
-    "PF",
-    "SF",
-    "TF",
-    "AF",
-    "DF",
-    "IF"
+    "_ZF",
+    "_OF",
+    "_CF",
+    "_PF",
+    "_SF",
+    "_TF",
+    "_AF",
+    "_DF",
+    "_IF"
 };
 
 SCRIPT_EXPORT bool Script::Flag::Get(FlagEnum flag)
 {
-    auto eflags = GetContextDataEx(hActiveThread, UE_CFLAGS);
-    return valflagfromstring(eflags, flagTable[flag]);
+    duint value;
+    return valfromstring(flagTable[flag], &value) ? !!value : false;
 }
 
 SCRIPT_EXPORT bool Script::Flag::Set(FlagEnum flag, bool value)

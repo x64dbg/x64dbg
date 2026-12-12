@@ -13,32 +13,32 @@ class MenuBuilder : public QObject
 public:
     typedef std::function<bool(QMenu*)> BuildCallback;
 
-    explicit MenuBuilder(QObject* parent, BuildCallback callback = nullptr)
+    inline MenuBuilder(QObject* parent, BuildCallback callback = nullptr)
         : QObject(parent),
           _callback(callback)
     {
     }
 
-    void loadFromConfig(const char* id = nullptr);
+    void loadFromConfig();
 
-    void addSeparator()
+    inline void addSeparator()
     {
         _containers.push_back(Container());
     }
 
-    QAction* addAction(QAction* action)
+    inline QAction* addAction(QAction* action)
     {
         _containers.push_back(Container(action));
         return action;
     }
 
-    QAction* addAction(QAction* action, BuildCallback callback)
+    inline QAction* addAction(QAction* action, BuildCallback callback)
     {
         addBuilder(new MenuBuilder(action->parent(), callback))->addAction(action);
         return action;
     }
 
-    QMenu* addMenu(QMenu* menu)
+    inline QMenu* addMenu(QMenu* menu)
     {
         _containers.push_back(Container(menu));
         return menu;
@@ -48,7 +48,7 @@ public:
 
     QMenu* addMenu(QMenu* submenu, MenuBuilder* builder);
 
-    MenuBuilder* addBuilder(MenuBuilder* builder)
+    inline MenuBuilder* addBuilder(MenuBuilder* builder)
     {
         _containers.push_back(Container(builder));
         return builder;
@@ -63,7 +63,7 @@ public:
 
     bool build(QMenu* menu) const;
 
-    bool empty() const
+    inline bool empty() const
     {
         return _containers.empty();
     }
@@ -79,25 +79,25 @@ private:
             Builder
         };
 
-        Container()
+        inline Container()
             : type(Separator),
               action(nullptr)
         {
         }
 
-        Container(QAction* action)
+        inline Container(QAction* action)
             : type(Action),
               action(action)
         {
         }
 
-        Container(QMenu* menu)
+        inline Container(QMenu* menu)
             : type(Menu),
               menu(menu)
         {
         }
 
-        Container(MenuBuilder* builder)
+        inline Container(MenuBuilder* builder)
             : type(Builder),
               builder(builder)
         {

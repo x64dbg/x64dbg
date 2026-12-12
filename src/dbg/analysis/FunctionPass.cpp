@@ -1,25 +1,65 @@
 #include "FunctionPass.h"
+#include <ppl.h>
 #include "memory.h"
 #include "console.h"
 #include "debugger.h"
 #include "module.h"
 #include "function.h"
-#include "database_cb_batcher.h"
 
 FunctionPass::FunctionPass(duint VirtualStart, duint VirtualEnd, BBlockArray & MainBlocks)
     : AnalysisPass(VirtualStart, VirtualEnd, MainBlocks)
 {
-    SHARED_ACQUIRE(LockModules);
+    // Zero values
+    m_FunctionInfo = nullptr;
+    m_FunctionInfoSize = 0;
 
-    auto modInfo = ModInfoFromAddr(VirtualStart);
-    if(modInfo == nullptr)
-        return;
+    // This will only be valid if the address range is within a loaded module
+    m_ModuleStart = ModBaseFromAddr(VirtualStart);
 
-    mModuleStart = modInfo->base;
+    if(m_ModuleStart != 0)
+    {
+        char modulePath[MAX_PATH];
+        memset(modulePath, 0, sizeof(modulePath));
 
-#ifdef _WIN64
-    mRuntimeFunctions = modInfo->runtimeFunctions;
-#endif // _WIN64
+        ModPathFromAddr(m_ModuleStart, modulePath, ARRAYSIZE(modulePath));
+
+        HANDLE fileHandle;
+        DWORD fileSize;
+        HANDLE fileMapHandle;
+        ULONG_PTR fileMapVa;
+        if(StaticFileLoadW(
+                    StringUtils::Utf8ToUtf16(modulePath).c_str(),
+                    UE_ACCESS_READ,
+                    false,
+                    &fileHandle,
+                    &fileSize,
+                    &fileMapHandle,
+                    &fileMapVa))
+        {
+            // Find a pointer to IMAGE_DIRECTORY_ENTRY_EXCEPTION for later use
+            ULONG_PTR virtualOffset = GetPE32DataFromMappedFile(fileMapVa, IMAGE_DIRECTORY_ENTRY_EXCEPTION, UE_SECTIONVIRTUALOFFSET);
+            m_FunctionInfoSize = (ULONG)GetPE32DataFromMappedFile(fileMapVa, IMAGE_DIRECTORY_ENTRY_EXCEPTION, UE_SECTIONVIRTUALSIZE);
+
+            // Unload the file
+            StaticFileUnloadW(nullptr, false, fileHandle, fileSize, fileMapHandle, fileMapVa);
+
+            // Get a copy of the function table
+            if(virtualOffset)
+            {
+                // Read the table into a buffer
+                m_FunctionInfo = BridgeAlloc(m_FunctionInfoSize);
+
+                if(m_FunctionInfo)
+                    MemRead(virtualOffset + m_ModuleStart, m_FunctionInfo, m_FunctionInfoSize);
+            }
+        }
+    }
+}
+
+FunctionPass::~FunctionPass()
+{
+    if(m_FunctionInfo)
+        BridgeFree(m_FunctionInfo);
 }
 
 const char* FunctionPass::GetName()
@@ -29,15 +69,13 @@ const char* FunctionPass::GetName()
 
 bool FunctionPass::Analyse()
 {
-    DbCallbackBatcher batcher;
-
     // THREAD_WORK = ceil(TOTAL / # THREADS)
     duint workAmount = (m_MainBlocks.size() + (IdealThreadCount() - 1)) / IdealThreadCount();
 
     // Initialize thread vector
     auto threadFunctions = new std::vector<FunctionDef>[IdealThreadCount()];
 
-    ParallelFor(IdealThreadCount(), [&](duint i)
+    concurrency::parallel_for(duint(0), IdealThreadCount(), [&](duint i)
     {
         // Memory allocation optimization
         // TODO: Option to conserve memory
@@ -167,10 +205,11 @@ void FunctionPass::FindFunctionWorkerPrepass(duint Start, duint End, std::vector
     const duint maxFunc = std::next(m_MainBlocks.begin(), End - 1)->VirtualEnd;
 
 #ifdef _WIN64
-    for(const auto & Function : mRuntimeFunctions)
+    // RUNTIME_FUNCTION exception information
+    EnumerateFunctionRuntimeEntries64([&](PRUNTIME_FUNCTION Function)
     {
-        const duint funcAddr = mModuleStart + Function.BeginAddress;
-        const duint funcEnd = mModuleStart + Function.EndAddress;
+        const duint funcAddr = m_ModuleStart + Function->BeginAddress;
+        const duint funcEnd = m_ModuleStart + Function->EndAddress;
 
         // If within limits...
         if(funcAddr >= minFunc && funcAddr < maxFunc)
@@ -178,11 +217,13 @@ void FunctionPass::FindFunctionWorkerPrepass(duint Start, duint End, std::vector
             // Add the descriptor (virtual start/end)
             Blocks->push_back({ funcAddr, funcEnd, 0, 0, 0 });
         }
-    };
+
+        return true;
+    });
 #endif // _WIN64
 
     // Module exports (return value ignored)
-    apienumexports(mModuleStart, [&](duint Base, const char* Module, const char* Name, duint Address)
+    apienumexports(m_ModuleStart, [&](duint Base, const char* Module, const char* Name, duint Address)
     {
         // If within limits...
         if(Address >= minFunc && Address < maxFunc)
@@ -368,3 +409,22 @@ bool FunctionPass::ResolveFunctionEnd(FunctionDef* Function, BasicBlock* LastBlo
     Function->BBlockEnd = FindBBlockIndex(block);
     return true;
 }
+
+#ifdef _WIN64
+void FunctionPass::EnumerateFunctionRuntimeEntries64(const std::function<bool(PRUNTIME_FUNCTION)> & Callback)
+{
+    if(!m_FunctionInfo)
+        return;
+
+    // Get the table pointer and size
+    auto functionTable = (PRUNTIME_FUNCTION)m_FunctionInfo;
+    size_t totalCount = (m_FunctionInfoSize / sizeof(RUNTIME_FUNCTION));
+
+    // Enumerate each entry
+    for(size_t i = 0; i < totalCount; i++)
+    {
+        if(!Callback(&functionTable[i]))
+            break;
+    }
+}
+#endif // _WIN64

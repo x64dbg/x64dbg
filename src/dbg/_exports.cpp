@@ -36,9 +36,6 @@
 #include "recursiveanalysis.h"
 #include "dbghelp_safe.h"
 #include "symbolinfo.h"
-#include "typevisitor.h"
-#include "testing.h"
-#include "addresscolor.h"
 
 static bool bOnlyCipAutoComments = false;
 static bool bNoSourceLineAutoComments = false;
@@ -94,7 +91,7 @@ extern "C" DLL_EXPORT bool _dbg_valfromstring(const char* string, duint* value)
 
 extern "C" DLL_EXPORT bool _dbg_isdebugging()
 {
-    return dbgisdebugging();
+    return hDebugLoopThread && IsFileBeingDebugged();
 }
 
 extern "C" DLL_EXPORT bool _dbg_isjumpgoingtoexecute(duint addr)
@@ -468,51 +465,51 @@ static bool getAutoComment(duint addr, String & comment)
             temp_string += ")";
         }
 
-        //fast resume skips all other steps if break condition is evaluated to false
         if(bp.fastResume)
         {
             next();
             temp_string += GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "fastresume()"));
         }
-
-        if(!bp.logText.empty())
+        else //fast resume skips all other steps
         {
-            next();
-            if(!bp.logCondition.empty())
+            if(!bp.logText.empty())
             {
-                temp_string += GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "logif"));
-                temp_string += "(";
-                temp_string += bp.logCondition;
-                temp_string += ", ";
+                next();
+                if(!bp.logCondition.empty())
+                {
+                    temp_string += GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "logif"));
+                    temp_string += "(";
+                    temp_string += bp.logCondition;
+                    temp_string += ", ";
+                }
+                else
+                {
+                    temp_string += GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "log"));
+                    temp_string += "(";
+                }
+                temp_string += bp.logText;
+                temp_string += ")";
             }
-            else
-            {
-                temp_string += GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "log"));
-                temp_string += "(";
-            }
-            temp_string += bp.logText;
-            temp_string += ")";
-        }
 
-        if(!bp.commandText.empty())
-        {
-            next();
-            if(!bp.commandCondition.empty())
+            if(!bp.commandText.empty())
             {
-                temp_string += GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "cmdif"));
-                temp_string += "(";
-                temp_string += bp.commandCondition;
-                temp_string += ", ";
+                next();
+                if(!bp.commandCondition.empty())
+                {
+                    temp_string += GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "cmdif"));
+                    temp_string += "(";
+                    temp_string += bp.commandCondition;
+                    temp_string += ", ";
+                }
+                else
+                {
+                    temp_string += GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "cmd"));
+                    temp_string += "(";
+                }
+                temp_string += bp.commandText;
+                temp_string += ")";
             }
-            else
-            {
-                temp_string += GuiTranslateText(QT_TRANSLATE_NOOP("DBG", "cmd"));
-                temp_string += "(";
-            }
-            temp_string += bp.commandText;
-            temp_string += ")";
         }
-
         if(!temp_string.empty())
         {
             if(!comment.empty())
@@ -578,16 +575,6 @@ extern "C" DLL_EXPORT bool _dbg_addrinfoget(duint addr, SEGMENTREG segment, BRID
             strncat_s(addrinfo->comment, comment.c_str(), _TRUNCATE);
         }
     }
-    if(addrinfo->flags & flagaddresscolor)
-    {
-        duint color;
-        if(AddressColorGet(addr, &color))
-        {
-            addrinfo->color = (unsigned int)color;
-            retval = true;
-        }
-    }
-
     PLUG_CB_ADDRINFO info;
     info.addr = addr;
     info.addrinfo = addrinfo;
@@ -654,6 +641,60 @@ extern "C" DLL_EXPORT int _dbg_bpgettypeat(duint addr)
     return cacheResult;
 }
 
+static void GetMxCsrFields(MXCSRFIELDS* MxCsrFields, DWORD MxCsr)
+{
+    MxCsrFields->DAZ = valmxcsrflagfromstring(MxCsr, "DAZ");
+    MxCsrFields->DE = valmxcsrflagfromstring(MxCsr, "DE");
+    MxCsrFields->FZ = valmxcsrflagfromstring(MxCsr, "FZ");
+    MxCsrFields->IE = valmxcsrflagfromstring(MxCsr, "IE");
+    MxCsrFields->IM = valmxcsrflagfromstring(MxCsr, "IM");
+    MxCsrFields->DM = valmxcsrflagfromstring(MxCsr, "DM");
+    MxCsrFields->OE = valmxcsrflagfromstring(MxCsr, "OE");
+    MxCsrFields->OM = valmxcsrflagfromstring(MxCsr, "OM");
+    MxCsrFields->PE = valmxcsrflagfromstring(MxCsr, "PE");
+    MxCsrFields->PM = valmxcsrflagfromstring(MxCsr, "PM");
+    MxCsrFields->UE = valmxcsrflagfromstring(MxCsr, "UE");
+    MxCsrFields->UM = valmxcsrflagfromstring(MxCsr, "UM");
+    MxCsrFields->ZE = valmxcsrflagfromstring(MxCsr, "ZE");
+    MxCsrFields->ZM = valmxcsrflagfromstring(MxCsr, "ZM");
+
+    MxCsrFields->RC = valmxcsrfieldfromstring(MxCsr, "RC");
+}
+
+static void Getx87ControlWordFields(X87CONTROLWORDFIELDS* x87ControlWordFields, WORD ControlWord)
+{
+    x87ControlWordFields->DM = valx87controlwordflagfromstring(ControlWord, "DM");
+    x87ControlWordFields->IC = valx87controlwordflagfromstring(ControlWord, "IC");
+    x87ControlWordFields->IEM = valx87controlwordflagfromstring(ControlWord, "IEM");
+    x87ControlWordFields->IM = valx87controlwordflagfromstring(ControlWord, "IM");
+    x87ControlWordFields->OM = valx87controlwordflagfromstring(ControlWord, "OM");
+    x87ControlWordFields->PM = valx87controlwordflagfromstring(ControlWord, "PM");
+    x87ControlWordFields->UM = valx87controlwordflagfromstring(ControlWord, "UM");
+    x87ControlWordFields->ZM = valx87controlwordflagfromstring(ControlWord, "ZM");
+
+    x87ControlWordFields->RC = valx87controlwordfieldfromstring(ControlWord, "RC");
+    x87ControlWordFields->PC = valx87controlwordfieldfromstring(ControlWord, "PC");
+}
+
+static void Getx87StatusWordFields(X87STATUSWORDFIELDS* x87StatusWordFields, WORD StatusWord)
+{
+    x87StatusWordFields->B = valx87statuswordflagfromstring(StatusWord, "B");
+    x87StatusWordFields->C0 = valx87statuswordflagfromstring(StatusWord, "C0");
+    x87StatusWordFields->C1 = valx87statuswordflagfromstring(StatusWord, "C1");
+    x87StatusWordFields->C2 = valx87statuswordflagfromstring(StatusWord, "C2");
+    x87StatusWordFields->C3 = valx87statuswordflagfromstring(StatusWord, "C3");
+    x87StatusWordFields->D = valx87statuswordflagfromstring(StatusWord, "D");
+    x87StatusWordFields->I = valx87statuswordflagfromstring(StatusWord, "I");
+    x87StatusWordFields->ES = valx87statuswordflagfromstring(StatusWord, "ES");
+    x87StatusWordFields->O = valx87statuswordflagfromstring(StatusWord, "O");
+    x87StatusWordFields->P = valx87statuswordflagfromstring(StatusWord, "P");
+    x87StatusWordFields->SF = valx87statuswordflagfromstring(StatusWord, "SF");
+    x87StatusWordFields->U = valx87statuswordflagfromstring(StatusWord, "U");
+    x87StatusWordFields->Z = valx87statuswordflagfromstring(StatusWord, "Z");
+
+    x87StatusWordFields->TOP = valx87statuswordfieldfromstring(StatusWord, "TOP");
+}
+
 static void TranslateTitanFpu(const x87FPU_t* titanfpu, X87FPU* fpu)
 {
     fpu->ControlWord = titanfpu->ControlWord;
@@ -666,45 +707,45 @@ static void TranslateTitanFpu(const x87FPU_t* titanfpu, X87FPU* fpu)
     fpu->Cr0NpxState = titanfpu->Cr0NpxState;
 }
 
-static void TranslateTitanContextToRegContext(const TITAN_ENGINE_CONTEXT_t & titcontext, const TITAN_ENGINE_CONTEXT_AVX512_t & titcontext_AVX512, REGISTERCONTEXT_AVX512 & regcontext)
+static void TranslateTitanContextToRegContext(const TITAN_ENGINE_CONTEXT_t* titcontext, REGISTERCONTEXT* regcontext)
 {
-    regcontext.cax = titcontext.cax;
-    regcontext.ccx = titcontext.ccx;
-    regcontext.cdx = titcontext.cdx;
-    regcontext.cbx = titcontext.cbx;
-    regcontext.csp = titcontext.csp;
-    regcontext.cbp = titcontext.cbp;
-    regcontext.csi = titcontext.csi;
-    regcontext.cdi = titcontext.cdi;
+    regcontext->cax = titcontext->cax;
+    regcontext->ccx = titcontext->ccx;
+    regcontext->cdx = titcontext->cdx;
+    regcontext->cbx = titcontext->cbx;
+    regcontext->csp = titcontext->csp;
+    regcontext->cbp = titcontext->cbp;
+    regcontext->csi = titcontext->csi;
+    regcontext->cdi = titcontext->cdi;
 #ifdef _WIN64
-    regcontext.r8 = titcontext.r8;
-    regcontext.r9 = titcontext.r9;
-    regcontext.r10 = titcontext.r10;
-    regcontext.r11 = titcontext.r11;
-    regcontext.r12 = titcontext.r12;
-    regcontext.r13 = titcontext.r13;
-    regcontext.r14 = titcontext.r14;
-    regcontext.r15 = titcontext.r15;
+    regcontext->r8 = titcontext->r8;
+    regcontext->r9 = titcontext->r9;
+    regcontext->r10 = titcontext->r10;
+    regcontext->r11 = titcontext->r11;
+    regcontext->r12 = titcontext->r12;
+    regcontext->r13 = titcontext->r13;
+    regcontext->r14 = titcontext->r14;
+    regcontext->r15 = titcontext->r15;
 #endif //_WIN64
-    regcontext.cip = titcontext.cip;
-    regcontext.eflags = titcontext.eflags;
-    regcontext.gs = titcontext.gs;
-    regcontext.fs = titcontext.fs;
-    regcontext.es = titcontext.es;
-    regcontext.ds = titcontext.ds;
-    regcontext.cs = titcontext.cs;
-    regcontext.ss = titcontext.ss;
-    regcontext.dr0 = titcontext.dr0;
-    regcontext.dr1 = titcontext.dr1;
-    regcontext.dr2 = titcontext.dr2;
-    regcontext.dr3 = titcontext.dr3;
-    regcontext.dr6 = titcontext.dr6;
-    regcontext.dr7 = titcontext.dr7;
-    memcpy(regcontext.RegisterArea, titcontext.RegisterArea, sizeof(regcontext.RegisterArea));
-    TranslateTitanFpu(&titcontext.x87fpu, &regcontext.x87fpu);
-    regcontext.MxCsr = titcontext.MxCsr;
-    memcpy(regcontext.ZmmRegisters, titcontext_AVX512.ZmmRegisters, sizeof(regcontext.ZmmRegisters));
-    memcpy(regcontext.Opmask, titcontext_AVX512.Opmask, sizeof(regcontext.Opmask));
+    regcontext->cip = titcontext->cip;
+    regcontext->eflags = titcontext->eflags;
+    regcontext->gs = titcontext->gs;
+    regcontext->fs = titcontext->fs;
+    regcontext->es = titcontext->es;
+    regcontext->ds = titcontext->ds;
+    regcontext->cs = titcontext->cs;
+    regcontext->ss = titcontext->ss;
+    regcontext->dr0 = titcontext->dr0;
+    regcontext->dr1 = titcontext->dr1;
+    regcontext->dr2 = titcontext->dr2;
+    regcontext->dr3 = titcontext->dr3;
+    regcontext->dr6 = titcontext->dr6;
+    regcontext->dr7 = titcontext->dr7;
+    memcpy(regcontext->RegisterArea, titcontext->RegisterArea, sizeof(regcontext->RegisterArea));
+    TranslateTitanFpu(&titcontext->x87fpu, &regcontext->x87fpu);
+    regcontext->MxCsr = titcontext->MxCsr;
+    memcpy(regcontext->XmmRegisters, titcontext->XmmRegisters, sizeof(regcontext->XmmRegisters));
+    memcpy(regcontext->YmmRegisters, titcontext->YmmRegisters, sizeof(regcontext->YmmRegisters));
 }
 
 static void TranslateTitanFpuRegister(const x87FPURegister_t* titanReg, X87FPUREGISTER* reg)
@@ -720,41 +761,61 @@ static void TranslateTitanFpuRegisters(const x87FPURegister_t titanFpu[8], X87FP
         TranslateTitanFpuRegister(&titanFpu[i], &fpu[i]);
 }
 
-extern "C" DLL_EXPORT bool _dbg_getregdump(REGDUMP_AVX512* regdump)
+extern "C" DLL_EXPORT bool _dbg_getregdump(REGDUMP* regdump)
 {
-    if(!DbgIsDebugging() || !hActiveThread)
+    if(!DbgIsDebugging())
     {
-        memset(regdump, 0, sizeof(REGDUMP_AVX512));
+        memset(regdump, 0, sizeof(REGDUMP));
         return true;
     }
 
-    TITAN_ENGINE_CONTEXT_t titcontext = {};
-    TITAN_ENGINE_CONTEXT_AVX512_t titcontext_AVX512 = {};
+    TITAN_ENGINE_CONTEXT_t titcontext;
     if(!GetFullContextDataEx(hActiveThread, &titcontext))
         return false;
-    memset(&titcontext_AVX512, 0, sizeof(titcontext_AVX512));
-    GetAVX512Context(hActiveThread, &titcontext_AVX512);
 
     // NOTE: this is not thread-safe, but that's fine because lastContext is only used for GUI-related operations
     memcpy(&lastContext, &titcontext, sizeof(titcontext));
 
-    TranslateTitanContextToRegContext(titcontext, titcontext_AVX512, regdump->regcontext);
+    TranslateTitanContextToRegContext(&titcontext, &regdump->regcontext);
 
-    auto threadId = ThreadGetId(hActiveThread);
-    regdump->lastError = ThreadGetLastError(threadId);
-    regdump->lastStatus =  ThreadGetLastStatus(threadId);
+    duint cflags = regdump->regcontext.eflags;
+    regdump->flags.c = (cflags & (1 << 0)) != 0;
+    regdump->flags.p = (cflags & (1 << 2)) != 0;
+    regdump->flags.a = (cflags & (1 << 4)) != 0;
+    regdump->flags.z = (cflags & (1 << 6)) != 0;
+    regdump->flags.s = (cflags & (1 << 7)) != 0;
+    regdump->flags.t = (cflags & (1 << 8)) != 0;
+    regdump->flags.i = (cflags & (1 << 9)) != 0;
+    regdump->flags.d = (cflags & (1 << 10)) != 0;
+    regdump->flags.o = (cflags & (1 << 11)) != 0;
+
+    x87FPURegister_t x87FPURegisters[8];
+    Getx87FPURegisters(x87FPURegisters,  &titcontext);
+    TranslateTitanFpuRegisters(x87FPURegisters, regdump->x87FPURegisters);
+
+    GetMMXRegisters(regdump->mmx,  &titcontext);
+    GetMxCsrFields(& (regdump->MxCsrFields), regdump->regcontext.MxCsr);
+    Getx87ControlWordFields(& (regdump->x87ControlWordFields), regdump->regcontext.x87fpu.ControlWord);
+    Getx87StatusWordFields(& (regdump->x87StatusWordFields), regdump->regcontext.x87fpu.StatusWord);
+
+    LASTERROR lastError;
+    memset(&lastError.name, 0, sizeof(lastError.name));
+    lastError.code = ThreadGetLastError(ThreadGetId(hActiveThread));
+    strncpy_s(lastError.name, ErrorCodeToName(lastError.code).c_str(), _TRUNCATE);
+    regdump->lastError = lastError;
+
+    LASTSTATUS lastStatus;
+    memset(&lastStatus.name, 0, sizeof(lastStatus.name));
+    lastStatus.code = ThreadGetLastStatus(ThreadGetId(hActiveThread));
+    strncpy_s(lastStatus.name, NtStatusCodeToName(lastStatus.code).c_str(), _TRUNCATE);
+    regdump->lastStatus = lastStatus;
 
     return true;
 }
 
-extern "C" DLL_EXPORT bool _dbg_valsetbuffer(const char* string, const void* data, size_t size)
+extern "C" DLL_EXPORT bool _dbg_valtostring(const char* string, duint value)
 {
-    return valsetbuffer(string, data, size, true);
-}
-
-extern "C" DLL_EXPORT bool _dbg_valsetscalar(const char* string, duint value)
-{
-    return valsetscalar(string, value, true);
+    return valtostring(string, value, true);
 }
 
 extern "C" DLL_EXPORT int _dbg_getbplist(BPXTYPE type, BPMAP* bpmap)
@@ -773,11 +834,11 @@ extern "C" DLL_EXPORT int _dbg_getbplist(BPXTYPE type, BPMAP* bpmap)
     int retcount = 0;
     std::vector<BRIDGEBP> bridgeList;
     BRIDGEBP curBp;
-    int currentBpType;
+    BP_TYPE currentBpType;
     switch(type)
     {
     case bp_none:
-        currentBpType = -1;
+        currentBpType = BP_TYPE(-1);
         break;
     case bp_normal:
         currentBpType = BPNORMAL;
@@ -931,7 +992,6 @@ extern "C" DLL_EXPORT duint _dbg_sendmessage(DBGMSG type, void* param1, void* pa
         case DBG_RELEASE_ENCODE_TYPE_BUFFER:
         case DBG_GET_TIME_WASTED_COUNTER:
         case DBG_GET_DEBUG_ENGINE:
-        case DBG_IS_TESTING:
             break;
         //the rest is unsafe -> throw an exception when people try to call them
         default:
@@ -942,67 +1002,67 @@ extern "C" DLL_EXPORT duint _dbg_sendmessage(DBGMSG type, void* param1, void* pa
     {
     case DBG_SCRIPT_LOAD:
     {
-        ScriptLoadAwait((const char*)param1, true);
+        scriptload((const char*)param1);
     }
     break;
 
     case DBG_SCRIPT_UNLOAD:
     {
-        ScriptUnloadAwait();
+        scriptunload();
     }
     break;
 
     case DBG_SCRIPT_RUN:
     {
-        ScriptRunAsync((int)(duint)param1, true);
+        scriptrun((int)(duint)param1, param2 != nullptr);
     }
     break;
 
     case DBG_SCRIPT_STEP:
     {
-        ScriptStepAsync(true);
+        scriptstep();
     }
     break;
 
     case DBG_SCRIPT_BPTOGGLE:
     {
-        return ScriptBpToggleLocked((int)(duint)param1);
+        return scriptbptoggle((int)(duint)param1);
     }
     break;
 
     case DBG_SCRIPT_BPGET:
     {
-        return ScriptBpGetLocked((int)(duint)param1);
+        return scriptbpget((int)(duint)param1);
     }
     break;
 
     case DBG_SCRIPT_CMDEXEC:
     {
-        return ScriptCmdExecAwait((const char*)param1, true, nullptr) != ScriptCommandOutcome::Abort;
+        return scriptcmdexec((const char*)param1);
     }
     break;
 
     case DBG_SCRIPT_ABORT:
     {
-        ScriptInterruptAwait(ScriptInterrupt::AbortUser);
+        scriptabort();
     }
     break;
 
     case DBG_SCRIPT_GETLINETYPE:
     {
-        return (duint)ScriptGetLineTypeLocked((int)(duint)param1);
+        return (duint)scriptgetlinetype((int)(duint)param1);
     }
     break;
 
     case DBG_SCRIPT_SETIP:
     {
-        ScriptSetIpAwait((int)(duint)param1);
+        scriptsetip((int)(duint)param1);
     }
     break;
 
     case DBG_SCRIPT_GETBRANCHINFO:
     {
-        return (duint)ScriptGetBranchInfoLocked((int)(duint)param1, (SCRIPTBRANCH*)param2);
+        return (duint)scriptgetbranchinfo((int)(duint)param1, (SCRIPTBRANCH*)param2);
     }
     break;
 
@@ -1068,28 +1128,27 @@ extern "C" DLL_EXPORT duint _dbg_sendmessage(DBGMSG type, void* param1, void* pa
 
     case DBG_SETTINGS_UPDATED:
     {
-        valuesetsignedcalc(!settingboolget("Engine", "CalculationType", false)); //0:signed, 1:unsigned
-        SetEngineVariable(UE_ENGINE_SET_DEBUG_PRIVILEGE, settingboolget("Engine", "EnableDebugPrivilege", true));
-        SetEngineVariable(UE_ENGINE_SAFE_ATTACH, settingboolget("Engine", "SafeAttach", false));
-        SetEngineVariable(UE_ENGINE_MEMBP_ALT, settingboolget("Engine", "MembpAlt", false));
-        SetEngineVariable(UE_ENGINE_DISABLE_ASLR, settingboolget("Engine", "DisableAslr", false));
-        SetEngineVariable(UE_ENGINE_NO_CONSOLE_WINDOW, settingboolget("Engine", "NoConsoleWindow", false));
-        bOnlyCipAutoComments = settingboolget("Disassembler", "OnlyCipAutoComments", false);
-        bNoSourceLineAutoComments = settingboolget("Disassembler", "NoSourceLineAutoComments", false);
-        bListAllPages = settingboolget("Engine", "ListAllPages", false);
-        bUndecorateSymbolNames = settingboolget("Engine", "UndecorateSymbolNames", true);
-        bEnableSourceDebugging = settingboolget("Engine", "EnableSourceDebugging", false);
-        bSkipInt3Stepping = settingboolget("Engine", "SkipInt3Stepping", false);
-        bIgnoreInconsistentBreakpoints = settingboolget("Engine", "IgnoreInconsistentBreakpoints", false);
-        bNoForegroundWindow = settingboolget("Gui", "NoForegroundWindow", true);
-        bVerboseExceptionLogging = settingboolget("Engine", "VerboseExceptionLogging", true);
-        bNoWow64SingleStepWorkaround = settingboolget("Engine", "NoWow64SingleStepWorkaround", false);
-        bQueryWorkingSet = settingboolget("Misc", "QueryWorkingSet", false);
-        bForceLoadSymbols = settingboolget("Misc", "ForceLoadSymbols", false);
-        bTruncateBreakpointLogs = settingboolget("Engine", "TruncateBreakpointLogs", false);
+        valuesetsignedcalc(!settingboolget("Engine", "CalculationType")); //0:signed, 1:unsigned
+        SetEngineVariable(UE_ENGINE_SET_DEBUG_PRIVILEGE, settingboolget("Engine", "EnableDebugPrivilege"));
+        SetEngineVariable(UE_ENGINE_SAFE_ATTACH, settingboolget("Engine", "SafeAttach"));
+        SetEngineVariable(UE_ENGINE_MEMBP_ALT, settingboolget("Engine", "MembpAlt"));
+        SetEngineVariable(UE_ENGINE_DISABLE_ASLR, settingboolget("Engine", "DisableAslr"));
+        bOnlyCipAutoComments = settingboolget("Disassembler", "OnlyCipAutoComments");
+        bNoSourceLineAutoComments = settingboolget("Disassembler", "NoSourceLineAutoComments");
+        bListAllPages = settingboolget("Engine", "ListAllPages");
+        bUndecorateSymbolNames = settingboolget("Engine", "UndecorateSymbolNames");
+        bEnableSourceDebugging = settingboolget("Engine", "EnableSourceDebugging");
+        bSkipInt3Stepping = settingboolget("Engine", "SkipInt3Stepping");
+        bIgnoreInconsistentBreakpoints = settingboolget("Engine", "IgnoreInconsistentBreakpoints");
+        bNoForegroundWindow = settingboolget("Gui", "NoForegroundWindow");
+        bVerboseExceptionLogging = settingboolget("Engine", "VerboseExceptionLogging");
+        bNoWow64SingleStepWorkaround = settingboolget("Engine", "NoWow64SingleStepWorkaround");
+        bQueryWorkingSet = settingboolget("Misc", "QueryWorkingSet");
+        bForceLoadSymbols = settingboolget("Misc", "ForceLoadSymbols");
+        bTruncateBreakpointLogs = settingboolget("Engine", "TruncateBreakpointLogs");
         stackupdatesettings();
 
-        duint setting = 0;
+        duint setting;
         if(BridgeSettingGetUint("Engine", "BreakpointType", &setting))
         {
             switch(setting)
@@ -1163,7 +1222,7 @@ extern "C" DLL_EXPORT duint _dbg_sendmessage(DBGMSG type, void* param1, void* pa
         }
 
         // check if we need to change the main window title
-        bool bNewWindowLongPath = settingboolget("Gui", "WindowLongPath", false);
+        bool bNewWindowLongPath = settingboolget("Gui", "WindowLongPath");
         if(bWindowLongPath != bNewWindowLongPath)
         {
             bWindowLongPath = bNewWindowLongPath;
@@ -1203,15 +1262,6 @@ extern "C" DLL_EXPORT duint _dbg_sendmessage(DBGMSG type, void* param1, void* pa
             newStringAlgorithm = acp == 932 || acp == 936 || acp == 949 || acp == 950 || acp == 951 || acp == 1251;
         }
         bNewStringAlgorithm = !!newStringAlgorithm;
-
-        if(BridgeSettingGetUint("Engine", "DefaultTypePtrDepth", &setting) && (dsint)setting >= 0)
-            gDefaultMaxPtrDepth = int(setting);
-    }
-    break;
-
-    case DBG_IS_TESTING:
-    {
-        return TestIsEnabled() ? 1 : 0;
     }
     break;
 
@@ -1365,19 +1415,6 @@ extern "C" DLL_EXPORT duint _dbg_sendmessage(DBGMSG type, void* param1, void* pa
     case DBG_DELETE_AUTO_BOOKMARK_RANGE:
     {
         BookmarkDelRange((duint)param1, (duint)param2, false);
-    }
-    break;
-
-    case DBG_DELETE_ADDRESSCOLOR_RANGE:
-    {
-        AddressColorDelRange((duint)param1, (duint)param2, true);
-    }
-    break;
-
-    case DBG_SET_ADDRESSCOLOR_RANGE:
-    {
-        const auto info = (const ADDRESSCOLOR_RANGE*)param1;
-        return info && AddressColorSetRange(info->start, info->end, info->color, true);
     }
     break;
 
@@ -1566,7 +1603,7 @@ extern "C" DLL_EXPORT duint _dbg_sendmessage(DBGMSG type, void* param1, void* pa
 
     case DBG_GET_THREAD_ID:
     {
-        return duint(GetDebugData()->dwThreadId);
+        return duint(ThreadGetId(hActiveThread));
     }
     break;
 
@@ -1661,43 +1698,6 @@ extern "C" DLL_EXPORT duint _dbg_sendmessage(DBGMSG type, void* param1, void* pa
     case DBG_XREF_ADD_MULTI:
     {
         return XrefAddMulti((const XREF_EDGE*)param1, (duint)param2);
-    }
-    break;
-
-    case DBG_TYPE_VISIT:
-    {
-        auto data = (const TYPEVISITDATA*)param1;
-        if(data == nullptr || data->typeName == nullptr || data->callback == nullptr)
-            return false;
-
-        auto addNode = [data](void* parent, const TYPEDESCRIPTOR * type) -> void*
-        {
-            return (void*)data->callback(parent, type, data->userdata);
-        };
-
-        NodeVisitor visitor(addNode, data->root, data->addr);
-        if(data->maxPtrDepth >= 0)
-        {
-            visitor.mMaxPtrDepth = data->maxPtrDepth;
-        }
-        if(data->maxExpandDepth >= 0)
-        {
-            visitor.mMaxExpandDepth = data->maxExpandDepth;
-        }
-        if(data->maxExpandArray >= 0)
-        {
-            visitor.mMaxExpandArray = data->maxExpandArray;
-        }
-        visitor.mCreateLabels = data->createLabels;
-
-        auto declName = data->declName ? data->declName : "";
-        return VisitType(data->typeName, declName, visitor);
-    }
-    break;
-
-    case DBG_UPDATE_GUI:
-    {
-        DebugUpdateGui((duint)param1, (duint)param2 != 0);
     }
     break;
     }

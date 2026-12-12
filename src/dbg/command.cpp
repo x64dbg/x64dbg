@@ -11,7 +11,6 @@
 #include "expressionparser.h"
 #include "variable.h"
 #include "cmd-undocumented.h"
-#include "stringformat.h"
 
 COMMAND* cmd_list = 0;
 
@@ -204,19 +203,10 @@ bool cmddel(const char* name)
     return true;
 }
 
+bool cbCommandProvider(char* cmd, int maxlen);
+
 void cmdsplit(const char* cmd, StringList & commands)
 {
-    // Allow prefixing commands with $ to format them
-    String cmdFormatted;
-    if(*cmd == '$')
-    {
-        cmd++;
-        while(*cmd == ' ')
-            cmd++;
-        cmdFormatted = stringformatinline(cmd);
-        cmd = cmdFormatted.c_str();
-    }
-
     commands.clear();
     auto len = strlen(cmd);
     auto inquote = false;
@@ -252,7 +242,7 @@ void cmdsplit(const char* cmd, StringList & commands)
         commands.push_back(split);
 }
 
-static bool cmdexeccallback(COMMAND* cmd, const std::string & command)
+bool cmdexeccallback(COMMAND* cmd, const std::string & command)
 {
     Command commandParsed(command);
     int argcount = commandParsed.GetArgCount();
@@ -270,9 +260,6 @@ static bool cmdexeccallback(COMMAND* cmd, const std::string & command)
     efree(argv, "cmdloop:argv");
     return res;
 }
-
-// Defined in x64dbg.cpp
-bool cbCommandProvider(char* cmd, int maxlen);
 
 /**
 \brief Initiates the command loop. This function will not return until a command returns ::STATUS_EXIT.

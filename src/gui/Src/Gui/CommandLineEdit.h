@@ -1,6 +1,6 @@
 #pragma once
 
-#include "bridge/bridgemain.h"
+#include "Bridge/bridgemain.h"
 #include "HistoryLineEdit.h"
 #include <QAbstractItemView>
 #include <QCompleter>

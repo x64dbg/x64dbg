@@ -325,8 +325,6 @@ bool cbInstrZydis(int argc, char* argv[])
         case ZYDIS_OPERAND_TYPE_POINTER:
             dprintf_untranslated("pointer: %X:%p\n", op.ptr.segment, op.ptr.offset);
             break;
-        default:
-            break;
         }
     }
 
@@ -359,7 +357,7 @@ bool cbInstrVisualize(int argc, char* argv[])
         duint _size = maxaddr - start;
         Memory<unsigned char*> _data(_size);
         MemRead(_base, _data(), _size);
-        FunctionClear(false);
+        FunctionClear();
 
         //linear search with some trickery
         duint end = 0;
@@ -367,9 +365,9 @@ bool cbInstrVisualize(int argc, char* argv[])
         for(duint addr = start, fardest = 0; addr < maxaddr;)
         {
             //update GUI
-            BpClear(false);
-            BookmarkClear(false);
-            LabelClear(false);
+            BpClear();
+            BookmarkClear();
+            LabelClear();
             SetContextDataEx(hActiveThread, UE_CIP, addr);
             if(end)
                 BpNew(end, true, false, 0, BPNORMAL, 0, nullptr);
@@ -420,8 +418,8 @@ bool cbInstrVisualize(int argc, char* argv[])
 
         //update GUI
         FunctionAdd(start, end, false);
-        BpClear(false);
-        BookmarkClear(false);
+        BpClear();
+        BookmarkClear();
         SetContextDataEx(hActiveThread, UE_CIP, start);
         DebugUpdateGuiAsync(start, false);
     }

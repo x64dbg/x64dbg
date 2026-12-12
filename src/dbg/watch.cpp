@@ -113,7 +113,7 @@ void GuiUpdateWatchViewAsync()
 
 // Global functions
 // Clear all watch
-void WatchClear(bool Terminating)
+void WatchClear()
 {
     if(!watchexpr.empty())
     {

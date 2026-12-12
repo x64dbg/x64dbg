@@ -23,18 +23,16 @@ public:
 
     void expandSelectionUpTo(duint to);
     void setSingleSelection(duint index);
-    duint getInitialSelection() const;
-    duint getSelectionSize() const;
-    duint getSelectionStart() const;
-    duint getSelectionEnd() const;
+    duint getInitialSelection();
+    duint getSelectionSize();
+    duint getSelectionStart();
+    duint getSelectionEnd();
 
     bool isFileOpened() const;
     TraceFileReader* getTraceFile() { return mTraceFile; }
 
     static bool isRecording();
     static bool toggleTraceRecording(QWidget* parent);
-
-    bool hightlightToken(const ZydisTokenizer::SingleToken & token);
 
 private:
     enum TableColumnIndex
@@ -49,7 +47,7 @@ private:
     };
     void setupRightClickContextMenu();
     void makeVisible(duint index);
-    QString getAddrText(dsint cur_addr, char label[MAX_LABEL_SIZE], bool getLabel) const;
+    QString getAddrText(dsint cur_addr, char label[MAX_LABEL_SIZE], bool getLabel);
     RichTextPainter::List getRichBytes(const Instruction_t & instr) const;
     void pushSelectionInto(bool copyBytes, QTextStream & stream, QTextStream* htmlStream = nullptr);
     void copySelectionSlot(bool copyBytes);
@@ -185,7 +183,6 @@ public slots:
 
     void searchConstantSlot();
     void searchMemRefSlot();
-    void searchCallsSlot();
 
     void updateSlot();
 
@@ -199,7 +196,5 @@ private:
     // Go to by address, display the Xref dialog if multiple indicies are found
     void disasmByAddress(duint address, bool history = true);
     TraceWidget* mParent;
-    friend class AccessibleTraceBrowser;
-    int accessibilitySelectedRow() const override;
 };
 

@@ -495,7 +495,7 @@ void stackgetcallstack(duint csp, CALLSTACK* callstack)
 
 void stackupdatesettings()
 {
-    ShowSuspectedCallStack = settingboolget("Engine", "ShowSuspectedCallStack", false);
+    ShowSuspectedCallStack = settingboolget("Engine", "ShowSuspectedCallStack");
     std::vector<CALLSTACKENTRY> dummy;
     if(hActiveThread)
         stackgetcallstack(GetContextDataEx(hActiveThread, UE_CSP), dummy, false);

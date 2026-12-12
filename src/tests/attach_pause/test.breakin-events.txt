@@ -1,5 +1,0 @@
-// This variant is driven entirely by driver.py: the target's main thread blocks
-// forever while a background thread creates a worker thread and emits a debug
-// string between pause requests, verifying that non-pausing debug events do not
-// prevent the repeated pause request from falling back to a break-in thread.
-// This script is not executed.

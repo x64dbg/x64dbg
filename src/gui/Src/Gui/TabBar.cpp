@@ -9,8 +9,8 @@
 #include <QMimeData>
 #include <QMenu>
 
-#include "TabBar.h"
-#include "TabWidget.h"
+#include "tabbar.h"
+#include "tabwidget.h"
 
 //////////////////////////////////////////////////////////////
 // Default Constructor

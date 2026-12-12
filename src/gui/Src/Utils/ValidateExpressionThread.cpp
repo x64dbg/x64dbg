@@ -62,6 +62,6 @@ void ValidateExpressionThread::run()
         {
             mOnExpressionChangedCallback(expression);
         }
-        QThread::msleep(50);
+        Sleep(50);
     }
 }

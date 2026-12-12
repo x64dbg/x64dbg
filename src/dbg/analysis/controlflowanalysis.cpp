@@ -4,25 +4,61 @@
 #include "TitanEngine/TitanEngine.h"
 #include "memory.h"
 #include "function.h"
-#include "database_cb_batcher.h"
 
 ControlFlowAnalysis::ControlFlowAnalysis(duint base, duint size, bool exceptionDirectory)
-    : Analysis(base, size)
+    : Analysis(base, size),
+      mFunctionInfoSize(0),
+      mFunctionInfoData(nullptr)
 {
 #ifdef _WIN64
-    SHARED_ACQUIRE(LockModules);
+    // This will only be valid if the address range is within a loaded module
+    mModuleBase = ModBaseFromAddr(base);
 
-    auto modInfo = ModInfoFromAddr(base);
-    if(modInfo == nullptr)
-        return;
-
-    mModuleBase = modInfo->base;
-
-    if(exceptionDirectory)
+    if(exceptionDirectory && mModuleBase != 0)
     {
-        mRuntimeFunctions = modInfo->runtimeFunctions;
+        char modulePath[MAX_PATH];
+        memset(modulePath, 0, sizeof(modulePath));
+
+        ModPathFromAddr(mModuleBase, modulePath, ARRAYSIZE(modulePath));
+
+        HANDLE fileHandle;
+        DWORD fileSize;
+        HANDLE fileMapHandle;
+        ULONG_PTR fileMapVa;
+        if(StaticFileLoadW(
+                    StringUtils::Utf8ToUtf16(modulePath).c_str(),
+                    UE_ACCESS_READ,
+                    false,
+                    &fileHandle,
+                    &fileSize,
+                    &fileMapHandle,
+                    &fileMapVa))
+        {
+            // Find a pointer to IMAGE_DIRECTORY_ENTRY_EXCEPTION for later use
+            auto virtualOffset = GetPE32DataFromMappedFile(fileMapVa, IMAGE_DIRECTORY_ENTRY_EXCEPTION, UE_SECTIONVIRTUALOFFSET);
+            mFunctionInfoSize = duint(GetPE32DataFromMappedFile(fileMapVa, IMAGE_DIRECTORY_ENTRY_EXCEPTION, UE_SECTIONVIRTUALSIZE));
+
+            // Unload the file
+            StaticFileUnloadW(nullptr, false, fileHandle, fileSize, fileMapHandle, fileMapVa);
+
+            // Get a copy of the function table
+            if(virtualOffset)
+            {
+                // Read the table into a buffer
+                mFunctionInfoData = emalloc(mFunctionInfoSize);
+
+                if(mFunctionInfoData)
+                    MemRead(virtualOffset + mModuleBase, mFunctionInfoData, mFunctionInfoSize);
+            }
+        }
     }
 #endif //_WIN64
+}
+
+ControlFlowAnalysis::~ControlFlowAnalysis()
+{
+    if(mFunctionInfoData)
+        efree(mFunctionInfoData);
 }
 
 void ControlFlowAnalysis::Analyse()
@@ -50,8 +86,6 @@ void ControlFlowAnalysis::Analyse()
 
 void ControlFlowAnalysis::SetMarkers()
 {
-    DbCallbackBatcher batcher;
-
     FunctionDelRange(mBase, mBase + mSize - 1, false);
     auto size = mFunctionRanges.size();
     for(auto i = size - 1; i != -1; i--)
@@ -202,16 +236,18 @@ void ControlFlowAnalysis::BasicBlocks()
 
 #ifdef _WIN64
     auto count = 0;
-    for(const auto & Function : mRuntimeFunctions)
+    enumerateFunctionRuntimeEntries64([&](PRUNTIME_FUNCTION Function)
     {
-        auto funcAddr = mModuleBase + Function.BeginAddress;
-        auto funcEnd = mModuleBase + Function.EndAddress;
+        auto funcAddr = mModuleBase + Function->BeginAddress;
+        auto funcEnd = mModuleBase + Function->EndAddress;
 
         // If within limits...
         if(inRange(funcAddr) && inRange(funcEnd))
             mFunctionStarts.insert(funcAddr);
-    };
-    dprintf("%d functions from the exception directory...\n", (int)mRuntimeFunctions.size());
+        count++;
+        return true;
+    });
+    dprintf("%d functions from the exception directory...\n", count);
 #endif // _WIN64
 
     dprintf("%d basic blocks, %d function starts detected...\n", int(mBlocks.size()), int(mFunctionStarts.size()));
@@ -397,3 +433,22 @@ duint ControlFlowAnalysis::getReferenceOperand() const
     }
     return 0;
 }
+
+#ifdef _WIN64
+void ControlFlowAnalysis::enumerateFunctionRuntimeEntries64(const std::function<bool(PRUNTIME_FUNCTION)> & Callback) const
+{
+    if(!mFunctionInfoData)
+        return;
+
+    // Get the table pointer and size
+    auto functionTable = PRUNTIME_FUNCTION(mFunctionInfoData);
+    auto totalCount = mFunctionInfoSize / sizeof(RUNTIME_FUNCTION);
+
+    // Enumerate each entry
+    for(duint i = 0; i < totalCount; i++)
+    {
+        if(!Callback(&functionTable[i]))
+            break;
+    }
+}
+#endif // _WIN64

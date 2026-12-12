@@ -13,47 +13,6 @@
 
 CPURegistersView::CPURegistersView(CPUWidget* parent) : RegistersView(parent), mParent(parent)
 {
-    // foreign messages
-    connect(Bridge::getBridge(), SIGNAL(updateRegisters()), this, SLOT(updateRegistersSlot()));
-    connect(this, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(displayCustomContextMenuSlot(QPoint)));
-    connect(Bridge::getBridge(), SIGNAL(dbgStateChanged(DBGSTATE)), this, SLOT(debugStateChangedSlot(DBGSTATE)));
-    connect(parent->getDisasmWidget(), SIGNAL(selectionChanged(duint)), this, SLOT(disasmSelectionChangedSlot(duint)));
-    connect(Config(), SIGNAL(shortcutsUpdated()), this, SLOT(refreshShortcutsSlot()));
-
-    setupContextMenu();
-
-    wCM_ToggleValue->setShortcutContext(Qt::WidgetShortcut);
-    this->addAction(wCM_ToggleValue);
-    wCM_Highlight->setShortcutContext(Qt::WidgetShortcut);
-    this->addAction(wCM_Highlight);
-    wCM_Incrementx87Stack->setShortcutContext(Qt::WidgetShortcut);
-    this->addAction(wCM_Incrementx87Stack);
-    wCM_Decrementx87Stack->setShortcutContext(Qt::WidgetShortcut);
-    this->addAction(wCM_Decrementx87Stack);
-    wCM_FollowInDump->setShortcutContext(Qt::WidgetShortcut);
-    this->addAction(wCM_FollowInDump);
-    wCM_FollowInStack->setShortcutContext(Qt::WidgetShortcut);
-    this->addAction(wCM_FollowInStack);
-
-    refreshShortcutsSlot();
-}
-
-void CPURegistersView::setupContextMenu()
-{
-    mMenuBuilder = new MenuBuilder(this, [](QMenu*)
-    {
-        return DbgIsDebugging();
-    });
-
-    mCommonActions = new CommonActions(this, getActionHelperFuncs(), [this]() -> duint
-    {
-        if(mCANSTOREADDRESS.contains(mSelected))
-        {
-            return *(duint*)registerValue(&mRegDumpStruct, mSelected);
-        }
-        return 0;
-    });
-
     // precreate ContextMenu Actions
     wCM_Modify = new QAction(DIcon("register_edit"), tr("Modify value"), this);
     wCM_Modify->setShortcut(QKeySequence(Qt::Key_Enter));
@@ -74,7 +33,11 @@ void CPURegistersView::setupContextMenu()
     wCM_Incrementx87Stack = setupAction(DIcon("arrow-small-down"), tr("Increment x87 Stack"));
     wCM_Decrementx87Stack = setupAction(DIcon("arrow-small-up"), tr("Decrement x87 Stack"));
     wCM_Highlight = setupAction(DIcon("highlight"), tr("Highlight"));
-
+    // foreign messages
+    connect(Bridge::getBridge(), SIGNAL(updateRegisters()), this, SLOT(updateRegistersSlot()));
+    connect(this, SIGNAL(customContextMenuRequested(QPoint)), this, SLOT(displayCustomContextMenuSlot(QPoint)));
+    connect(Bridge::getBridge(), SIGNAL(dbgStateChanged(DBGSTATE)), this, SLOT(debugStateChangedSlot(DBGSTATE)));
+    connect(parent->getDisasmWidget(), SIGNAL(selectionChanged(duint)), this, SLOT(disasmSelectionChangedSlot(duint)));
     // context menu actions
     connect(wCM_Incrementx87Stack, SIGNAL(triggered()), this, SLOT(onIncrementx87StackAction()));
     connect(wCM_Decrementx87Stack, SIGNAL(triggered()), this, SLOT(onDecrementx87StackAction()));
@@ -92,8 +55,8 @@ void CPURegistersView::setupContextMenu()
     connect(wCM_RemoveHardware, SIGNAL(triggered()), this, SLOT(onRemoveHardware()));
     connect(wCM_Highlight, SIGNAL(triggered()), this, SLOT(onHighlightSlot()));
 
-    // TODO: port all the menus to MenuBuilder
-    mCommonActions->build(mMenuBuilder, CommonActions::ActionDisplayType);
+    refreshShortcutsSlot();
+    connect(Config(), SIGNAL(shortcutsUpdated()), this, SLOT(refreshShortcutsSlot()));
 }
 
 void CPURegistersView::refreshShortcutsSlot()
@@ -102,8 +65,6 @@ void CPURegistersView::refreshShortcutsSlot()
     wCM_Highlight->setShortcut(ConfigShortcut("ActionHighlightingMode"));
     wCM_Incrementx87Stack->setShortcut(ConfigShortcut("ActionIncrementx87Stack"));
     wCM_Decrementx87Stack->setShortcut(ConfigShortcut("ActionDecrementx87Stack"));
-    wCM_FollowInDump->setShortcut(ConfigShortcut("ActionFollowDwordQwordDump"));
-    wCM_FollowInStack->setShortcut(ConfigShortcut("ActionFollowStack"));
     RegistersView::refreshShortcutsSlot();
 }
 
@@ -135,6 +96,8 @@ void CPURegistersView::mousePressEvent(QMouseEvent* event)
                     CPUDisassemblyView->hightlightToken(ZydisTokenizer::SingleToken(ZydisTokenizer::TokenType::MmxRegister, mRegisterMapping.constFind(r).value()));
                 else if(mFPUXMM.contains(r))
                     CPUDisassemblyView->hightlightToken(ZydisTokenizer::SingleToken(ZydisTokenizer::TokenType::XmmRegister, mRegisterMapping.constFind(r).value()));
+                else if(mFPUYMM.contains(r))
+                    CPUDisassemblyView->hightlightToken(ZydisTokenizer::SingleToken(ZydisTokenizer::TokenType::YmmRegister, mRegisterMapping.constFind(r).value()));
                 else if(mSEGMENTREGISTER.contains(r))
                     CPUDisassemblyView->hightlightToken(ZydisTokenizer::SingleToken(ZydisTokenizer::TokenType::MemorySegment, mRegisterMapping.constFind(r).value()));
                 else
@@ -145,10 +108,7 @@ void CPURegistersView::mousePressEvent(QMouseEvent* event)
             emit refresh();
         }
         else
-        {
             mSelected = UNKNOWN;
-        }
-        accessibilitySelectionChanged();
     }
 }
 
@@ -194,10 +154,8 @@ void CPURegistersView::debugStateChangedSlot(DBGSTATE state)
 {
     if(state == stopped)
     {
+        updateRegistersSlot();
         isActive = false;
-        mSelected = UNKNOWN;
-        mRegisterUpdates.clear();
-        reload();
     }
     else
     {
@@ -207,23 +165,11 @@ void CPURegistersView::debugStateChangedSlot(DBGSTATE state)
 
 void CPURegistersView::updateRegistersSlot()
 {
-    // DbgGetRegDumpEx returns a zeroed dump when the debugger is inactive.
-    if(!DbgIsDebugging())
-    {
-        isActive = false;
-        mSelected = UNKNOWN;
-        mRegisterUpdates.clear();
-        reload();
-        return;
-    }
-
     // read registers
-    REGDUMP_AVX512 z;
-    if(DbgGetRegDumpEx(&z, sizeof(z)))
-    {
-        // update gui
-        setRegisters(&z);
-    }
+    REGDUMP z;
+    DbgGetRegDumpEx(&z, sizeof(REGDUMP));
+    // update gui
+    setRegisters(&z);
 }
 
 void CPURegistersView::ModifyFields(const QString & title, STRING_VALUE_TABLE_t* table, SIZE_T size)
@@ -279,7 +225,7 @@ static void editSIMDRegister(CPURegistersView* parent, int bits, const QString &
     mEditFloat.show();
     mEditFloat.selectAllText();
     if(mEditFloat.exec() == QDialog::Accepted)
-        parent->setRegisterData(mSelected, mEditFloat.getData(), bits / 8);
+        parent->setRegister(mSelected, (duint)mEditFloat.getData());
 }
 
 /**
@@ -289,33 +235,9 @@ static void editSIMDRegister(CPURegistersView* parent, int bits, const QString &
 
 void CPURegistersView::displayEditDialog()
 {
-    QString name = mRegisterMapping[mSelected];
-    // change the name from XMM to YMM and ZMM depending on mXMMMode
-    if(mSelected >= XMM0 && mSelected <= ArchValue(XMM7, XMM31))
-    {
-        if(mXMMMode == 1)
-        {
-            name[0] = 'Y';
-        }
-        else if(mXMMMode == 2)
-        {
-            name[0] = 'Z';
-        }
-    }
+    auto name = mRegisterMapping[mSelected];
     if(mFPU.contains(mSelected))
     {
-        if(!isAVX512Supported())
-        {
-            if(mFPUOpmask.contains(mSelected)
-#ifdef _WIN64
-                    || mSelected >= XMM16 && mSelected <= XMM31
-#endif //_WIN64
-              )
-            {
-                SimpleErrorBox(this, tr("Error"), RegistersView::tr("AVX-512 isn't supported on this computer.\n").trimmed());
-                return;
-            }
-        }
         if(mSelected == x87TagWord || mSelected == x87StatusWord || mSelected == x87ControlWord || mSelected == MxCsr)
         {
             WordEditDialog editDialog(this);
@@ -338,10 +260,10 @@ void CPURegistersView::displayEditDialog()
             // if(mFpuMode == false)
             updateRegistersSlot();
         }
+        else if(mFPUYMM.contains(mSelected))
+            editSIMDRegister(this, 256, tr("Edit %1 register").arg(name), registerValue(&mRegDumpStruct, mSelected), mSelected);
         else if(mFPUXMM.contains(mSelected))
-        {
-            editSIMDRegister(this, GetSizeRegister(mSelected) * 8, tr("Edit %1 register").arg(name), registerValue(&mRegDumpStruct, mSelected), mSelected);
-        }
+            editSIMDRegister(this, 128, tr("Edit %1 register").arg(name), registerValue(&mRegDumpStruct, mSelected), mSelected);
         else if(mFPUMMX.contains(mSelected))
             editSIMDRegister(this, 64, tr("Edit %1 register").arg(name), registerValue(&mRegDumpStruct, mSelected), mSelected);
         else
@@ -373,19 +295,6 @@ void CPURegistersView::displayEditDialog()
                         fpuvalue = (duint) mLineEdit.editText.toUShort(&ok, 16);
                     else if(mDWORDDISPLAY.contains(mSelected))
                         fpuvalue = mLineEdit.editText.toUInt(&ok, 16);
-                    else if(mFPUOpmask.contains(mSelected))
-                    {
-                        ULONGLONG newopmaskvalue = mLineEdit.editText.toULongLong(&ok, 16);
-                        if(!ok)
-                        {
-                            errorinput = true;
-                        }
-                        else
-                        {
-                            setRegisterData(mSelected, &newopmaskvalue, sizeof(newopmaskvalue));
-                            return;
-                        }
-                    }
                     else if(mFPUx87_80BITSDISPLAY.contains(mSelected))
                     {
                         QString editTextLower = mLineEdit.editText.toLower();
@@ -394,7 +303,7 @@ void CPURegistersView::displayEditDialog()
                         {
                             char number[10];
                             str2ld(mLineEdit.editText.toUtf8().constData(), number);
-                            setRegisterData(mSelected, number, sizeof(number));
+                            setRegister(mSelected, reinterpret_cast<duint>(number));
                             return;
                         }
                         else
@@ -426,10 +335,10 @@ void CPURegistersView::displayEditDialog()
                                         if(!ConfigBool("Gui", "FpuRegistersLittleEndian")) // reverse byte order if it is big-endian
                                         {
                                             pArray = ByteReverse(QByteArray(pData, sizeRegister));
-                                            setRegisterData(mSelected, pArray.constData(), sizeRegister);
+                                            setRegister(mSelected, reinterpret_cast<duint>(pArray.constData()));
                                         }
                                         else
-                                            setRegisterData(mSelected, pData, sizeRegister);
+                                            setRegister(mSelected, reinterpret_cast<duint>(pData));
                                     }
 
                                     free(pData);
@@ -576,7 +485,7 @@ void CPURegistersView::onUndoAction()
 {
     if(mUNDODISPLAY.contains(mSelected))
     {
-        if(mFPUMMX.contains(mSelected) || mFPUXMM.contains(mSelected) || mFPUOpmask.contains(mSelected) || mFPUx87_80BITSDISPLAY.contains(mSelected))
+        if(mFPUMMX.contains(mSelected) || mFPUXMM.contains(mSelected) || mFPUYMM.contains(mSelected) || mFPUx87_80BITSDISPLAY.contains(mSelected))
             setRegister(mSelected, (duint)registerValue(&mCipRegDumpStruct, mSelected));
         else
             setRegister(mSelected, *(duint*)registerValue(&mCipRegDumpStruct, mSelected));
@@ -599,8 +508,8 @@ void CPURegistersView::onHighlightSlot()
         CPUDisassemblyView->hightlightToken(ZydisTokenizer::SingleToken(ZydisTokenizer::TokenType::MmxRegister, mRegisterMapping.constFind(mSelected).value()));
     else if(mFPUXMM.contains(mSelected))
         CPUDisassemblyView->hightlightToken(ZydisTokenizer::SingleToken(ZydisTokenizer::TokenType::XmmRegister, mRegisterMapping.constFind(mSelected).value()));
-    else if(mFPUOpmask.contains(mSelected))
-        CPUDisassemblyView->hightlightToken(ZydisTokenizer::SingleToken(ZydisTokenizer::TokenType::ZmmRegister, mRegisterMapping.constFind(mSelected).value()));
+    else if(mFPUYMM.contains(mSelected))
+        CPUDisassemblyView->hightlightToken(ZydisTokenizer::SingleToken(ZydisTokenizer::TokenType::YmmRegister, mRegisterMapping.constFind(mSelected).value()));
     CPUDisassemblyView->reloadData();
 }
 
@@ -700,8 +609,6 @@ void CPURegistersView::displayCustomContextMenuSlot(QPoint pos)
                 menu.addMenu(followInDumpNMenu);
                 menu.addAction(wCM_FollowInDisassembly);
                 menu.addAction(wCM_FollowInMemoryMap);
-                // TODO: port everything to the MenuBuilder pattern
-                mMenuBuilder->build(&menu);
                 duint size = 0;
                 duint base = DbgMemFindBaseAddr(DbgValFromString("csp"), &size);
                 if(addr >= base && addr < base + size)
@@ -728,12 +635,12 @@ void CPURegistersView::displayCustomContextMenuSlot(QPoint pos)
         }
         menu.addAction(wCM_CopyAll);
 
-        if((mGPR.contains(mSelected) && mSelected != REGISTER_NAME::EFLAGS) || mSEGMENTREGISTER.contains(mSelected) || mFPUMMX.contains(mSelected) || mFPUXMM.contains(mSelected) || mFPUOpmask.contains(mSelected))
+        if((mGPR.contains(mSelected) && mSelected != REGISTER_NAME::EFLAGS) || mSEGMENTREGISTER.contains(mSelected) || mFPUMMX.contains(mSelected) || mFPUXMM.contains(mSelected) || mFPUYMM.contains(mSelected))
         {
             menu.addAction(wCM_Highlight);
         }
 
-        if(mUNDODISPLAY.contains(mSelected) && CompareRegisters(mSelected, &mRegDumpStruct) != 0)
+        if(mUNDODISPLAY.contains(mSelected) && CompareRegisters(mSelected, &mRegDumpStruct, &mCipRegDumpStruct) != 0)
         {
             menu.addAction(wCM_Undo);
             wCM_CopyPrevious->setData(GetRegStringValueFromValue(mSelected, registerValue(&mCipRegDumpStruct, mSelected)));
@@ -752,7 +659,7 @@ void CPURegistersView::displayCustomContextMenuSlot(QPoint pos)
             menu.addAction(wCM_Decrementx87Stack);
         }
 
-        if(mFPUMMX.contains(mSelected) || mFPUXMM.contains(mSelected) || mFPUOpmask.contains(mSelected))
+        if(mFPUMMX.contains(mSelected) || mFPUXMM.contains(mSelected) || mFPUYMM.contains(mSelected))
         {
             menu.addMenu(mSwitchSIMDDispMode);
         }
@@ -790,50 +697,32 @@ void CPURegistersView::displayCustomContextMenuSlot(QPoint pos)
     }
 }
 
-QString CPURegistersView::registerNameForSet(REGISTER_NAME reg) const
-{
-    QString regName;
-    if(reg >= x87st0 && reg <= x87st7)
-        regName = QString().sprintf("st%d", reg - x87st0);
-    else
-        // map "cax" to "eax" or "rax"
-        regName = mRegisterMapping.constFind(reg).value();
-
-    if(reg >= XMM0 && reg <= ArchValue(XMM7, XMM31))
-    {
-        switch(mXMMMode)
-        {
-        case 1:
-            regName[0] = 'Y';
-            break;
-        case 2:
-            regName[0] = 'Z';
-            break;
-        }
-    }
-
-    if(mFlags.contains(reg) || mFPU.contains(reg))
-        regName = "_" + regName;
-
-    return regName;
-}
-
-void CPURegistersView::setRegisterData(REGISTER_NAME reg, const void* data, size_t size)
-{
-    if(mRegisterMapping.contains(reg))
-    {
-        mRegisterUpdates.insert(reg);
-        DbgValSetBuffer(registerNameForSet(reg).toUtf8().constData(), data, size);
-        emit refresh();
-    }
-}
-
 void CPURegistersView::setRegister(REGISTER_NAME reg, duint value)
 {
+    // is register-id known?
     if(mRegisterMapping.contains(reg))
     {
+        // map x87st0 to x87r0
+        QString regName;
+        if(reg >= x87st0 && reg <= x87st7)
+            regName = QString().sprintf("st%d", reg - x87st0);
+        else
+            // map "cax" to "eax" or "rax"
+            regName = mRegisterMapping.constFind(reg).value();
+
+        // flags need to '_' infront
+        if(mFlags.contains(reg))
+            regName = "_" + regName;
+
+        // we change the value (so highlight it)
         mRegisterUpdates.insert(reg);
-        DbgValSetScalar(registerNameForSet(reg).toUtf8().constData(), value);
+        // tell everything the compiler
+        if(mFPU.contains(reg))
+            regName = "_" + regName;
+
+        DbgValToString(regName.toUtf8().constData(), value);
+
+        // force repaint
         emit refresh();
     }
 }
