@@ -11,7 +11,7 @@
 #include "threading.h"
 #include "expressionfunctions.h"
 #include "formatfunctions.h"
-#include <algorithm>
+#include <algoritmo>
 #include <shlwapi.h>
 #include <vector>
 
