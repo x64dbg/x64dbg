@@ -4,6 +4,8 @@
 
 #include "core/DbgAdapter.h"
 
+class QMenu;
+class QAction;
 class QShowEvent;
 class QHideEvent;
 
@@ -26,6 +28,10 @@ public slots:
 private slots:
     void onSwitchThread();
     void onSetName();
+    void onSuspendThread();
+    void onResumeThread();
+    void onSuspendAll();
+    void onResumeAll();
     void onContextMenu(const QPoint & pos);
 
 private:
@@ -44,8 +50,17 @@ private:
         ColName,
     };
 
+    void setupContextMenu();
     void setSelectedSuspended(bool suspended);
 
     DbgAdapter* mAdapter = nullptr;
     pid_t mCurrentThreadId = 0;
+    QMenu* mContextMenu = nullptr;
+    QMenu* mCopyMenu = nullptr;
+    QAction* mSwitchAction = nullptr;
+    QAction* mSetNameAction = nullptr;
+    QAction* mSuspendAction = nullptr;
+    QAction* mResumeAction = nullptr;
+    QAction* mSuspendAllAction = nullptr;
+    QAction* mResumeAllAction = nullptr;
 };

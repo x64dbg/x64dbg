@@ -22,7 +22,6 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
-#include <algorithm>
 #include <utility>
 
 namespace
@@ -113,11 +112,11 @@ QWidget* SettingsDialog::createSignalsTab()
     mSignalSearch = new QLineEdit(tab);
     mSignalSearch->setPlaceholderText(tr("Filter by number, name, or description..."));
     mSignalSearch->setClearButtonEnabled(true);
-    connect(mSignalSearch, &QLineEdit::textChanged, this, &SettingsDialog::applySignalTableFilter);
+    connect(mSignalSearch, &QLineEdit::textChanged, this, &SettingsDialog::onSignalFilterTextChanged);
     connect(mSignalSearch, &QLineEdit::returnPressed, this, &SettingsDialog::onSignalSearchReturnPressed);
 
     mModifiedOnly = new QCheckBox(tr("Modified only"), tab);
-    connect(mModifiedOnly, &QCheckBox::toggled, this, &SettingsDialog::applySignalTableFilter);
+    connect(mModifiedOnly, &QCheckBox::toggled, this, &SettingsDialog::onSignalFilterTextChanged);
 
     mLastSignalButton = new QPushButton(tr("Last signal"), tab);
     connect(mLastSignalButton, &QPushButton::clicked, this, &SettingsDialog::onSelectLastSignal);
@@ -168,46 +167,57 @@ QWidget* SettingsDialog::createSignalsTab()
     return tab;
 }
 
-QCheckBox* SettingsDialog::addBoolCheck(QBoxLayout* layout, QWidget* parent, const QString & label,
-                                        const char* section, const char* key, const bool tokenizer)
-{
-    auto* chk = new QCheckBox(label, parent);
-    layout->addWidget(chk);
-    connect(chk, &QCheckBox::toggled, this, &SettingsDialog::updateDirtyState);
-    mBoolSettings.push_back({chk, section, key, tokenizer});
-    return chk;
-}
-
 QWidget* SettingsDialog::createDisassemblerTab()
 {
     const auto tab = new QWidget(this);
 
     const auto formattingGroup = new QGroupBox(tr("Formatting"), tab);
-    const auto formattingLayout = new QVBoxLayout(formattingGroup);
-    addBoolCheck(formattingLayout, formattingGroup, tr("Uppercase disassembly"), "Disassembler", "Uppercase", true);
-    addBoolCheck(formattingLayout, formattingGroup, tr("Spaces after argument commas"), "Disassembler", "ArgumentSpaces", true);
-    addBoolCheck(formattingLayout, formattingGroup, tr("Spaces inside memory brackets"), "Disassembler", "MemorySpaces", true);
-    addBoolCheck(formattingLayout, formattingGroup, tr("Tab between mnemonic and arguments"), "Disassembler", "TabbedMnemonic", true);
-    addBoolCheck(formattingLayout, formattingGroup, tr("Hide pointer sizes (qword ptr, etc.)"), "Disassembler", "HidePointerSizes", true);
-    addBoolCheck(formattingLayout, formattingGroup, tr("Hide default segment prefixes"), "Disassembler", "HideNormalSegments", true);
+    mChkUppercase = new QCheckBox(tr("Uppercase disassembly"), formattingGroup);
+    mChkArgumentSpaces = new QCheckBox(tr("Spaces after argument commas"), formattingGroup);
+    mChkMemorySpaces = new QCheckBox(tr("Spaces inside memory brackets"), formattingGroup);
+    mChkTabbedMnemonic = new QCheckBox(tr("Tab between mnemonic and arguments"), formattingGroup);
+    mChkHidePointerSizes = new QCheckBox(tr("Hide pointer sizes (qword ptr, etc.)"), formattingGroup);
+    mChkHideNormalSegments = new QCheckBox(tr("Hide default segment prefixes"), formattingGroup);
 
     mComboValueNotation = new QComboBox(formattingGroup);
     mComboValueNotation->addItem(tr("None (FF)"), static_cast<int>(DisasmValueNotationNone));
     mComboValueNotation->addItem(tr("C (0xFF)"), static_cast<int>(DisasmValueNotationC));
     mComboValueNotation->addItem(tr("MASM (FFh)"), static_cast<int>(DisasmValueNotationMASM));
-    connect(mComboValueNotation, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, &SettingsDialog::updateDirtyState);
 
     const auto notationLayout = new QFormLayout();
     notationLayout->setContentsMargins(0, 4, 0, 0);
     notationLayout->addRow(tr("Value notation:"), mComboValueNotation);
+
+    const auto formattingLayout = new QVBoxLayout(formattingGroup);
+    formattingLayout->addWidget(mChkUppercase);
+    formattingLayout->addWidget(mChkArgumentSpaces);
+    formattingLayout->addWidget(mChkMemorySpaces);
+    formattingLayout->addWidget(mChkTabbedMnemonic);
+    formattingLayout->addWidget(mChkHidePointerSizes);
+    formattingLayout->addWidget(mChkHideNormalSegments);
     formattingLayout->addLayout(notationLayout);
 
     const auto interactionGroup = new QGroupBox(tr("Interaction"), tab);
+    mChkNoHighlightOperands = new QCheckBox(tr("Do not highlight operands"), interactionGroup);
+    mChkPermanentHighlighting = new QCheckBox(tr("Permanent highlighting mode"), interactionGroup);
+    mChkNoBranchPreview = new QCheckBox(tr("Disable branch disassembly preview popup"), interactionGroup);
+
     const auto interactionLayout = new QVBoxLayout(interactionGroup);
-    addBoolCheck(interactionLayout, interactionGroup, tr("Do not highlight operands"), "Disassembler", "NoHighlightOperands", true);
-    addBoolCheck(interactionLayout, interactionGroup, tr("Permanent highlighting mode"), "Disassembler", "PermanentHighlightingMode", true);
-    addBoolCheck(interactionLayout, interactionGroup, tr("Disable branch disassembly preview popup"), "Disassembler", "NoBranchDisasmPreview");
+    interactionLayout->addWidget(mChkNoHighlightOperands);
+    interactionLayout->addWidget(mChkPermanentHighlighting);
+    interactionLayout->addWidget(mChkNoBranchPreview);
+
+    for(auto* chk :
+            {
+                mChkUppercase, mChkArgumentSpaces, mChkMemorySpaces, mChkTabbedMnemonic,
+                mChkHidePointerSizes, mChkHideNormalSegments, mChkNoHighlightOperands,
+                mChkPermanentHighlighting, mChkNoBranchPreview
+            })
+    {
+        connect(chk, &QCheckBox::toggled, this, &SettingsDialog::updateDirtyState);
+    }
+    connect(mComboValueNotation, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &SettingsDialog::updateDirtyState);
 
     const auto layout = new QVBoxLayout(tab);
     layout->addWidget(formattingGroup);
@@ -221,27 +231,27 @@ QWidget* SettingsDialog::createGeneralTab()
     const auto tab = new QWidget(this);
 
     const auto sessionGroup = new QGroupBox(tr("Session"), tab);
-    const auto sessionLayout = new QVBoxLayout(sessionGroup);
-    mChkShowAttachConfirmation = addBoolCheck(
-                                     sessionLayout, sessionGroup,
-                                     tr("Ask whether to terminate or detach when switching or closing a debuggee"),
-                                     "Gui", "ShowAttachConfirmation");
-    mChkDetachOnAttach = addBoolCheck(
-                             sessionLayout, sessionGroup,
-                             tr("Detach instead of terminating launched processes when confirmation is disabled"),
-                             "Engine", "DetachOnAttach");
+    mChkShowAttachConfirmation = new QCheckBox(
+        tr("Ask whether to terminate or detach when switching or closing a debuggee"), sessionGroup);
+    mChkDetachOnAttach = new QCheckBox(
+        tr("Detach instead of terminating launched processes when confirmation is disabled"), sessionGroup);
     connect(mChkShowAttachConfirmation, &QCheckBox::toggled, this, [this](const bool checked)
     {
         mChkDetachOnAttach->setEnabled(!checked);
+        updateDirtyState();
     });
+    connect(mChkDetachOnAttach, &QCheckBox::toggled, this, &SettingsDialog::updateDirtyState);
+
+    const auto sessionLayout = new QVBoxLayout(sessionGroup);
+    sessionLayout->addWidget(mChkShowAttachConfirmation);
+    sessionLayout->addWidget(mChkDetachOnAttach);
 
     const auto memMapGroup = new QGroupBox(tr("Memory Map"), tab);
-    const auto memMapLayout = new QVBoxLayout(memMapGroup);
-    addBoolCheck(memMapLayout, memMapGroup, tr("Show region view instead of section view"), "Engine", "ListAllPages");
+    mChkListAllPages = new QCheckBox(tr("Show region view instead of section view"), memMapGroup);
+    connect(mChkListAllPages, &QCheckBox::toggled, this, &SettingsDialog::updateDirtyState);
 
-    const auto symbolsGroup = new QGroupBox(tr("Symbols"), tab);
-    const auto symbolsLayout = new QVBoxLayout(symbolsGroup);
-    addBoolCheck(symbolsLayout, symbolsGroup, tr("Undecorate C++ symbol names"), "Engine", "UndecorateSymbolNames");
+    const auto memMapLayout = new QVBoxLayout(memMapGroup);
+    memMapLayout->addWidget(mChkListAllPages);
 
     const auto storageGroup = new QGroupBox(tr("Settings File"), tab);
     const auto pathEdit = new QLineEdit(mSettingsPath, storageGroup);
@@ -252,7 +262,6 @@ QWidget* SettingsDialog::createGeneralTab()
     const auto layout = new QVBoxLayout(tab);
     layout->addWidget(sessionGroup);
     layout->addWidget(memMapGroup);
-    layout->addWidget(symbolsGroup);
     layout->addWidget(storageGroup);
     layout->addStretch(1);
     return tab;
@@ -266,15 +275,26 @@ void SettingsDialog::loadSettings()
     mSavedSignalFilters = mSignalFilters;
     populateSignalTable();
 
-    for(const auto & entry : mBoolSettings)
-        entry.box->setChecked(ConfigBool(entry.section, entry.key));
-    mChkDetachOnAttach->setEnabled(!mChkShowAttachConfirmation->isChecked());
-
+    mChkUppercase->setChecked(ConfigBool("Disassembler", "Uppercase"));
+    mChkArgumentSpaces->setChecked(ConfigBool("Disassembler", "ArgumentSpaces"));
+    mChkMemorySpaces->setChecked(ConfigBool("Disassembler", "MemorySpaces"));
+    mChkTabbedMnemonic->setChecked(ConfigBool("Disassembler", "TabbedMnemonic"));
+    mChkHidePointerSizes->setChecked(ConfigBool("Disassembler", "HidePointerSizes"));
+    mChkHideNormalSegments->setChecked(ConfigBool("Disassembler", "HideNormalSegments"));
     const duint notation = ConfigUint("Disassembler", "0xPrefixValues");
     const int notationIndex = notation <= static_cast<duint>(DisasmValueNotationMASM)
                               ? mComboValueNotation->findData(static_cast<int>(notation))
                               : -1;
     mComboValueNotation->setCurrentIndex(notationIndex >= 0 ? notationIndex : 0);
+    mChkNoHighlightOperands->setChecked(ConfigBool("Disassembler", "NoHighlightOperands"));
+    mChkPermanentHighlighting->setChecked(ConfigBool("Disassembler", "PermanentHighlightingMode"));
+    mChkNoBranchPreview->setChecked(ConfigBool("Disassembler", "NoBranchDisasmPreview"));
+
+    const bool showAttachConfirm = ConfigBool("Gui", "ShowAttachConfirmation");
+    mChkShowAttachConfirmation->setChecked(showAttachConfirm);
+    mChkDetachOnAttach->setChecked(ConfigBool("Engine", "DetachOnAttach"));
+    mChkDetachOnAttach->setEnabled(!showAttachConfirm);
+    mChkListAllPages->setChecked(ConfigBool("Engine", "ListAllPages"));
 
     updateDirtyState();
 }
@@ -296,13 +316,20 @@ bool SettingsDialog::hasUnsavedChanges() const
 
     const duint notation = ConfigUint("Disassembler", "0xPrefixValues");
     const duint selectedNotation = static_cast<duint>(mComboValueNotation->currentData().toInt());
-    if(selectedNotation != notation)
-        return true;
 
-    return std::any_of(mBoolSettings.begin(), mBoolSettings.end(), [](const BoolSetting & entry)
-    {
-        return entry.box->isChecked() != ConfigBool(entry.section, entry.key);
-    });
+    return mChkUppercase->isChecked() != ConfigBool("Disassembler", "Uppercase") ||
+           mChkArgumentSpaces->isChecked() != ConfigBool("Disassembler", "ArgumentSpaces") ||
+           mChkMemorySpaces->isChecked() != ConfigBool("Disassembler", "MemorySpaces") ||
+           mChkTabbedMnemonic->isChecked() != ConfigBool("Disassembler", "TabbedMnemonic") ||
+           mChkHidePointerSizes->isChecked() != ConfigBool("Disassembler", "HidePointerSizes") ||
+           mChkHideNormalSegments->isChecked() != ConfigBool("Disassembler", "HideNormalSegments") ||
+           selectedNotation != notation ||
+           mChkNoHighlightOperands->isChecked() != ConfigBool("Disassembler", "NoHighlightOperands") ||
+           mChkPermanentHighlighting->isChecked() != ConfigBool("Disassembler", "PermanentHighlightingMode") ||
+           mChkNoBranchPreview->isChecked() != ConfigBool("Disassembler", "NoBranchDisasmPreview") ||
+           mChkShowAttachConfirmation->isChecked() != ConfigBool("Gui", "ShowAttachConfirmation") ||
+           mChkDetachOnAttach->isChecked() != ConfigBool("Engine", "DetachOnAttach") ||
+           mChkListAllPages->isChecked() != ConfigBool("Engine", "ListAllPages");
 }
 
 void SettingsDialog::updateDirtyState()
@@ -317,10 +344,21 @@ bool SettingsDialog::saveSettings()
     bool guiOptionsChanged = false;
     const bool signalsChanged = signalsModifiedFromSaved();
 
-    for(const auto & entry : mBoolSettings)
-        saveBoolSetting(entry.section, entry.key, entry.box->isChecked(), entry.tokenizer ? tokenizerChanged : guiOptionsChanged);
+    saveBoolSetting("Disassembler", "Uppercase", mChkUppercase->isChecked(), tokenizerChanged);
+    saveBoolSetting("Disassembler", "ArgumentSpaces", mChkArgumentSpaces->isChecked(), tokenizerChanged);
+    saveBoolSetting("Disassembler", "MemorySpaces", mChkMemorySpaces->isChecked(), tokenizerChanged);
+    saveBoolSetting("Disassembler", "TabbedMnemonic", mChkTabbedMnemonic->isChecked(), tokenizerChanged);
+    saveBoolSetting("Disassembler", "HidePointerSizes", mChkHidePointerSizes->isChecked(), tokenizerChanged);
+    saveBoolSetting("Disassembler", "HideNormalSegments", mChkHideNormalSegments->isChecked(), tokenizerChanged);
     saveUintSetting("Disassembler", "0xPrefixValues",
                     static_cast<duint>(mComboValueNotation->currentData().toInt()), tokenizerChanged);
+    saveBoolSetting("Disassembler", "NoHighlightOperands", mChkNoHighlightOperands->isChecked(), tokenizerChanged);
+    saveBoolSetting("Disassembler", "PermanentHighlightingMode", mChkPermanentHighlighting->isChecked(), tokenizerChanged);
+    saveBoolSetting("Disassembler", "NoBranchDisasmPreview", mChkNoBranchPreview->isChecked(), guiOptionsChanged);
+
+    saveBoolSetting("Gui", "ShowAttachConfirmation", mChkShowAttachConfirmation->isChecked(), guiOptionsChanged);
+    saveBoolSetting("Engine", "DetachOnAttach", mChkDetachOnAttach->isChecked(), guiOptionsChanged);
+    saveBoolSetting("Engine", "ListAllPages", mChkListAllPages->isChecked(), guiOptionsChanged);
 
     if(signalsChanged)
     {
@@ -521,6 +559,11 @@ void SettingsDialog::onSignalItemChanged(QTableWidgetItem* item)
     updateDirtyState();
 }
 
+void SettingsDialog::onSignalFilterTextChanged()
+{
+    applySignalTableFilter();
+}
+
 void SettingsDialog::onSignalSearchReturnPressed()
 {
     for(int row = 0; row < mSignalTable->rowCount(); ++row)
@@ -555,56 +598,56 @@ void SettingsDialog::onSelectLastSignal()
     mSignalTable->setFocus();
 }
 
-void SettingsDialog::syncSignalRow(const int signal)
-{
-    const int row = rowForSignal(signal);
-    const ElfBugSignalFilter filter = mSignalFilters[signal];
-    mSignalTable->item(row, ColBreak)->setCheckState(filter.stop ? Qt::Checked : Qt::Unchecked);
-    mSignalTable->item(row, ColLog)->setCheckState(filter.log ? Qt::Checked : Qt::Unchecked);
-    mSignalTable->item(row, ColPass)->setCheckState(filter.pass ? Qt::Checked : Qt::Unchecked);
-    updateSignalRowVisuals(signal);
-}
-
-std::vector<int> SettingsDialog::selectedFilterableSignals() const
-{
-    std::vector<int> result;
-    for(const QModelIndex & idx : mSignalTable->selectionModel()->selectedRows())
-    {
-        if(mSignalTable->isRowHidden(idx.row()))
-            continue;
-        const int sig = signalForRow(idx.row());
-        if(ElfBugIsSignalFilterable(sig))
-            result.push_back(sig);
-    }
-    return result;
-}
-
 void SettingsDialog::onResetSignals()
 {
     mSignalFilters = defaultSignalFilterTable();
     const QSignalBlocker blocker(mSignalTable);
     for(int sig = 1; sig <= kMaxLinuxSignal; ++sig)
     {
-        if(ElfBugIsSignalFilterable(sig))
-            syncSignalRow(sig);
+        if(!ElfBugIsSignalFilterable(sig))
+            continue;
+        const int row = rowForSignal(sig);
+        const ElfBugSignalFilter filter = mSignalFilters[sig];
+        mSignalTable->item(row, ColBreak)->setCheckState(filter.stop ? Qt::Checked : Qt::Unchecked);
+        mSignalTable->item(row, ColLog)->setCheckState(filter.log ? Qt::Checked : Qt::Unchecked);
+        mSignalTable->item(row, ColPass)->setCheckState(filter.pass ? Qt::Checked : Qt::Unchecked);
+        updateSignalRowVisuals(sig);
     }
     updateSignalSummary();
     applySignalTableFilter();
     updateDirtyState();
 }
 
-void SettingsDialog::setSelectedSignalColumn(const SignalColumn col, const bool value)
+void SettingsDialog::applyToSelectedSignals(const bool setBreak, const bool breakVal,
+        const bool setLog, const bool logVal,
+        const bool setPass, const bool passVal)
 {
+    const auto selectedRows = mSignalTable->selectionModel()->selectedRows();
     const QSignalBlocker blocker(mSignalTable);
-    for(const int sig : selectedFilterableSignals())
+    for(const QModelIndex & idx : selectedRows)
     {
-        if(col == ColBreak)
-            mSignalFilters[sig].stop = value;
-        else if(col == ColLog)
-            mSignalFilters[sig].log = value;
-        else if(col == ColPass)
-            mSignalFilters[sig].pass = value;
-        syncSignalRow(sig);
+        const int row = idx.row();
+        if(mSignalTable->isRowHidden(row))
+            continue;
+        const int sig = signalForRow(row);
+        if(!ElfBugIsSignalFilterable(sig))
+            continue;
+        if(setBreak)
+        {
+            mSignalFilters[sig].stop = breakVal;
+            mSignalTable->item(row, ColBreak)->setCheckState(breakVal ? Qt::Checked : Qt::Unchecked);
+        }
+        if(setLog)
+        {
+            mSignalFilters[sig].log = logVal;
+            mSignalTable->item(row, ColLog)->setCheckState(logVal ? Qt::Checked : Qt::Unchecked);
+        }
+        if(setPass)
+        {
+            mSignalFilters[sig].pass = passVal;
+            mSignalTable->item(row, ColPass)->setCheckState(passVal ? Qt::Checked : Qt::Unchecked);
+        }
+        updateSignalRowVisuals(sig);
     }
     updateSignalSummary();
     updateDirtyState();
@@ -612,11 +655,22 @@ void SettingsDialog::setSelectedSignalColumn(const SignalColumn col, const bool 
 
 void SettingsDialog::resetSelectedSignals()
 {
+    const auto selectedRows = mSignalTable->selectionModel()->selectedRows();
     const QSignalBlocker blocker(mSignalTable);
-    for(const int sig : selectedFilterableSignals())
+    for(const QModelIndex & idx : selectedRows)
     {
-        mSignalFilters[sig] = defaultSignalFilter(sig);
-        syncSignalRow(sig);
+        const int row = idx.row();
+        if(mSignalTable->isRowHidden(row))
+            continue;
+        const int sig = signalForRow(row);
+        if(!ElfBugIsSignalFilterable(sig))
+            continue;
+        const ElfBugSignalFilter def = defaultSignalFilter(sig);
+        mSignalFilters[sig] = def;
+        mSignalTable->item(row, ColBreak)->setCheckState(def.stop ? Qt::Checked : Qt::Unchecked);
+        mSignalTable->item(row, ColLog)->setCheckState(def.log ? Qt::Checked : Qt::Unchecked);
+        mSignalTable->item(row, ColPass)->setCheckState(def.pass ? Qt::Checked : Qt::Unchecked);
+        updateSignalRowVisuals(sig);
     }
     updateSignalSummary();
     applySignalTableFilter();
@@ -625,18 +679,27 @@ void SettingsDialog::resetSelectedSignals()
 
 void SettingsDialog::onSignalContextMenu(const QPoint & pos)
 {
-    if(selectedFilterableSignals().empty())
+    bool hasTarget = false;
+    for(const QModelIndex & idx : mSignalTable->selectionModel()->selectedRows())
+    {
+        if(!mSignalTable->isRowHidden(idx.row()) && ElfBugIsSignalFilterable(signalForRow(idx.row())))
+        {
+            hasTarget = true;
+            break;
+        }
+    }
+    if(!hasTarget)
         return;
 
     QMenu menu(this);
-    menu.addAction(tr("Break"), this, [this] { setSelectedSignalColumn(ColBreak, true); });
-    menu.addAction(tr("Do not break"), this, [this] { setSelectedSignalColumn(ColBreak, false); });
+    menu.addAction(tr("Break"), this, [this] { applyToSelectedSignals(true, true, false, false, false, false); });
+    menu.addAction(tr("Do not break"), this, [this] { applyToSelectedSignals(true, false, false, false, false, false); });
     menu.addSeparator();
-    menu.addAction(tr("Log"), this, [this] { setSelectedSignalColumn(ColLog, true); });
-    menu.addAction(tr("Do not log"), this, [this] { setSelectedSignalColumn(ColLog, false); });
+    menu.addAction(tr("Log"), this, [this] { applyToSelectedSignals(false, false, true, true, false, false); });
+    menu.addAction(tr("Do not log"), this, [this] { applyToSelectedSignals(false, false, true, false, false, false); });
     menu.addSeparator();
-    menu.addAction(tr("Pass to debuggee"), this, [this] { setSelectedSignalColumn(ColPass, true); });
-    menu.addAction(tr("Swallow (handled by debugger)"), this, [this] { setSelectedSignalColumn(ColPass, false); });
+    menu.addAction(tr("Pass to debuggee"), this, [this] { applyToSelectedSignals(false, false, false, false, true, true); });
+    menu.addAction(tr("Swallow (handled by debugger)"), this, [this] { applyToSelectedSignals(false, false, false, false, true, false); });
     menu.addSeparator();
     menu.addAction(tr("Reset selected to defaults"), this, &SettingsDialog::resetSelectedSignals);
     menu.exec(mSignalTable->viewport()->mapToGlobal(pos));

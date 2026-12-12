@@ -56,8 +56,6 @@ set(widgets_SOURCES
     ${widgets_SOURCE_DIR}/BasicView/SearchListView.h
     ${widgets_SOURCE_DIR}/BasicView/StdSearchListView.cpp
     ${widgets_SOURCE_DIR}/BasicView/StdSearchListView.h
-    ${widgets_SOURCE_DIR}/BasicView/StdIconSearchListView.cpp
-    ${widgets_SOURCE_DIR}/BasicView/StdIconSearchListView.h
     ${widgets_SOURCE_DIR}/BasicView/StdIconTable.cpp
     ${widgets_SOURCE_DIR}/BasicView/StdIconTable.h
     ${widgets_SOURCE_DIR}/BasicView/StdTableSearchList.cpp

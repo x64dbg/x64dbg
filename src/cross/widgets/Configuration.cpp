@@ -328,7 +328,6 @@ Configuration::Configuration(const ConfigurationPalette & p) : QObject(), noMore
     engineBool.insert("ShowSuspectedCallStack", false);
     engineBool.insert("NoConsoleWindow", false);
     engineBool.insert("DetachOnAttach", false);
-    engineBool.insert("UndecorateSymbolNames", true);
     defaultBools.insert("Engine", engineBool);
 
     QMap<QString, bool> miscBool;

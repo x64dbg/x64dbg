@@ -16,7 +16,7 @@ namespace ElfBug
             return;
 
         // TF is bit 8 of EFLAGS: bit 0 of the second pushed byte for pushf and pushfq alike.
-        const uint64_t flagsHigh = thread->regs.rsp + 1;
+        const uint64_t flagsHigh = thread->registers.Rsp() + 1;
         uint8_t byte = 0;
         if(!mProcess->MemRead(flagsHigh, &byte, 1))
             return;
@@ -57,7 +57,7 @@ namespace ElfBug
             return StepOff::Consumed;
 
         const pid_t tid = thread->tid;
-        const uint64_t rsp = thread->regs.rsp;
+        const uint64_t rsp = thread->registers.Rsp();
 
         OwedSignal owed;
         {
@@ -98,7 +98,7 @@ namespace ElfBug
                 if(thread->IsSuspended())
                 {
                     leftStopped = true;
-                    thread->SetAtBreakpoint(thread->regs.rip == addr);
+                    thread->SetAtBreakpoint(thread->registers.Rip() == addr);
                     if(owed.Signal() != 0)
                         thread->SetPendingSignal(owed);
                 }
@@ -173,11 +173,7 @@ namespace ElfBug
                         return StepOff::Interrupted;
                     }
                     if(ptraceCont(tid))
-                    {
-                        std::unique_lock lock(mProcessMutex);
-                        if(Thread* execed = mProcess ? mProcess->FindThread(tid) : nullptr)
-                            execed->SetRunning(true);
-                    }
+                        thread->SetRunning(true);
                     return StepOff::Consumed;
                 }
 
@@ -206,7 +202,7 @@ namespace ElfBug
                             mProcess->RearmBreakpointByte(addr);
                         {
                             std::unique_lock lock(mProcessMutex);
-                            thread->SetAtBreakpoint(thread->regs.rip == addr);
+                            thread->SetAtBreakpoint(thread->registers.Rip() == addr);
                         }
                         mPendingStops.push_back({tid, stepStatus});
                         return StepOff::Interrupted;
@@ -217,11 +213,11 @@ namespace ElfBug
                             mProcess->RearmBreakpointByte(addr);
                         {
                             std::unique_lock lock(mProcessMutex);
-                            thread->SetAtBreakpoint(thread->regs.rip == addr);
+                            thread->SetAtBreakpoint(thread->registers.Rip() == addr);
                         }
                         return StepOff::Parked;
                     }
-                    if(thread->regs.rip == addr)
+                    if(thread->registers.Rip() == addr)
                         continue;
                     if(lifted)
                         mProcess->RearmBreakpointByte(addr);
@@ -274,10 +270,10 @@ namespace ElfBug
     {
         const OwedSignal deferred(signal, ParkedSignal::Filtered, info);
 
-        const bool onByte = thread->regs.rip == addr;
+        const bool onByte = thread->registers.Rip() == addr;
         if(onByte)
         {
-            const uint64_t rsp = thread->regs.rsp;
+            const uint64_t rsp = thread->registers.Rsp();
             bool prevStepOver = false;
             bool prevOwnsInternal = false;
             if(const auto prev = takeSilentStepOff(thread->tid, addr, rsp))
@@ -379,7 +375,7 @@ namespace ElfBug
         if(!mThread || !mProcess)
             return StepOverArm::SingleStep;
 
-        const uint64_t rip = mThread->regs.rip;
+        const uint64_t rip = mThread->registers.Rip();
 
         uint64_t target = 0;
         const StepOverKind kind = mProcess->ClassifyStepOverAt(rip, target);
@@ -401,7 +397,7 @@ namespace ElfBug
         mStepOver.active = true;
         mStepOver.target = target;
         mStepOver.tid = tid;
-        mStepOver.rspFloor = mThread->regs.rsp;
+        mStepOver.rspFloor = mThread->registers.Rsp();
 
         if(mProcess->HasBreakpoint(rip))
         {
@@ -459,7 +455,7 @@ namespace ElfBug
         if(!mThread || !mProcess || !readRegisters(mThread))
             return false;
 
-        const uint64_t rip = mThread->regs.rip;
+        const uint64_t rip = mThread->registers.Rip();
         if(!mProcess->SetInternalBreakpoint(rip, !isAddressLifted(rip)))
         {
             char message[64];
@@ -487,12 +483,12 @@ namespace ElfBug
             return false;
         }
 
-        if(const auto silent = takeSilentStepOff(tid, rip, mThread->regs.rsp); silent && silent->ownsInternal)
+        if(const auto silent = takeSilentStepOff(tid, rip, mThread->registers.Rsp()); silent && silent->ownsInternal)
             releaseInternalBreakpoint(silent->address);
         mStepResume.active = true;
         mStepResume.tid = tid;
         mStepResume.address = rip;
-        mStepResume.rsp = mThread->regs.rsp;
+        mStepResume.rsp = mThread->registers.Rsp();
         return true;
     }
 
@@ -501,7 +497,7 @@ namespace ElfBug
         if(!mStepResume.active || address != mStepResume.address || !mThread || !mProcess)
             return false;
 
-        const bool arrived = tid == mStepResume.tid && mThread->regs.rsp == mStepResume.rsp;
+        const bool arrived = tid == mStepResume.tid && mThread->registers.Rsp() == mStepResume.rsp;
         if(!arrived && mProcess->IsUserBreakpointEnabled(address))
             return false;
 

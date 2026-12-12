@@ -257,7 +257,7 @@ namespace ElfBug
             return false;
         }
 
-        createProcessEvent(mainPid);
+        createProcessEvent(mainPid, detectedArch);
         return true;
     }
 }

@@ -78,9 +78,25 @@ ThreadView::ThreadView(DbgAdapter* adapter, QWidget* parent)
     addColumnAt(8, tr("Name"), true);
     enableMultiSelection(true);
 
+    setupContextMenu();
+
     connect(mAdapter, &DbgAdapter::threadsUpdated, this, &ThreadView::onThreadsUpdated, Qt::QueuedConnection);
     connect(this, &AbstractStdTable::doubleClickedSignal, this, &ThreadView::onSwitchThread);
     connect(this, &AbstractStdTable::contextMenuSignal, this, &ThreadView::onContextMenu);
+}
+
+void ThreadView::setupContextMenu()
+{
+    mContextMenu = new QMenu(this);
+    mSwitchAction = mContextMenu->addAction(DIcon("thread-switch"), tr("Switch Thread"), this, &ThreadView::onSwitchThread);
+    mSuspendAction = mContextMenu->addAction(DIcon("thread-pause"), tr("Suspend Thread"), this, &ThreadView::onSuspendThread);
+    mResumeAction = mContextMenu->addAction(DIcon("thread-resume"), tr("Resume Thread"), this, &ThreadView::onResumeThread);
+    mSuspendAllAction = mContextMenu->addAction(DIcon("thread-pause"), tr("Suspend All Threads"), this, &ThreadView::onSuspendAll);
+    mResumeAllAction = mContextMenu->addAction(DIcon("thread-resume"), tr("Resume All Threads"), this, &ThreadView::onResumeAll);
+    mContextMenu->addSeparator();
+    mSetNameAction = mContextMenu->addAction(DIcon("thread-setname"), tr("Set Name"), this, &ThreadView::onSetName);
+    mContextMenu->addSeparator();
+    mCopyMenu = mContextMenu->addMenu(tr("&Copy"));
 }
 
 QString ThreadView::paintContent(QPainter* painter, duint row, duint col, int x, int y, int w, int h)
@@ -111,11 +127,6 @@ void ThreadView::hideEvent(QHideEvent* event)
 
 void ThreadView::onThreadsUpdated(const QVector<DbgThreadInfo> & threads, const pid_t currentTid)
 {
-    if(!mAdapter->isActive())
-    {
-        onSessionEnded();
-        return;
-    }
     setRowCount(threads.size());
     for(int i = 0; i < threads.size(); ++i)
     {
@@ -181,29 +192,40 @@ void ThreadView::setSelectedSuspended(const bool suspended)
     }
 }
 
+void ThreadView::onSuspendThread()
+{
+    setSelectedSuspended(true);
+}
+
+void ThreadView::onResumeThread()
+{
+    setSelectedSuspended(false);
+}
+
+void ThreadView::onSuspendAll()
+{
+    if(mAdapter->isActive())
+        mAdapter->setAllThreadsSuspended(true);
+}
+
+void ThreadView::onResumeAll()
+{
+    if(mAdapter->isActive())
+        mAdapter->setAllThreadsSuspended(false);
+}
+
 void ThreadView::onContextMenu(const QPoint & pos)
 {
-    if(!getRowCount() || !mAdapter->isActive())
+    if(!getRowCount())
         return;
-
-    QMenu menu(this);
-    menu.addAction(DIcon("thread-switch"), tr("Switch Thread"), this, &ThreadView::onSwitchThread);
-    menu.addAction(DIcon("thread-pause"), tr("Suspend Thread"), this, [this] { setSelectedSuspended(true); });
-    menu.addAction(DIcon("thread-resume"), tr("Resume Thread"), this, [this] { setSelectedSuspended(false); });
-    menu.addAction(DIcon("thread-pause"), tr("Suspend All Threads"), this, [this]
-    {
-        if(mAdapter->isActive())
-            mAdapter->setAllThreadsSuspended(true);
-    });
-    menu.addAction(DIcon("thread-resume"), tr("Resume All Threads"), this, [this]
-    {
-        if(mAdapter->isActive())
-            mAdapter->setAllThreadsSuspended(false);
-    });
-    menu.addSeparator();
-    menu.addAction(DIcon("thread-setname"), tr("Set Name"), this, &ThreadView::onSetName);
-    menu.addSeparator();
-    QMenu* copyMenu = menu.addMenu(tr("&Copy"));
-    setupCopyMenu(copyMenu);
-    menu.exec(mapToGlobal(pos));
+    const bool active = mAdapter->isActive();
+    mSwitchAction->setEnabled(active);
+    mSetNameAction->setEnabled(active);
+    mSuspendAction->setEnabled(active);
+    mResumeAction->setEnabled(active);
+    mSuspendAllAction->setEnabled(active);
+    mResumeAllAction->setEnabled(active);
+    mCopyMenu->clear();
+    setupCopyMenu(mCopyMenu);
+    mContextMenu->exec(mapToGlobal(pos));
 }

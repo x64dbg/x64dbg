@@ -160,7 +160,7 @@ namespace ElfBug::test
             return n;
         }
 
-        Process* process() const { return mProcess.get(); }
+        Process* process() const { return mProcess; }
         Thread* currentThread() const { return mThread; }
 
         // Runs on the tracer thread.
@@ -285,14 +285,14 @@ namespace ElfBug::test
         void cbBreakpoint(const BreakpointInfo & info) override
         {
             push({EventType::Breakpoint, {}, mThread ? mThread->tid : 0, 0, info.address, 0, {},
-                  mThread ? mThread->regs.rip : 0
+                  mThread ? mThread->registers.Rip() : 0
                  });
         }
 
         void cbStep() override
         {
             push({EventType::Step, {}, mThread ? mThread->tid : 0, 0, 0, 0, {},
-                  mThread ? mThread->regs.rip : 0
+                  mThread ? mThread->registers.Rip() : 0
                  });
         }
 
@@ -304,7 +304,7 @@ namespace ElfBug::test
         void cbException(const int signal, const uint64_t address) override
         {
             push({EventType::Exception, {}, mThread ? mThread->tid : 0, 0, address, signal, {},
-                  mThread ? mThread->regs.rip : 0
+                  mThread ? mThread->registers.Rip() : 0
                  });
         }
 
