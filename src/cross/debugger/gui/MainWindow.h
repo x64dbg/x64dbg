@@ -20,7 +20,6 @@ class BreakpointsView;
 class CPUStack;
 class GotoDialog;
 class MemoryMapView;
-class SymbolView;
 class ThreadView;
 
 class MainWindow : public QMainWindow
@@ -60,22 +59,18 @@ private slots:
     void onLogMessage(const QString & msg);
     void onEngineError(const QString & error);
     void onSessionEnded();
-    void onSymbolsUpdated();
 
 private:
     bool endCurrentSession();
     bool canStartSession();
     void launchTarget(const QString & path, const QStringList & args);
     void startDebugSession(bool attached, std::function<bool()> init);
-    void endDebugThread(bool detach);
+    void stopDebugThread();
+    void detachDebugThread();
     void finishDebugThread();
     void requestUntilAccepted(const std::function<bool()> & request);
     void onDebugThreadFinished(const QPointer<QThread> & thread);
     void retireThread(const QPointer<QThread> & thread);
-    void resumeExecution(bool (DbgAdapter::*action)(), const char* logMsg = nullptr);
-    void followInDisasm(duint address);
-    void followInDump(duint address);
-    void followInMemoryMap(duint address);
     void setupActions();
     void setupMenus();
     void setupToolBar();
@@ -116,11 +111,11 @@ private:
     BreakpointsView* mBreakpointsView = nullptr;
     ThreadView* mThreadView = nullptr;
     MemoryMapView* mMemoryMapView = nullptr;
-    SymbolView* mSymbolView = nullptr;
     RegistersView* mRegisters = nullptr;
     QTextBrowser* mLog = nullptr;
     bool mSessionStartPending = false;
     // Terminating a process we only attached to is not ours to do by default.
     bool mAttachedSession = false;
+    bool mRunning = false;
     bool mFirstShow = true;
 };

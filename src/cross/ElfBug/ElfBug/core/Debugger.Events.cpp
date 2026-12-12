@@ -6,11 +6,13 @@
 
 namespace ElfBug
 {
-    void Debugger::createProcessEvent(const pid_t pid)
+    void Debugger::createProcessEvent(const pid_t pid, const Arch arch)
     {
         {
             std::unique_lock lock(mProcessMutex);
-            mProcess = std::make_unique<Process>(pid);
+            auto [it, inserted] = mProcesses.try_emplace(pid, pid);
+            mProcess = &it->second;
+            mProcess->arch = arch;
             mProcess->threads.emplace(pid, std::make_unique<Thread>(pid));
             mThread = mProcess->threads.at(pid).get();
         }
@@ -18,12 +20,14 @@ namespace ElfBug
         mImageId = ReadImageIdFromProcExe(pid);
 
         readRegisters(mThread);
-        const uint64_t entryPoint = mThread->regs.rip;
+        const uint64_t entryPoint = mThread->registers.Rip();
         cbCreateProcess(pid, entryPoint);
     }
 
     void Debugger::exitProcessEvent(const pid_t pid, const int exitCode)
     {
+        cbExitProcess(exitCode);
+
         {
             std::lock_guard pauseLock(mPauseMutex);
             mPendingSuspend.erase(pid);
@@ -31,17 +35,15 @@ namespace ElfBug
             mPendingResume.erase(pid);
         }
 
-        {
-            std::unique_lock lock(mProcessMutex);
-            if(pid == mMainPid.load(std::memory_order_relaxed))
-            {
-                mProcess.reset();
-                mThread = nullptr;
-                mMainPid.store(0, std::memory_order_release);
-            }
-        }
+        std::unique_lock lock(mProcessMutex);
+        mProcesses.erase(pid);
 
-        cbExitProcess(exitCode);
+        if(pid == mMainPid.load(std::memory_order_relaxed))
+        {
+            mProcess = nullptr;
+            mThread = nullptr;
+            mMainPid.store(0, std::memory_order_release);
+        }
     }
 
     void Debugger::createThreadEvent(const pid_t tid, const pid_t tgid, const bool fromClone)
@@ -232,6 +234,12 @@ namespace ElfBug
             cbInternalError("cannot follow execve: " + ArchRejectMessage(arch));
             mDetachRequested.store(true, std::memory_order_release);
             return false;
+        }
+
+        if(mProcess)
+        {
+            std::unique_lock lock(mProcessMutex);
+            mProcess->arch = arch;
         }
 
         cbExec();

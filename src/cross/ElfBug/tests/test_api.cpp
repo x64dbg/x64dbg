@@ -904,6 +904,7 @@ TEST_CASE("C API lists, toggles, and resets hit counts for breakpoints", "[api][
     REQUIRE(buf[0].address == hitMe);
     REQUIRE(buf[0].type == ElfBugBreakpoint_Software);
     REQUIRE(buf[0].enabled);
+    REQUIRE_FALSE(buf[0].singleshot);
     REQUIRE(buf[0].hit_count == 0);
     REQUIRE(buf[1].address == 0xCAFEBABEULL);
 

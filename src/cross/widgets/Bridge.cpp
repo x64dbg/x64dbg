@@ -4,7 +4,6 @@
 #include <charconv>
 #include <cstdio>
 #include <cstring>
-#include <string>
 #include <QGuiApplication>
 #include <QClipboard>
 #include <QThread>
@@ -185,15 +184,13 @@ DBGFUNCTIONS* DbgFunctions()
         };
         funcs.ValFromString = [](const char* expr, duint * value)
         {
-            if(!value)
-                return false;
             bool success = false;
             *value = DbgEval(expr, &success);
             return success;
         };
         funcs.ModGetParty = [](duint addr)
         {
-            return gMemory.load()->modPartyFromAddr(addr);
+            return 0;
         };
         funcs.PatchInRange = [](duint start, duint end)
         {
@@ -208,25 +205,15 @@ DBGFUNCTIONS* DbgFunctions()
     return &f;
 }
 
-bool DbgGetLabelAt(duint addr, SEGTYPE /*seg*/, char* label)
+// TODO: resolve via per-module .dynsym lookup.
+bool DbgGetLabelAt(duint addr, SEGTYPE seg, char* label)
 {
-    if(!addr || !label)
-        return false;
-    return gMemory.load()->labelFromAddr(addr, label, MAX_LABEL_SIZE);
-}
-
-bool DbgGetSymbolAt(duint addr, DbgSymbolInfo & out)
-{
-    if(!addr)
-        return false;
-    return gMemory.load()->symbolFromAddr(addr, out);
+    return false;
 }
 
 bool DbgGetModuleAt(duint addr, char* module)
 {
-    if(!addr || !module)
-        return false;
-    return gMemory.load()->modNameFromAddr(addr, module, MAX_MODULE_SIZE, false);
+    return false;
 }
 
 bool DbgGetCommentAt(duint addr, char* comment)
@@ -280,40 +267,21 @@ bool DbgGetStringAt(duint addr, char* str)
     return false;
 }
 
-static void trimRange(const char* & begin, const char* & end)
+static bool evalTerm(const char* begin, const char* end, duint & value)
 {
     while(begin < end && std::isspace(static_cast<unsigned char>(*begin)))
         ++begin;
     while(end > begin && std::isspace(static_cast<unsigned char>(end[-1])))
         --end;
-}
-
-static bool evalNumericOrReg(const char* begin, const char* end, duint & value)
-{
-    trimRange(begin, end);
     if(begin == end)
         return false;
 
-    const auto len = static_cast<size_t>(end - begin);
-
-    // 1. Explicit 0x / 0X prefix is always hexadecimal.
-    if(len >= 2 && begin[0] == '0' && (begin[1] == 'x' || begin[1] == 'X'))
+    const bool hasHexPrefix = (end - begin >= 2) && begin[0] == '0' && (begin[1] == 'x' || begin[1] == 'X');
+    if(!hasHexPrefix && std::isalpha(static_cast<unsigned char>(begin[0])) && static_cast<size_t>(end - begin) <= 32)
     {
-        if(len == 2)
-            return false;
-        duint parsed = 0;
-        const auto [ptr, ec] = std::from_chars(begin + 2, end, parsed, 16);
-        if(ec != std::errc{} || ptr != end)
-            return false;
-        value = parsed;
-        return true;
-    }
-
-    // 2. Register names.
-    if(std::isalpha(static_cast<unsigned char>(begin[0])) && len <= 15)
-    {
-        char regName[16];
+        char regName[33];
         bool validIdent = true;
+        const auto len = static_cast<size_t>(end - begin);
         for(size_t i = 0; i < len; ++i)
         {
             const auto ch = static_cast<unsigned char>(begin[i]);
@@ -332,137 +300,64 @@ static bool evalNumericOrReg(const char* begin, const char* end, duint & value)
         }
     }
 
-    // 3. Bare hexadecimal (matches Windows x64dbg so "rsp+c", "main+f" parse as hex offsets).
+    const char* hexBegin = hasHexPrefix ? begin + 2 : begin;
+    if(hexBegin == end)
+        return false;
     duint parsed = 0;
-    const auto [ptr, ec] = std::from_chars(begin, end, parsed, 16);
-    if(ec == std::errc{} && ptr == end)
-    {
-        value = parsed;
-        return true;
-    }
-    return false;
-}
-
-static bool evalAtom(const char* begin, const char* end, duint & value, bool allowSymbol, bool allowModule)
-{
-    trimRange(begin, end);
-    if(begin == end)
+    const auto [ptr, ec] = std::from_chars(hexBegin, end, parsed, 16);
+    if(ec != std::errc{} || ptr != end)
         return false;
-    if(evalNumericOrReg(begin, end, value))
-        return true;
-
-    const auto len = static_cast<size_t>(end - begin);
-    if((allowSymbol || allowModule) && len <= MAX_STRING_SIZE)
-    {
-        const std::string term(begin, len);
-        auto* mem = gMemory.load();
-        if(allowSymbol && mem->symbolFromName(term.c_str(), value))
-            return true;
-        if(allowModule && mem->modBaseFromName(term.c_str(), value))
-            return true;
-    }
-    return false;
-}
-
-static bool evalSignedAtom(const char* begin, const char* end, duint & value, bool allowSymbol, bool allowModule)
-{
-    trimRange(begin, end);
-    if(begin == end)
-        return false;
-    if(evalAtom(begin, end, value, allowSymbol, allowModule))
-        return true;
-    if(*begin == '+' || *begin == '-')
-    {
-        duint rhs = 0;
-        if(evalAtom(begin + 1, end, rhs, allowSymbol, allowModule))
-        {
-            value = (*begin == '-') ? (static_cast<duint>(0) - rhs) : rhs;
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool evalExpr(const char* begin, const char* end, duint & value)
-{
-    trimRange(begin, end);
-    if(begin == end)
-        return false;
-
-    // Peel trailing "+/- <hex|register>" terms from the right so hyphenated modules and
-    // C++ names ("ld-linux-x86-64:malloc+10", "Foo::operator<<(int)+8") stay intact.
-    duint rhsAcc = 0;
-    while(true)
-    {
-        trimRange(begin, end);
-        if(begin == end)
-            return false;
-
-        duint whole = 0;
-        if(evalSignedAtom(begin, end, whole, false, false))
-        {
-            value = whole + rhsAcc;
-            return true;
-        }
-
-        const char* split = nullptr;
-        duint rhs = 0;
-        for(const char* p = end - 1; p > begin; --p)
-        {
-            if(*p != '+' && *p != '-')
-                continue;
-
-            // Keep the second sign in "rsp + -8" attached to RHS unless LHS is itself a
-            // complete atom such as "libstdc++" or "Foo::operator++".
-            const char* prev = p;
-            while(prev > begin && std::isspace(static_cast<unsigned char>(prev[-1])))
-                --prev;
-            if(prev > begin && (prev[-1] == '+' || prev[-1] == '-'))
-            {
-                duint lhsProbe = 0;
-                if(!evalSignedAtom(begin, p, lhsProbe, false, true) &&
-                        !evalSignedAtom(begin, p, lhsProbe, true, false))
-                    continue;
-            }
-
-            if(evalSignedAtom(p + 1, end, rhs, false, false))
-            {
-                split = p;
-                break;
-            }
-        }
-        if(split)
-        {
-            // Keep hyphenated module names like "ld-linux-x86-64" intact before peeling "-64".
-            if(evalSignedAtom(begin, end, whole, false, true))
-            {
-                value = whole + rhsAcc;
-                return true;
-            }
-            rhsAcc = (*split == '-') ? (rhsAcc - rhs) : (rhsAcc + rhs);
-            end = split;
-            continue;
-        }
-
-        if(evalSignedAtom(begin, end, whole, true, true))
-        {
-            value = whole + rhsAcc;
-            return true;
-        }
-        return false;
-    }
+    value = parsed;
+    return true;
 }
 
 duint DbgEval(const char* expr, bool* success)
 {
+    // TODO: replace with a full cross expression evaluator (symbols, dereference, mod.main(), etc.).
     if(success)
         *success = false;
     if(!expr)
         return 0;
 
-    duint total = 0;
-    if(!evalExpr(expr, expr + std::strlen(expr), total))
+    const char* p = expr;
+    const char* end = expr + std::strlen(expr);
+    while(p < end && std::isspace(static_cast<unsigned char>(*p)))
+        ++p;
+    while(end > p && std::isspace(static_cast<unsigned char>(end[-1])))
+        --end;
+    if(p == end)
         return 0;
+
+    duint total = 0;
+    bool first = true;
+    while(p < end)
+    {
+        bool negative = false;
+        if(*p == '+' || *p == '-')
+        {
+            negative = (*p == '-');
+            ++p;
+            while(p < end && std::isspace(static_cast<unsigned char>(*p)))
+                ++p;
+            if(p == end)
+                return 0;
+        }
+        else if(!first)
+        {
+            return 0;
+        }
+
+        const char* termStart = p;
+        while(p < end && *p != '+' && *p != '-')
+            ++p;
+
+        duint termValue = 0;
+        if(!evalTerm(termStart, p, termValue))
+            return 0;
+
+        total = negative ? total - termValue : total + termValue;
+        first = false;
+    }
 
     if(success)
         *success = true;

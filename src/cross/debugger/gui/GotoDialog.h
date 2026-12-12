@@ -17,7 +17,6 @@ public:
     ~GotoDialog() override;
 
     void setInitialExpression(const QString & expression);
-    void refresh();
     [[nodiscard]] duint address() const { return mAddress; }
 
 protected:
@@ -28,7 +27,7 @@ private slots:
     void onTextChanged(const QString & text);
 
 private:
-    static bool evaluate(const QString & text, duint & outAddr, bool & validPtr);
+    static bool evaluate(const QString & text, duint & outAddr, bool & validExpr, bool & validPtr);
 
     HistoryLineEdit* mEdit = nullptr;
     QLabel* mStatusLabel = nullptr;

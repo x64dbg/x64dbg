@@ -300,13 +300,13 @@ namespace ElfBug
                 std::shared_lock processLock(mProcessMutex);
                 onArmedByte = !mThread->IsSuspended() &&
                               (mThread->AtBreakpoint() || stepIntoRequested) &&
-                              mProcess->HasBreakpoint(mThread->regs.rip);
+                              mProcess->HasBreakpoint(mThread->registers.Rip());
             }
             bool parkedOnByte = false;
             bool alreadyContinued = false;
             if(onArmedByte)
             {
-                const uint64_t rip = mThread->regs.rip;
+                const uint64_t rip = mThread->registers.Rip();
                 uint64_t next = 0;
                 const bool repeats = mProcess->ClassifyStepOverAt(rip, next) == StepOverKind::Rep;
 
@@ -425,7 +425,7 @@ namespace ElfBug
             {
                 uint64_t next = 0;
                 const bool stepsPushf = mProcess &&
-                                        mProcess->ClassifyStepOverAt(mThread->regs.rip, next) == StepOverKind::Pushf;
+                                        mProcess->ClassifyStepOverAt(mThread->registers.Rip(), next) == StepOverKind::Pushf;
 
                 bool leftStopped = false;
                 int stepErrno = 0;
@@ -441,7 +441,7 @@ namespace ElfBug
                         mThread->ClearPendingBreakpoint();
                         const OwedSignal owed = resolveForDelivery(mThread->TakeDecidedSignal());
                         const int sig = owed.Signal();
-                        if(const auto silent = takeSilentStepOff(pid, mThread->regs.rip, mThread->regs.rsp);
+                        if(const auto silent = takeSilentStepOff(pid, mThread->registers.Rip(), mThread->registers.Rsp());
                                 silent && silent->ownsInternal)
                             silentInternalAddr = silent->address;
                         restoreSignalInfo(pid, owed);

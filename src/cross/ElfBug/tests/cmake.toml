@@ -28,7 +28,6 @@ sources = [
     "test_signals.cpp",
     "test_stepping.cpp",
     "test_suspend.cpp",
-    "test_symbols.cpp",
     "api_c_compat.c",
 ]
 headers = [
@@ -80,11 +79,6 @@ add_dependencies(ElfBug_tests
     elfbug_fixture_huge_text_target
     elfbug_fixture_static_target
     elfbug_fixture_static_pie_target
-    elfbug_fixture_symbols_target
-    elfbug_fixture_symbols_no_cet
-    elfbug_fixture_symbols_bind_now
-    elfbug_fixture_symbols_no_plt
-    elfbug_fixture_symbols_nopie
 )
 """
 
@@ -286,41 +280,3 @@ private-link-options = ["-nostdlib", "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/targets
 properties.OUTPUT_NAME = "mm_data"
 properties.LINK_DEPENDS = "${CMAKE_CURRENT_SOURCE_DIR}/targets/libmm_data.ld"
 properties.LIBRARY_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
-
-[target.elfbug_fixture_symbols_target]
-type = "elfbug_fixture"
-sources = ["targets/symbols_target.cpp"]
-properties.OUTPUT_NAME = "symbols_target"
-properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
-
-[target.elfbug_fixture_symbols_no_cet]
-type = "executable"
-sources = ["targets/symbols_target.cpp"]
-compile-options = ["-g", "-O0", "-fPIE", "-fcf-protection=none"]
-link-options = ["-pie", "-Wl,-z,lazy"]
-properties.OUTPUT_NAME = "symbols_no_cet"
-properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
-
-[target.elfbug_fixture_symbols_bind_now]
-type = "executable"
-sources = ["targets/symbols_target.cpp"]
-compile-options = ["-g", "-O0", "-fPIE", "-fcf-protection=full"]
-link-options = ["-pie", "-Wl,-z,ibtplt,-z,now"]
-properties.OUTPUT_NAME = "symbols_bind_now"
-properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
-
-[target.elfbug_fixture_symbols_no_plt]
-type = "executable"
-sources = ["targets/symbols_target.cpp"]
-compile-options = ["-g", "-O0", "-fPIE", "-fno-plt"]
-link-options = ["-pie"]
-properties.OUTPUT_NAME = "symbols_no_plt"
-properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"
-
-[target.elfbug_fixture_symbols_nopie]
-type = "executable"
-sources = ["targets/symbols_target.cpp"]
-compile-options = ["-g", "-O0", "-fno-pie"]
-link-options = ["-no-pie"]
-properties.OUTPUT_NAME = "symbols_nopie"
-properties.RUNTIME_OUTPUT_DIRECTORY = "${CMAKE_BINARY_DIR}/tests/targets"

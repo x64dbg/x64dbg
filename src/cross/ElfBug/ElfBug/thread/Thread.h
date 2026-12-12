@@ -1,7 +1,7 @@
 #pragma once
 
+#include <ElfBug/thread/Registers.h>
 #include <sys/types.h>
-#include <sys/user.h>
 #include <atomic>
 #include <csignal>
 #include <cstdint>
@@ -53,12 +53,10 @@ namespace ElfBug
     {
     public:
         pid_t tid;
-        user_regs_struct regs = {};
+        Registers registers;
 
         explicit Thread(pid_t threadId);
 
-        bool ReadRegisters();
-        bool WriteRegisters();
         bool StepInto(int signal = 0);
 
         [[nodiscard]] bool IsSingleStepping() const { return mIsSingleStepping; }

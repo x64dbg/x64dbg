@@ -204,7 +204,7 @@ namespace ElfBug
         }
 
         mMainPid.store(pid, std::memory_order_release);
-        createProcessEvent(pid);
+        createProcessEvent(pid, arch);
 
         for(const pid_t tid : acquired)
         {
@@ -240,7 +240,7 @@ namespace ElfBug
             return WaitResult::Gone;
 
         collectClonedChild(tid, status, clones);
-        keepReleaseSignal(tid, status, mProcess.get(), signals);
+        keepReleaseSignal(tid, status, mProcess, signals);
         return WaitResult::Stopped;
     }
 
@@ -386,8 +386,9 @@ namespace ElfBug
 
         {
             std::unique_lock lock(mProcessMutex);
-            mProcess.reset();
+            mProcess = nullptr;
             mThread = nullptr;
+            mProcesses.clear();
         }
 
         if(mAttachPid == 0)

@@ -317,8 +317,15 @@ namespace ElfBug
     void Debugger::dispatchBreakpoint(const uint64_t address)
     {
         BreakpointInfo info;
-        if(!mProcess->TakeBreakpointDispatch(address, info))
+        BreakpointCallback callback;
+        if(!mProcess->TakeBreakpointDispatch(address, info, callback))
             return;
+
+        if(info.singleshot)
+            deleteBreakpoint(address);
+
+        if(callback)
+            callback(info);
 
         cbBreakpoint(info);
     }
@@ -523,7 +530,7 @@ namespace ElfBug
     bool Debugger::readRegisters(Thread* thread)
     {
         std::unique_lock lock(mProcessMutex);
-        return thread && thread->ReadRegisters();
+        return thread && thread->registers.Read();
     }
 
     bool Debugger::setRip(Thread* thread, const uint64_t address)
@@ -531,12 +538,12 @@ namespace ElfBug
         std::unique_lock lock(mProcessMutex);
         if(!thread)
             return false;
-        const uint64_t previous = thread->regs.rip;
-        thread->regs.rip = address;
-        if(thread->WriteRegisters())
+        const uint64_t previous = thread->registers.Rip();
+        thread->registers.SetRip(address);
+        if(thread->registers.Write())
             return true;
         const int err = errno;
-        thread->regs.rip = previous;
+        thread->registers.SetRip(previous);
         errno = err;
         return false;
     }
@@ -628,7 +635,7 @@ namespace ElfBug
         {
             if(!mProcess)
                 return false;
-            return mProcess->SetBreakpoint(address, !isAddressLifted(address));
+            return mProcess->SetBreakpoint(address, false, !isAddressLifted(address));
         });
     }
 
@@ -712,11 +719,11 @@ namespace ElfBug
                 if(!IsPaused() || !mThread || mThread->IsRunning())
                     return false;
 
-                const uint64_t previousRip = mThread->regs.rip;
+                const uint64_t previousRip = mThread->registers.Rip();
                 if(ptrace(PTRACE_POKEUSER, mThread->tid, reinterpret_cast<void*>(offset), PtraceData(value)) == -1)
                     return false;
 
-                if(!mThread->ReadRegisters())
+                if(!mThread->registers.Read())
                     return false;
 
                 if(offset == offsetof(user_regs_struct, rip) && value != previousRip)

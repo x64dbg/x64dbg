@@ -75,17 +75,8 @@ int main(int argc, char* argv[])
         }
     }
 
-    // Preserve host icon theme search paths and fallback theme so Wayland CSD plugins
-    // (such as QAdwaitaDecorations) can still resolve system window-*-symbolic.svg icons.
-    const QString hostIconTheme = QIcon::themeName();
-    QStringList iconSearchPaths = QIcon::themeSearchPaths();
-    iconSearchPaths.prepend(QStringLiteral(":/"));
-    if(!iconSearchPaths.contains(QStringLiteral("/usr/share/icons")))
-        iconSearchPaths.append(QStringLiteral("/usr/share/icons"));
-    QIcon::setThemeSearchPaths(iconSearchPaths);
-    if(!hostIconTheme.isEmpty() && hostIconTheme != QLatin1String("Default"))
-        QIcon::setFallbackThemeName(hostIconTheme);
-    QIcon::setThemeName(QStringLiteral("Default"));
+    QIcon::setThemeSearchPaths({":/"});
+    QIcon::setThemeName("Default");
 
     // Keep the debugger's dense data views while using the shared dark theme.
     QFont tableFont = Config()->Fonts["AbstractTableView"];

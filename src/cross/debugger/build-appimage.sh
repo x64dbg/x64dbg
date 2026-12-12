@@ -63,21 +63,15 @@ linuxdeploy --appdir "$APPDIR" \
     --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/x64dbg.png" \
     --executable "$APPDIR/usr/bin/debugger"
 
-# Step 2: Bundle Wayland graphics integration and any extra decoration plugins (e.g. QAdwaitaDecorations)
-if [ -n "$WAYLAND_PLATFORMS" ]; then
-    for subdir in wayland-graphics-integration-client wayland-decoration-client; do
-        if [ -d "$QT_PLUGINS_DIR/$subdir" ]; then
-            mkdir -p "$APPDIR/usr/plugins/$subdir"
-            for so in "$QT_PLUGINS_DIR/$subdir/"*.so; do
-                [ -f "$so" ] || continue
-                dst="$APPDIR/usr/plugins/$subdir/$(basename "$so")"
-                if [ ! -f "$dst" ]; then
-                    cp -a "$so" "$dst"
-                fi
-                if command -v patchelf >/dev/null 2>&1; then
-                    patchelf --set-rpath '$ORIGIN/../../lib:$ORIGIN' "$dst"
-                fi
-            done
+# Step 2: Bundle wayland-graphics-integration-client (not deployed by linuxdeploy-plugin-qt)
+if [ -n "$WAYLAND_PLATFORMS" ] && [ -d "$QT_PLUGINS_DIR/wayland-graphics-integration-client" ]; then
+    mkdir -p "$APPDIR/usr/plugins/wayland-graphics-integration-client"
+    for so in "$QT_PLUGINS_DIR/wayland-graphics-integration-client/"*.so; do
+        [ -f "$so" ] || continue
+        dst="$APPDIR/usr/plugins/wayland-graphics-integration-client/$(basename "$so")"
+        cp -a "$so" "$dst"
+        if command -v patchelf >/dev/null 2>&1; then
+            patchelf --set-rpath '$ORIGIN/../../lib:$ORIGIN' "$dst"
         fi
     done
 fi
@@ -85,7 +79,7 @@ fi
 # Step 3: Exclude libwayland-* so Wayland sessions use one consistent host Wayland stack
 rm -f "$APPDIR"/usr/lib/libwayland-*.so*
 
-# Step 4: Wrap AppRun to isolate host Qt plugin env vars and select bundled Wayland decorations
+# Step 4: Wrap AppRun to isolate host Qt plugin env vars and default GNOME Wayland to XWayland
 rm -f "$APPDIR/AppRun"
 cat > "$APPDIR/AppRun" << 'EOF'
 #!/bin/sh
@@ -102,23 +96,18 @@ if [ -d "$HERE/apprun-hooks" ]; then
     done
 fi
 
-# Use bundled QAdwaitaDecorations on GNOME Wayland when available (crisp native
-# Wayland HiDPI + GNOME titlebar/shadows), and sanitize distro-set QT_WAYLAND_DECORATION
-# values that point to host plugins not present inside the AppImage.
-if [ "$XDG_SESSION_TYPE" = "wayland" ] || [ -n "$WAYLAND_DISPLAY" ]; then
-    FALLBACK=bradient
-    if [ -f "$HERE/usr/plugins/wayland-decoration-client/libqadwaitadecorations.so" ]; then
-        FALLBACK=adwaita
-    fi
-    case "${QT_WAYLAND_DECORATION:-}" in
-        "")
-            case "${XDG_CURRENT_DESKTOP}:${XDG_SESSION_DESKTOP}" in
-                *GNOME*|*gnome*) [ "$FALLBACK" = "adwaita" ] && export QT_WAYLAND_DECORATION=adwaita ;;
-            esac
-            ;;
-        bradient) ;;
-        adwaita|gnome) [ "$FALLBACK" != "adwaita" ] && export QT_WAYLAND_DECORATION=bradient ;;
-        *) export QT_WAYLAND_DECORATION="$FALLBACK" ;;
+# Distro-set QT_WAYLAND_DECORATION (e.g. "adwaita"/"gnome") points to host plugins
+# not present inside the AppImage, causing Qt to fall back to no decorations.
+if [ -n "$QT_WAYLAND_DECORATION" ] && [ "$QT_WAYLAND_DECORATION" != "bradient" ]; then
+    export QT_WAYLAND_DECORATION=bradient
+fi
+
+# GNOME Wayland (Mutter) refuses server-side decorations. Default to XWayland (xcb)
+# when available so Ubuntu/Fedora GNOME users get native titlebars, borders, and
+# shadows automatically, while KDE/Hyprland/Sway stay on native Wayland.
+if [ -z "$QT_QPA_PLATFORM" ] && [ "$XDG_SESSION_TYPE" = "wayland" ] && [ -n "$DISPLAY" ]; then
+    case "${XDG_CURRENT_DESKTOP}:${XDG_SESSION_DESKTOP}" in
+        *GNOME*|*gnome*) export QT_QPA_PLATFORM=xcb ;;
     esac
 fi
 
@@ -126,11 +115,13 @@ exec "$HERE/usr/bin/debugger" "$@"
 EOF
 chmod 0755 "$APPDIR/AppRun"
 
-# Step 5: Pack the AppImage (keep libwayland-* excluded during linuxdeploy's existing-files pass)
+# Step 5: Pack the AppImage
 export OUTPUT="${OUTPUT:-$BUILD_DIR/x64dbg.AppImage}"
 export LDAI_OUTPUT="$OUTPUT"
 linuxdeploy --appdir "$APPDIR" \
-    --exclude-library 'libwayland-*.so*' \
+    --exclude-library "libwayland-client.so.0" \
+    --exclude-library "libwayland-cursor.so.0" \
+    --exclude-library "libwayland-egl.so.1" \
     --output appimage
 
 echo ""

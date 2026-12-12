@@ -281,7 +281,7 @@ TEST_CASE("Resuming a thread suspended at its own breakpoint steps off it first"
         site = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_worker_started");
         counters = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_counters");
         if(site)
-            dbg.process()->SetBreakpoint(*site);
+            dbg.process()->SetBreakpoint(*site, false);
     });
 
     dbg.StartOnThread();
@@ -455,7 +455,7 @@ TEST_CASE("Queued breakpoints on suspended threads wait for the resume", "[multi
         {
             const auto site = ResolveRuntimeAddress(path, dbg.process()->pid, "ts_worker_started");
             if(site)
-                dbg.process()->SetBreakpoint(*site);
+                dbg.process()->SetBreakpoint(*site, false);
         });
 
         dbg.StartOnThread();
