@@ -610,6 +610,7 @@ void AppearanceDialog::colorInfoListInit()
     colorInfoListAppend(tr("Background Flicker Color"), "BackgroundFlickerColor", "");
     colorInfoListAppend(tr("Search Highlight Color"), "SearchListViewHighlightColor", "SearchListViewHighlightBackgroundColor");
     colorInfoListAppend(tr("Patch located in relocation region"), "PatchRelocatedByteHighlightColor", "");
+    colorInfoListAppend(tr("Patch not applied to file"), "PatchNotAppliedByteHighlightColor", "");
     colorInfoListAppend(tr("Current Thread"), "ThreadCurrentColor", "ThreadCurrentBackgroundColor");
     colorInfoListAppend(tr("Call Stack Highlight"), "CallStackHighlightColor", "CallStackHighlightBackgroundColor");
     colorInfoListAppend(tr("Call Stack User Frame"), "CallStackUserColor", "");

@@ -295,6 +295,7 @@ Configuration::Configuration(const ConfigurationPalette & p) : QObject(), noMore
     defaultColors.insert("BreakpointSummaryKeywordColor", QColor("#8B671F"));
     defaultColors.insert("BreakpointSummaryStringColor", QColor("#008000"));
     defaultColors.insert("PatchRelocatedByteHighlightColor", QColor("#0000DD"));
+    defaultColors.insert("PatchNotAppliedByteHighlightColor", QColor("#DD0000"));
     defaultColors.insert("SymbolUserTextColor", black);
     defaultColors.insert("SymbolSystemTextColor", black);
     defaultColors.insert("SymbolUnloadedTextColor", black);

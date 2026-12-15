@@ -18,6 +18,7 @@ class PatchDialog : public QDialog
     {
         bool checked;
         int group;
+        bool notApplied; // the last "Patch File" did not write this patch to the file
     };
 
     struct PatchPair
