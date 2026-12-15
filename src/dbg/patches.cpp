@@ -10,6 +10,7 @@
 #include "threading.h"
 #include "module.h"
 #include "filemap.h"
+#include <algorithm>
 
 static std::unordered_map<duint, PATCHINFO> patches;
 static std::unordered_map<DWORD, size_t> lastEnumSize;
@@ -188,10 +189,20 @@ bool PatchEnum(PATCHINFO* List, size_t* Size)
 
 int PatchFile(const PATCHINFO* List, int Count, const char* FileName, char* Error)
 {
+    return PatchFileEx(List, Count, FileName, Error, nullptr);
+}
+
+int PatchFileEx(const PATCHINFO* List, int Count, const char* FileName, char* Error, bool* Applied)
+{
     //
     // This function returns an int based on the number
     // of patches applied. -1 indicates a failure.
+    // If Applied is not null it must hold Count entries, which are set
+    // to true for every patch that was written to the file.
     //
+    if(Applied && Count > 0)
+        std::fill(Applied, Applied + Count, false);
+
     if(Count <= 0)
     {
         // Notify the user of the error
@@ -303,6 +314,8 @@ int PatchFile(const PATCHINFO* List, int Count, const char* FileName, char* Erro
             continue;
 
         *ptr = List[i].newbyte;
+        if(Applied)
+            Applied[i] = true;
         patchCount++;
     }
 

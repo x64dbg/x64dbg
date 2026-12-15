@@ -4,6 +4,7 @@
 #include <QIcon>
 #include <QFileDialog>
 #include <QTextStream>
+#include <memory>
 #include "MiscUtil.h"
 #include "StringUtil.h"
 #include "Configuration.h"
@@ -118,6 +119,7 @@ void PatchDialog::updatePatches()
     STATUSINFO defaultStatus;
     defaultStatus.group = 0;
     defaultStatus.checked = true;
+    defaultStatus.notApplied = false;
     for(int i = 0; i < numPatches; i++)
     {
         if(!patches[i].addr)
@@ -271,6 +273,11 @@ void PatchDialog::on_listModules_itemSelectionChanged()
         {
             item->setTextColor(ConfigColor("PatchRelocatedByteHighlightColor"));
             item->setToolTip(tr("Byte is located in relocation region"));
+        }
+        if(patchList.at(i).status.notApplied)
+        {
+            item->setTextColor(ConfigColor("PatchNotAppliedByteHighlightColor"));
+            item->setToolTip(tr("Patch was not applied to the file (the byte has no raw address in the file)"));
         }
     }
     mIsWorking = false;
@@ -446,9 +453,16 @@ void PatchDialog::on_btnPatchFile_clicked()
 
     //get patches to save
     QList<DBGPATCHINFO> patchList;
+    QList<int> patchIndices; //index in curPatchList for every entry of patchList
     for(int i = 0; i < curPatchList.size(); i++)
+    {
+        curPatchList[i].status.notApplied = false; //forget the result of a previous save
         if(curPatchList.at(i).status.checked)
+        {
             patchList.push_back(curPatchList.at(i).patch);
+            patchIndices.push_back(i);
+        }
+    }
     if(!curPatchList.size() || !patchList.size())
     {
         SimpleInfoBox(this, tr("Information"), tr("Nothing to patch!"));
@@ -482,14 +496,20 @@ void PatchDialog::on_btnPatchFile_clicked()
     DBGPATCHINFO* dbgPatchList = new DBGPATCHINFO[patchList.size()];
     for(int i = 0; i < patchList.size(); i++)
         dbgPatchList[i] = patchList.at(i);
+    std::unique_ptr<bool[]> applied(new bool[patchList.size()]);
     char error[MAX_ERROR_SIZE] = "";
-    int patched = DbgFunctions()->PatchFile(dbgPatchList, patchList.size(), filename.toUtf8().constData(), error);
+    int patched = DbgFunctions()->PatchFileEx(dbgPatchList, patchList.size(), filename.toUtf8().constData(), error, applied.get());
     delete [] dbgPatchList;
     if(patched == -1)
     {
         SimpleErrorBox(this, tr("Error!"), tr("Failed to save patched file (%1)").arg(error));
         return;
     }
+
+    //mark the patches that did not make it into the file
+    for(int i = 0; i < patchList.size(); i++)
+        curPatchList[patchIndices.at(i)].status.notApplied = !applied[i];
+    on_listModules_itemSelectionChanged(); //rebuild the list to show the colors
     SimpleInfoBox(this, tr("Information"), tr("%1/%2 patch(es) applied!").arg(patched).arg(patchList.size()));
 }
 

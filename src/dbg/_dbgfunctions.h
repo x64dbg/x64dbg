@@ -287,6 +287,8 @@ typedef struct DBGFUNCTIONS_
     // Escapes argument contents for insertion between double quotes in a debugger command.
     bool (*CommandEscape)(const char* argument, char* result, size_t resultSize);
     bool (*ModNameFromHash)(duint hash, char* modname);
+    // Like PatchFile, but also fills applied[0..count-1] with whether each patch was written to the file.
+    int (*PatchFileEx)(DBGPATCHINFO* patchlist, int count, const char* szFileName, char* error, bool* applied);
 } DBGFUNCTIONS;
 
 #ifdef __cplusplus

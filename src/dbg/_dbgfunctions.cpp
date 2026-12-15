@@ -585,4 +585,8 @@ void dbgfunctionsinit()
         strncpy_s(modname, MAX_MODULE_SIZE, name.c_str(), _TRUNCATE);
         return true;
     };
+    _dbgfunctions.PatchFileEx = [](DBGPATCHINFO * patchlist, int count, const char* szFileName, char* error, bool* applied)
+    {
+        return PatchFileEx((PATCHINFO*)patchlist, count, szFileName, error, applied);
+    };
 }
