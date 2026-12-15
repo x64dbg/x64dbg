@@ -2254,7 +2254,7 @@ void DisassemblerGraphView::setupContextMenu()
     mMenuBuilder->addAction(makeShortcutAction(DIcon(ArchValue("processor32", "processor64")), tr("Follow in &Disassembler"), SLOT(followDisassemblySlot()), "ActionGraph"), zoomActionHelperNonZero);
     mMenuBuilder->addSeparator();
 
-    mCommonActions->build(mMenuBuilder, CommonActions::ActionBreakpoint | CommonActions::ActionMemoryMap | CommonActions::ActionBookmark | CommonActions::ActionLabel |
+    mCommonActions->build(mMenuBuilder, CommonActions::ActionDumpMore | CommonActions::ActionBreakpoint | CommonActions::ActionMemoryMap | CommonActions::ActionBookmark | CommonActions::ActionLabel |
                           CommonActions::ActionComment | CommonActions::ActionNewOrigin | CommonActions::ActionNewThread);
 
     mMenuBuilder->addAction(makeShortcutAction(DIcon("xrefs"), tr("Xrefs..."), SLOT(xrefSlot()), "ActionXrefs"), zoomActionHelperNonZero);

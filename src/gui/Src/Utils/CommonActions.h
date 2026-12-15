@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QAction>
+#include <QList>
+#include <QPair>
 #include <functional>
 #include "ActionHelpers.h"
 
@@ -48,6 +50,8 @@ public:
 
     explicit CommonActions(QWidget* parent, ActionHelperFuncs funcs, GetSelectionFunc getSelection);
     void build(MenuBuilder* builder, int actions);
+    // Addresses that can be followed from the operands of the instruction at va (label, address)
+    static QList<QPair<QString, duint>> followAddressesAt(duint va);
     //Reserved for future use (submenu for Dump and Search with more addresses)
     //void build(MenuBuilder* builder, int actions, std::function<void(QList<std::pair<QString, duint>>&, CommonActionsList)> additionalAddress);
 
