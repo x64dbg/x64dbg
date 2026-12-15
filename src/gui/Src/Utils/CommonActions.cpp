@@ -1,6 +1,7 @@
 #include "CommonActions.h"
 #include "MenuBuilder.h"
 #include <QAction>
+#include <QCoreApplication>
 #include <QMessageBox>
 #include <QFile>
 #include "StringUtil.h"
@@ -43,6 +44,33 @@ void CommonActions::build(MenuBuilder* builder, int actions)
     if(actions & ActionDump)
     {
         builder->addAction(makeCommandDescAction(DIcon("dump"), tr("Follow in Dump"), tr("Show the address in dump. Equivalent command \"dump address\"."), "dump $"));
+    }
+    if(actions & ActionDumpMore)
+    {
+        // The strings keep the CPUDisassembly translation context, where they were translated before
+        builder->addMenu(makeMenu(DIcon("dump"), QCoreApplication::translate("CPUDisassembly", "&Follow in Dump")), [this](QMenu * menu)
+        {
+            menu->clear();
+            duint va = mGetSelection();
+            if(va == 0 || !DbgIsDebugging())
+                return false;
+            auto addFollowAction = [this, menu](const QString & label, duint addr)
+            {
+                for(QAction* action : menu->actions()) // check for duplicate action
+                    if(action->text() == label)
+                        return;
+                QAction* action = menu->addAction(label);
+                action->setFont(widgetparent()->font());
+                connect(action, &QAction::triggered, [addr]()
+                {
+                    DbgCmdExec(QString("dump \"%1\"").arg(ToPtrString(addr)));
+                });
+            };
+            addFollowAction(QCoreApplication::translate("CPUDisassembly", "&Selected Address"), va);
+            for(const auto & item : followAddressesAt(va))
+                addFollowAction(item.first, item.second);
+            return true;
+        });
     }
     if(actions & ActionDumpData)
     {
@@ -223,6 +251,71 @@ QAction* CommonActions::makeCommandDescAction(const QIcon & icon, const QString 
 QAction* CommonActions::makeCommandDescAction(const QIcon & icon, const QString & text, const QString & description, const char* cmd, const char* shortcut)
 {
     return makeDescActionHelper(makeCommandAction(icon, text, cmd, shortcut), description);
+}
+
+QList<QPair<QString, duint>> CommonActions::followAddressesAt(duint va)
+{
+    QList<QPair<QString, duint>> result;
+    DISASM_INSTR instr;
+    DbgDisasmAt(va, &instr);
+
+    for(int i = 0; i < instr.argcount; i++)
+    {
+        const DISASM_ARG & arg = instr.arg[i];
+        if(arg.type == arg_memory)
+        {
+            QString segment = "";
+#ifdef _WIN64
+            if(arg.segment == SEG_GS)
+                segment = "gs:";
+#else //x32
+            if(arg.segment == SEG_FS)
+                segment = "fs:";
+#endif //_WIN64
+            if(arg.value != arg.constant)
+            {
+                if(DbgMemIsValidReadPtr(arg.value))
+                    result.append({QCoreApplication::translate("CPUDisassembly", "&Address: ") + segment + QString(arg.mnemonic).toUpper().trimmed(), arg.value});
+            }
+            if(DbgMemIsValidReadPtr(arg.constant))
+                result.append({QCoreApplication::translate("CPUDisassembly", "&Constant: ") + getSymbolicName(arg.constant), arg.constant});
+            if(DbgMemIsValidReadPtr(arg.memvalue))
+            {
+                result.append({QCoreApplication::translate("CPUDisassembly", "&Value: ") + segment + "[" + QString(arg.mnemonic) + "]", arg.memvalue});
+                //Check for switch statement
+                if(memcmp(instr.instruction, "jmp ", 4) == 0 && DbgMemIsValidReadPtr(arg.constant)) //todo: extend check for exact form "jmp [reg*4+disp]"
+                {
+                    duint* switchTable = new duint[512];
+                    memset(switchTable, 0, 512 * sizeof(duint));
+                    if(DbgMemRead(arg.constant, switchTable, 512 * sizeof(duint)))
+                    {
+                        int index;
+                        for(index = 0; index < 512; index++)
+                            if(!DbgFunctions()->MemIsCodePage(switchTable[index], true))
+                                break;
+                        if(index >= 2 && index < 512)
+                            for(int index2 = 0; index2 < index; index2++)
+                                result.append({QCoreApplication::translate("CPUDisassembly", "Jump table%1: ").arg(index2) + ToHexString(switchTable[index2]), switchTable[index2]});
+                    }
+                    delete[] switchTable;
+                }
+            }
+        }
+        else //arg_normal
+        {
+            if(DbgMemIsValidReadPtr(arg.value))
+            {
+                QString symbolicName = getSymbolicName(arg.value);
+                QString mnemonic = QString(arg.mnemonic).trimmed();
+                if(mnemonic != ToHexString(arg.value))
+                    mnemonic = mnemonic + ": " + symbolicName;
+                else
+                    mnemonic = symbolicName;
+                result.append({mnemonic, arg.value});
+            }
+        }
+    }
+    return result;
 }
 
 QWidget* CommonActions::widgetparent() const

@@ -145,7 +145,7 @@ void CPUDisassembly::addFollowReferenceMenuItem(QString name, duint value, QMenu
     if(isFollowInCPU)
         newAction->setObjectName(QString("CPU|") + ToPtrString(value));
     else
-        newAction->setObjectName(QString(isReferences ? "REF|" : "DUMP|") + ToPtrString(value));
+        newAction->setObjectName(QString("REF|") + ToPtrString(value));
 
     connect(newAction, SIGNAL(triggered()), this, SLOT(followActionSlot()));
 }
@@ -157,81 +157,19 @@ void CPUDisassembly::setupFollowReferenceMenu(duint va, QMenu* menu, bool isRefe
     for(int i = 0; i < list.length(); i++)
         menu->removeAction(list.at(i));
 
-    //most basic follow action
-    if(!isFollowInCPU)
+    if(!isReferences) //follow in disassembler
     {
-        if(isReferences)
-            menu->addAction(mReferenceSelectedAddressAction);
-        else
-            addFollowReferenceMenuItem(tr("&Selected Address"), va, menu, isReferences, isFollowInCPU);
-    }
-
-    //add follow actions
-    DISASM_INSTR instr;
-    DbgDisasmAt(va, &instr);
-
-    if(!isReferences) //follow in dump
-    {
-        for(int i = 0; i < instr.argcount; i++)
-        {
-            const DISASM_ARG & arg = instr.arg[i];
-            if(arg.type == arg_memory)
-            {
-                QString segment = "";
-#ifdef _WIN64
-                if(arg.segment == SEG_GS)
-                    segment = "gs:";
-#else //x32
-                if(arg.segment == SEG_FS)
-                    segment = "fs:";
-#endif //_WIN64
-                if(arg.value != arg.constant)
-                {
-                    if(DbgMemIsValidReadPtr(arg.value))
-                        addFollowReferenceMenuItem(tr("&Address: ") + segment + QString(arg.mnemonic).toUpper().trimmed(), arg.value, menu, isReferences, isFollowInCPU);
-                }
-                if(DbgMemIsValidReadPtr(arg.constant))
-                    addFollowReferenceMenuItem(tr("&Constant: ") + getSymbolicName(arg.constant), arg.constant, menu, isReferences, isFollowInCPU);
-                if(DbgMemIsValidReadPtr(arg.memvalue))
-                {
-                    addFollowReferenceMenuItem(tr("&Value: ") + segment + "[" + QString(arg.mnemonic) + "]", arg.memvalue, menu, isReferences, isFollowInCPU);
-                    //Check for switch statement
-                    if(memcmp(instr.instruction, "jmp ", 4) == 0 && DbgMemIsValidReadPtr(arg.constant)) //todo: extend check for exact form "jmp [reg*4+disp]"
-                    {
-                        duint* switchTable = new duint[512];
-                        memset(switchTable, 0, 512 * sizeof(duint));
-                        if(DbgMemRead(arg.constant, switchTable, 512 * sizeof(duint)))
-                        {
-                            int index;
-                            for(index = 0; index < 512; index++)
-                                if(!DbgFunctions()->MemIsCodePage(switchTable[index], true))
-                                    break;
-                            if(index >= 2 && index < 512)
-                                for(int index2 = 0; index2 < index; index2++)
-                                    addFollowReferenceMenuItem(tr("Jump table%1: ").arg(index2) + ToHexString(switchTable[index2]), switchTable[index2], menu, isReferences, isFollowInCPU);
-                        }
-                        delete[] switchTable;
-                    }
-                }
-
-            }
-            else //arg_normal
-            {
-                if(DbgMemIsValidReadPtr(arg.value))
-                {
-                    QString symbolicName = getSymbolicName(arg.value);
-                    QString mnemonic = QString(arg.mnemonic).trimmed();
-                    if(mnemonic != ToHexString(arg.value))
-                        mnemonic = mnemonic + ": " + symbolicName;
-                    else
-                        mnemonic = symbolicName;
-                    addFollowReferenceMenuItem(mnemonic, arg.value, menu, isReferences, isFollowInCPU);
-                }
-            }
-        }
+        for(const auto & item : CommonActions::followAddressesAt(va))
+            addFollowReferenceMenuItem(item.first, item.second, menu, isReferences, isFollowInCPU);
     }
     else //find references
     {
+        //most basic follow action
+        menu->addAction(mReferenceSelectedAddressAction);
+
+        DISASM_INSTR instr;
+        DbgDisasmAt(va, &instr);
+
         for(int i = 0; i < instr.argcount; i++)
         {
             const DISASM_ARG arg = instr.arg[i];
@@ -328,11 +266,7 @@ void CPUDisassembly::setupRightClickContextMenu()
     });
     mCommonActions->build(mMenuBuilder, CommonActions::ActionBreakpoint);
 
-    mMenuBuilder->addMenu(makeMenu(DIcon("dump"), tr("&Follow in Dump")), [this](QMenu * menu)
-    {
-        setupFollowReferenceMenu(rvaToVa(getInitialSelection()), menu, false, false);
-        return true;
-    });
+    mCommonActions->build(mMenuBuilder, CommonActions::ActionDumpMore);
 
     mMenuBuilder->addMenu(makeMenu(DIcon("processor-cpu"), tr("&Follow in Disassembler")), [this](QMenu * menu)
     {
@@ -1110,9 +1044,7 @@ void CPUDisassembly::followActionSlot()
     QAction* action = qobject_cast<QAction*>(sender());
     if(!action)
         return;
-    if(action->objectName().startsWith("DUMP|"))
-        DbgCmdExec(QString().sprintf("dump \"%s\"", action->objectName().mid(5).toUtf8().constData()));
-    else if(action->objectName().startsWith("REF|"))
+    if(action->objectName().startsWith("REF|"))
     {
         QString addrText = ToPtrString(rvaToVa(getInitialSelection()));
         QString value = action->objectName().mid(4);
