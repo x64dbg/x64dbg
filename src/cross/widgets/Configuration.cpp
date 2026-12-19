@@ -176,7 +176,7 @@ Configuration::Configuration(const ConfigurationPalette & p) : QObject(), noMore
     defaultColors.insert("InstructionConditionalJumpBackgroundColor", QColor("#FFFF00"));
     defaultColors.insert("InstructionUnconditionalJumpColor", black);
     defaultColors.insert("InstructionUnconditionalJumpBackgroundColor", QColor("#FFFF00"));
-    defaultColors.insert("InstructionUnusualColor", black);
+    defaultColors.insert("InstructionUnusualColor", QColor("#FFFF00"));
     defaultColors.insert("InstructionUnusualBackgroundColor", QColor("#C00000"));
     defaultColors.insert("InstructionNopColor", darkGrey);
     defaultColors.insert("InstructionNopBackgroundColor", Qt::transparent);
