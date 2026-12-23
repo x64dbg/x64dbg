@@ -333,7 +333,7 @@ Configuration::Configuration() : QObject(), noMoreMsgbox(false)
 
     QMap<QString, duint> guiUint;
     AbstractTableView::setupColumnConfigDefaultValue(guiUint, "CPUDisassemblyV2", 5);
-    AbstractTableView::setupColumnConfigDefaultValue(guiUint, "CPUStack", 3);
+    AbstractTableView::setupColumnConfigDefaultValue(guiUint, "CPUStack", 4);
     for(int i = 1; i <= 5; i++)
         AbstractTableView::setupColumnConfigDefaultValue(guiUint, QString("CPUDump%1").arg(i), 4);
     AbstractTableView::setupColumnConfigDefaultValue(guiUint, "Watch1", 6);
