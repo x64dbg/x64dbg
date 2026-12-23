@@ -1250,6 +1250,7 @@ void AbstractTableView::setColumnHidden(duint col, bool hidden)
     if(col < getColumnCount() && mColumnList[col].hidden != hidden)
     {
         mColumnList[col].hidden = hidden;
+        updateLastColumnWidth();
         accessibilityTableModelChanged();
     }
 }

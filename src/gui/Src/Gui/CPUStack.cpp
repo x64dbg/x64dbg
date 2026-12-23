@@ -41,6 +41,14 @@ CPUStack::CPUStack(CPUMultiDump* multiDump, QWidget* parent)
     colDesc.data = dDesc;
     appendDescriptor(2000, tr("Comments"), false, colDesc);
 
+    colDesc.isData = true; //ascii
+    colDesc.itemCount = sizeof(duint);
+    colDesc.separator = 0;
+    colDesc.data.itemSize = Byte;
+    colDesc.data.byteMode = AsciiByte;
+    appendDescriptor(8 + charwidth * colDesc.itemCount, tr("ASCII"), false, colDesc);
+    setColumnHidden(3, true);
+
     setupContextMenu();
 
     mGoto = 0;
