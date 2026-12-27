@@ -397,6 +397,7 @@ set(dbg_SOURCES
 	"src/dbg/stringformat.h"
 	"src/dbg/stringutils.cpp"
 	"src/dbg/stringutils.h"
+	"src/dbg/symboldemangler.h"
 	"src/dbg/symbolinfo.cpp"
 	"src/dbg/symbolinfo.h"
 	"src/dbg/symbolsourcebase.cpp"
