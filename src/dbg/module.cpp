@@ -186,11 +186,12 @@ bool ModOffsetToRva(PIMAGE_NT_HEADERS ntHeaders, uint64_t loadedSize, ULONG64 of
     for(WORD i = 0; i < ntHeaders->FileHeader.NumberOfSections; ++i)
     {
         const auto rawSize = ULONG64(section->SizeOfRawData);
+        const auto rawPointer = ULONG64(section->PointerToRawData) & ~ULONG64(0x1FF);
         if(section->PointerToRawData != 0 && rawSize != 0 &&
-                offset >= section->PointerToRawData &&
-                offset < section->PointerToRawData + rawSize)
+                offset >= rawPointer &&
+                offset < rawPointer + rawSize)
         {
-            *rva = section->VirtualAddress + (offset - section->PointerToRawData);
+            *rva = section->VirtualAddress + (offset - rawPointer);
             return true;
         }
         section++;
