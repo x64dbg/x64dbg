@@ -147,7 +147,10 @@ ULONG64 ModRvaToOffset(ULONG64 base, PIMAGE_NT_HEADERS ntHeaders, uint64_t loade
             if(delta >= section->SizeOfRawData)
                 return 0;
 
-            const auto fileOffset = ULONG64(section->PointerToRawData) + delta;
+            // The loader ignores the low 9 bits of PointerToRawData (rounds down to 512), so match
+            // it here, or an unaligned section maps to different bytes than the ones we parse.
+            const auto rawPointer = ULONG64(section->PointerToRawData) & ~ULONG64(0x1FF);
+            const auto fileOffset = rawPointer + delta;
             return fileOffset < loadedSize ? base + fileOffset : 0;
         }
         section++;
@@ -183,11 +186,12 @@ bool ModOffsetToRva(PIMAGE_NT_HEADERS ntHeaders, uint64_t loadedSize, ULONG64 of
     for(WORD i = 0; i < ntHeaders->FileHeader.NumberOfSections; ++i)
     {
         const auto rawSize = ULONG64(section->SizeOfRawData);
+        const auto rawPointer = ULONG64(section->PointerToRawData) & ~ULONG64(0x1FF);
         if(section->PointerToRawData != 0 && rawSize != 0 &&
-                offset >= section->PointerToRawData &&
-                offset < section->PointerToRawData + rawSize)
+                offset >= rawPointer &&
+                offset < rawPointer + rawSize)
         {
-            *rva = section->VirtualAddress + (offset - section->PointerToRawData);
+            *rva = section->VirtualAddress + (offset - rawPointer);
             return true;
         }
         section++;
@@ -196,14 +200,37 @@ bool ModOffsetToRva(PIMAGE_NT_HEADERS ntHeaders, uint64_t loadedSize, ULONG64 of
     return false;
 }
 
+// Resolve a data directory to a pointer in the file mapping. RtlImageDirectoryEntryToData reads
+// PointerToRawData as-is, but the loader rounds it down to 512, so an unaligned section would hand
+// us a different table than the one that actually runs. ModRvaToOffset rounds it down the same way.
+static PVOID ModDirectoryEntryToData(MODINFO & Info, ULONG_PTR FileMapVA, int directory, ULONG* size)
+{
+    *size = 0;
+    if(Info.isVirtual)
+        return RtlImageDirectoryEntryToData((PVOID)FileMapVA, TRUE, (USHORT)directory, size);
+
+    if(Info.headers == nullptr || directory < 0 ||
+            (DWORD)directory >= HEADER_FIELD(Info.headers, NumberOfRvaAndSizes))
+        return nullptr;
+
+    const auto rva = HEADER_FIELD(Info.headers, DataDirectory[directory].VirtualAddress);
+    const auto dirSize = HEADER_FIELD(Info.headers, DataDirectory[directory].Size);
+    if(rva == 0)
+        return nullptr;
+
+    const auto va = ModRvaToOffset(FileMapVA, Info.headers, Info.loadedSize, rva);
+    if(va == 0)
+        return nullptr;
+
+    *size = dirSize;
+    return (PVOID)va;
+}
+
 static void ReadExportDirectory(MODINFO & Info, ULONG_PTR FileMapVA)
 {
     // Get the export directory and its size
     ULONG exportDirSize;
-    auto exportDir = (PIMAGE_EXPORT_DIRECTORY)RtlImageDirectoryEntryToData((PVOID)FileMapVA,
-                     Info.isVirtual,
-                     IMAGE_DIRECTORY_ENTRY_EXPORT,
-                     &exportDirSize);
+    auto exportDir = (PIMAGE_EXPORT_DIRECTORY)ModDirectoryEntryToData(Info, FileMapVA, IMAGE_DIRECTORY_ENTRY_EXPORT, &exportDirSize);
     if(exportDirSize == 0 || exportDir == nullptr ||
             (ULONG_PTR)exportDir + exportDirSize > FileMapVA + Info.loadedSize || // Check if exportDir fits into the mapped area
             (ULONG_PTR)exportDir + exportDirSize < (ULONG_PTR)exportDir // Check for ULONG_PTR wraparound (e.g. when exportDirSize == 0xfffff000)
@@ -345,10 +372,7 @@ static void ReadImportDirectory(MODINFO & Info, ULONG_PTR FileMapVA)
 {
     // Get the import directory and its size
     ULONG importDirSize;
-    auto importDescriptor = (PIMAGE_IMPORT_DESCRIPTOR)RtlImageDirectoryEntryToData((PVOID)FileMapVA,
-                            Info.isVirtual,
-                            IMAGE_DIRECTORY_ENTRY_IMPORT,
-                            &importDirSize);
+    auto importDescriptor = (PIMAGE_IMPORT_DESCRIPTOR)ModDirectoryEntryToData(Info, FileMapVA, IMAGE_DIRECTORY_ENTRY_IMPORT, &importDirSize);
     if(importDirSize == 0 || importDescriptor == nullptr ||
             (ULONG_PTR)importDescriptor + importDirSize > FileMapVA + Info.loadedSize || // Check if importDescriptor fits into the mapped area
             (ULONG_PTR)importDescriptor + importDirSize < (ULONG_PTR)importDescriptor) // Check for ULONG_PTR wraparound (e.g. when importDirSize == 0xfffff000)
@@ -443,10 +467,7 @@ static void ReadTlsCallbacks(MODINFO & Info, ULONG_PTR FileMapVA)
 
     // Get the TLS directory
     ULONG tlsDirSize;
-    auto tlsDir = (PIMAGE_TLS_DIRECTORY)RtlImageDirectoryEntryToData((PVOID)FileMapVA,
-                  Info.isVirtual,
-                  IMAGE_DIRECTORY_ENTRY_TLS,
-                  &tlsDirSize);
+    auto tlsDir = (PIMAGE_TLS_DIRECTORY)ModDirectoryEntryToData(Info, FileMapVA, IMAGE_DIRECTORY_ENTRY_TLS, &tlsDirSize);
     if(tlsDir == nullptr /*|| tlsDirSize == 0*/ || // The loader completely ignores the directory size. Setting it to 0 is an anti-debug trick
             (ULONG_PTR)tlsDir + tlsDirSize > FileMapVA + Info.loadedSize || // Check if tlsDir fits into the mapped area
             (ULONG_PTR)tlsDir + tlsDirSize < (ULONG_PTR)tlsDir) // Check for ULONG_PTR wraparound (e.g. when tlsDirSize == 0xfffff000)
@@ -489,10 +510,7 @@ static void ReadBaseRelocationTable(MODINFO & Info, ULONG_PTR FileMapVA)
 
     // Get address and size of base relocation table
     ULONG totalBytes;
-    auto baseRelocBlock = (PIMAGE_BASE_RELOCATION)RtlImageDirectoryEntryToData((PVOID)FileMapVA,
-                          Info.isVirtual,
-                          IMAGE_DIRECTORY_ENTRY_BASERELOC,
-                          &totalBytes);
+    auto baseRelocBlock = (PIMAGE_BASE_RELOCATION)ModDirectoryEntryToData(Info, FileMapVA, IMAGE_DIRECTORY_ENTRY_BASERELOC, &totalBytes);
     if(baseRelocBlock == nullptr || totalBytes == 0 ||
             (ULONG_PTR)baseRelocBlock + totalBytes > FileMapVA + Info.loadedSize || // Check if baseRelocBlock fits into the mapped area
             (ULONG_PTR)baseRelocBlock + totalBytes < (ULONG_PTR)baseRelocBlock) // Check for ULONG_PTR wraparound (e.g. when totalBytes == 0xfffff000)
@@ -561,10 +579,7 @@ static void ReadDebugDirectory(MODINFO & Info, ULONG_PTR FileMapVA)
 {
     // Get the debug directory and its size
     ULONG debugDirSize;
-    auto debugDir = (PIMAGE_DEBUG_DIRECTORY)RtlImageDirectoryEntryToData((PVOID)FileMapVA,
-                    Info.isVirtual,
-                    IMAGE_DIRECTORY_ENTRY_DEBUG,
-                    &debugDirSize);
+    auto debugDir = (PIMAGE_DEBUG_DIRECTORY)ModDirectoryEntryToData(Info, FileMapVA, IMAGE_DIRECTORY_ENTRY_DEBUG, &debugDirSize);
     if(debugDirSize == 0 || debugDir == nullptr ||
             (ULONG_PTR)debugDir + debugDirSize > FileMapVA + Info.loadedSize || /* Check if debugDir fits into the mapped area */
             (ULONG_PTR)debugDir + debugDirSize < (ULONG_PTR)debugDir) /* Check for ULONG_PTR wraparound (e.g. when debugDirSize == 0xfffff000) */
@@ -787,10 +802,7 @@ static void ReadExceptionDirectory(MODINFO & Info, ULONG_PTR FileMapVA)
 
     // Get address and size of exception directory
     ULONG totalBytes;
-    auto baseRuntimeFunctions = (PRUNTIME_FUNCTION)RtlImageDirectoryEntryToData((PVOID)FileMapVA,
-                                Info.isVirtual,
-                                IMAGE_DIRECTORY_ENTRY_EXCEPTION,
-                                &totalBytes);
+    auto baseRuntimeFunctions = (PRUNTIME_FUNCTION)ModDirectoryEntryToData(Info, FileMapVA, IMAGE_DIRECTORY_ENTRY_EXCEPTION, &totalBytes);
     if(baseRuntimeFunctions == nullptr || totalBytes == 0 ||
             (ULONG_PTR)baseRuntimeFunctions + totalBytes > FileMapVA + Info.loadedSize || // Check if baseRuntimeFunctions fits into the mapped area
             (ULONG_PTR)baseRuntimeFunctions + totalBytes < (ULONG_PTR)baseRuntimeFunctions) // Check for ULONG_PTR wraparound (e.g. when totalBytes == 0xfffff000)
