@@ -13,7 +13,7 @@
 #include "pdbdiafile.h"
 #include "stringutils.h"
 #include "console.h"
-#include "LLVMDemangle/LLVMDemangle.h"
+#include "symboldemangler.h"
 
 // NOTE: Necessary for MinGW builds
 #ifdef __CRT_UUID_DECL
@@ -1066,10 +1066,7 @@ bool PDBDiaFile::convertSymbolInfo(IDiaSymbol* symbol, DiaSymbol_t & symbolInfo,
 
     if(context.collectUndecoratedNames && !symbolInfo.name.empty() && (symbolInfo.name.at(0) == '?' || symbolInfo.name.at(0) == '_' || symbolInfo.name.at(0) == '@'))
     {
-        auto demangled = LLVMDemangle(symbolInfo.name.c_str());
-        if(demangled && symbolInfo.name.compare(demangled) != 0)
-            symbolInfo.undecoratedName = demangled;
-        LLVMDemangleFree(demangled);
+        demangleName(symbolInfo.name, symbolInfo.undecoratedName);
     }
     else
     {

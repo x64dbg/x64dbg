@@ -14,7 +14,7 @@
 #include "debugger.h"
 #include "value.h"
 #include <memory>
-#include "LLVMDemangle/LLVMDemangle.h"
+#include "symboldemangler.h"
 
 std::map<Range, std::unique_ptr<MODINFO>, RangeCompare> modinfo;
 std::unordered_map<duint, std::string> hashNameMap;
@@ -330,15 +330,7 @@ static void ReadExportDirectory(MODINFO & Info, ULONG_PTR FileMapVA)
 
     // undecorate names
     for(auto & x : Info.exports)
-    {
-        if(!x.name.empty())
-        {
-            auto demangled = LLVMDemangle(x.name.c_str());
-            if(demangled && x.name != demangled)
-                x.undecoratedName = demangled;
-            LLVMDemangleFree(demangled);
-        }
-    }
+        demangleName(x.name, x.undecoratedName);
 }
 
 static void ReadImportDirectory(MODINFO & Info, ULONG_PTR FileMapVA)
@@ -425,15 +417,7 @@ static void ReadImportDirectory(MODINFO & Info, ULONG_PTR FileMapVA)
 
     // undecorate names
     for(auto & i : Info.imports)
-    {
-        if(!i.name.empty())
-        {
-            auto demangled = LLVMDemangle(i.name.c_str());
-            if(demangled && i.name != demangled)
-                i.undecoratedName = demangled;
-            LLVMDemangleFree(demangled);
-        }
-    }
+        demangleName(i.name, i.undecoratedName);
 }
 
 static void ReadTlsCallbacks(MODINFO & Info, ULONG_PTR FileMapVA)
