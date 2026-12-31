@@ -212,17 +212,34 @@ struct BufferedWriter
             mBuffer[mIndex++] = ((const char*)buffer)[i];
             if(mIndex == mSize)
             {
-                if(!flush())
+                if(!Flush())
                     return false;
-                mIndex = 0;
             }
+        }
+        return true;
+    }
+
+    bool Flush()
+    {
+        if(!mIndex)
+            return true;
+        DWORD written = 0;
+        auto expected = DWORD(mIndex);
+        auto result = WriteFile(hFile, mBuffer, expected, &written, nullptr);
+        mIndex = 0;
+        if(!result)
+            return false;
+        if(written != expected)
+        {
+            SetLastError(ERROR_WRITE_FAULT);
+            return false;
         }
         return true;
     }
 
     ~BufferedWriter()
     {
-        flush();
+        Flush();
         delete[] mBuffer;
         CloseHandle(hFile);
     }
@@ -232,14 +249,4 @@ private:
     char* mBuffer;
     size_t mSize;
     size_t mIndex;
-
-    bool flush()
-    {
-        if(!mIndex)
-            return true;
-        DWORD written;
-        auto result = WriteFile(hFile, mBuffer, DWORD(mIndex), &written, nullptr);
-        mIndex = 0;
-        return !!result;
-    }
 };
