@@ -4,7 +4,9 @@
 @brief Implements runtime database saving and loading.
 */
 
+#include "lz4/lz4.h"
 #include "lz4/lz4file.h"
+#include "handle.h"
 #include "console.h"
 #include "breakpoint.h"
 #include "patches.h"
@@ -42,6 +44,83 @@ duint dbhash = 0;
 \brief Path of the current program database. UTF-8 encoding.
 */
 char dbpath[deflen];
+
+static bool dbWriteExact(HANDLE hFile, const void* buffer, DWORD size)
+{
+    const auto* ptr = (const char*)buffer;
+    while(size > 0)
+    {
+        DWORD written = 0;
+        if(!WriteFile(hFile, ptr, size, &written, nullptr))
+            return false;
+        if(written == 0)
+        {
+            SetLastError(ERROR_WRITE_FAULT);
+            return false;
+        }
+        ptr += written;
+        size -= written;
+    }
+    return true;
+}
+
+static bool dbCompressFileW(const wchar_t* inputPath, const wchar_t* outputPath, DWORD* lastError)
+{
+    constexpr DWORD chunkSize = 8 << 20;
+    constexpr uint32_t archiveMagic = 0x184C2102;
+
+    Handle hInput = CreateFileW(inputPath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if(!hInput)
+    {
+        *lastError = GetLastError();
+        return false;
+    }
+
+    Handle hOutput = CreateFileW(outputPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if(!hOutput)
+    {
+        *lastError = GetLastError();
+        return false;
+    }
+
+    std::vector<char> inBuff(chunkSize);
+    std::vector<char> outBuff(size_t(LZ4_compressBound(chunkSize)) + 4);
+
+    if(!dbWriteExact(hOutput, &archiveMagic, sizeof(archiveMagic)))
+    {
+        *lastError = GetLastError();
+        return false;
+    }
+
+    for(;;)
+    {
+        DWORD inSize = 0;
+        if(!ReadFile(hInput, inBuff.data(), chunkSize, &inSize, nullptr))
+        {
+            *lastError = GetLastError();
+            return false;
+        }
+        if(inSize == 0)
+            break;
+
+        int outSize = LZ4_compress(inBuff.data(), outBuff.data() + 4, int(inSize));
+        if(outSize <= 0)
+        {
+            *lastError = ERROR_WRITE_FAULT;
+            return false;
+        }
+
+        uint32_t blockSize = uint32_t(outSize);
+        memcpy(outBuff.data(), &blockSize, sizeof(blockSize));
+        if(!dbWriteExact(hOutput, outBuff.data(), DWORD(outSize) + 4))
+        {
+            *lastError = GetLastError();
+            return false;
+        }
+    }
+
+    return true;
+}
 
 void DbSave(DbLoadSaveType saveType, const char* dbfile, bool disablecompression)
 {
@@ -124,35 +203,82 @@ void DbSave(DbLoadSaveType saveType, const char* dbfile, bool disablecompression
     }
 
     auto wdbpath = StringUtils::Utf8ToUtf16(file);
-    if(!dbfile)
-        CopyFileW(wdbpath.c_str(), (wdbpath + L".bak").c_str(), FALSE); //make a backup
+    auto wbakpath = wdbpath + L".bak";
     if(json_object_size(root))
     {
-        auto dumpSuccess = false;
-        auto hFile = CreateFileW(wdbpath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-        if(hFile != INVALID_HANDLE_VALUE)
+        auto reportWriteError = [&root](DWORD lastError)
         {
-            BufferedWriter bufWriter(hFile);
-            dumpSuccess = !json_dump_callback(root, [](const char* buffer, size_t size, void* data) -> int
+            String error = stringformatinline(StringUtils::sprintf("{winerror@%x}", lastError));
+            dprintf(QT_TRANSLATE_NOOP("DBG", "\nFailed to write database file !(GetLastError() = %s)\n"), error.c_str());
+            json_decref(root);
+        };
+
+        auto wtmppath = wdbpath + L".tmp";
+        auto dumpSuccess = false;
+        DWORD lastError = ERROR_SUCCESS;
+        {
+            auto hFile = CreateFileW(wtmppath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+            if(hFile != INVALID_HANDLE_VALUE)
             {
-                return ((BufferedWriter*)data)->Write(buffer, size) ? 0 : -1;
-            }, &bufWriter, JSON_INDENT(1));
+                BufferedWriter bufWriter(hFile);
+                dumpSuccess = !json_dump_callback(root, [](const char* buffer, size_t size, void* data) -> int
+                {
+                    return ((BufferedWriter*)data)->Write(buffer, size) ? 0 : -1;
+                }, &bufWriter, JSON_INDENT(1));
+                if(dumpSuccess)
+                    dumpSuccess = bufWriter.Flush();
+                if(!dumpSuccess)
+                    lastError = GetLastError();
+            }
+            else
+            {
+                lastError = GetLastError();
+            }
         }
 
         if(!dumpSuccess)
         {
-            String error = stringformatinline(StringUtils::sprintf("{winerror@%x}", GetLastError()));
-            dprintf(QT_TRANSLATE_NOOP("DBG", "\nFailed to write database file !(GetLastError() = %s)\n"), error.c_str());
-            json_decref(root);
+            DeleteFileW(wtmppath.c_str());
+            reportWriteError(lastError);
             return;
         }
 
+        auto wcommitpath = wtmppath;
         if(!disablecompression && !settingboolget("Engine", "DisableDatabaseCompression", false))
-            LZ4_compress_fileW(wdbpath.c_str(), wdbpath.c_str());
+        {
+            auto wcomppath = wdbpath + L".lz4.tmp";
+            if(!dbCompressFileW(wtmppath.c_str(), wcomppath.c_str(), &lastError))
+            {
+                DeleteFileW(wtmppath.c_str());
+                DeleteFileW(wcomppath.c_str());
+                reportWriteError(lastError);
+                return;
+            }
+            DeleteFileW(wtmppath.c_str());
+            wcommitpath = wcomppath;
+        }
+
+        bool commitSuccess = false;
+        if(!dbfile && GetFileAttributesW(wdbpath.c_str()) != INVALID_FILE_ATTRIBUTES)
+            commitSuccess = !!ReplaceFileW(wdbpath.c_str(), wcommitpath.c_str(), wbakpath.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr);
+        else
+            commitSuccess = !!MoveFileExW(wcommitpath.c_str(), wdbpath.c_str(), MOVEFILE_REPLACE_EXISTING);
+
+        if(!commitSuccess)
+        {
+            lastError = GetLastError();
+            if(lastError != ERROR_UNABLE_TO_REMOVE_REPLACED)
+                DeleteFileW(wcommitpath.c_str());
+            reportWriteError(lastError);
+            return;
+        }
     }
     else //remove database when nothing is in there
     {
-        DeleteFileW(wdbpath.c_str());
+        if(!dbfile && GetFileAttributesW(wdbpath.c_str()) != INVALID_FILE_ATTRIBUTES)
+            MoveFileExW(wdbpath.c_str(), wbakpath.c_str(), MOVEFILE_REPLACE_EXISTING);
+        else
+            DeleteFileW(wdbpath.c_str());
         DeleteFileW(StringUtils::Utf8ToUtf16(cmdlinepath).c_str());
     }
 
@@ -222,25 +348,35 @@ void DbLoad(DbLoadSaveType loadType, const char* dbfile)
         }
     }
 
-    // Decompress the file if compression was enabled
+    // Decompress the file to a temporary copy so the database is never mutated on load
     bool useCompression = !settingboolget("Engine", "DisableDatabaseCompression", false);
-    LZ4_STATUS lzmaStatus = LZ4_INVALID_ARCHIVE;
+    WString tempPathW = databasePathW + L".tmp";
+    WString readPathW = databasePathW;
     {
-        lzmaStatus = LZ4_decompress_fileW(databasePathW.c_str(), databasePathW.c_str());
+        LZ4_STATUS lzmaStatus = LZ4_decompress_fileW(databasePathW.c_str(), tempPathW.c_str());
 
         // Check return code
         if(useCompression && lzmaStatus != LZ4_SUCCESS && lzmaStatus != LZ4_INVALID_ARCHIVE)
         {
+            DeleteFileW(tempPathW.c_str());
             dputs(QT_TRANSLATE_NOOP("DBG", "\nInvalid database file!"));
             return;
         }
+
+        if(lzmaStatus == LZ4_SUCCESS)
+            readPathW = tempPathW;
+        else
+            DeleteFileW(tempPathW.c_str());
     }
 
     // Map the database file
     FileMap<char> dbMap;
-    if(!dbMap.Map(databasePathW.c_str()))
+    if(!dbMap.Map(readPathW.c_str()))
     {
-        String error = stringformatinline(StringUtils::sprintf("{winerror@%x}", GetLastError()));
+        DWORD lastError = GetLastError();
+        if(readPathW == tempPathW)
+            DeleteFileW(tempPathW.c_str());
+        String error = stringformatinline(StringUtils::sprintf("{winerror@%x}", lastError));
         dprintf(QT_TRANSLATE_NOOP("DBG", "\nFailed to read database file !(GetLastError() = %s)\n"), error.c_str());
         return;
     }
@@ -251,9 +387,9 @@ void DbLoad(DbLoadSaveType loadType, const char* dbfile)
     // Unmap the database file
     dbMap.Unmap();
 
-    // Restore the old, compressed file
-    if(lzmaStatus != LZ4_INVALID_ARCHIVE && useCompression)
-        LZ4_compress_fileW(databasePathW.c_str(), databasePathW.c_str());
+    // Remove the temporary decompressed copy
+    if(readPathW == tempPathW)
+        DeleteFileW(tempPathW.c_str());
 
     if(!root)
     {
