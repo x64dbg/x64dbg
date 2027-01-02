@@ -8,6 +8,10 @@
 #include "stringformat.h"
 #include "value.h"
 #include "variable.h"
+#include "zydis_wrapper.h"
+#include <algorithm>
+#include <cstring>
+#include <vector>
 
 bool cbShowThreadId(int argc, char* argv[])
 {
@@ -119,6 +123,79 @@ bool cbDebugMemmapdump(int argc, char* argv[])
     return true;
 }
 
+static bool isCachedGraphStale(const BridgeCFGraphList & graphList)
+{
+    if(!graphList.nodes.data || graphList.nodes.count <= 0)
+        return false;
+    if(graphList.nodes.size != size_t(graphList.nodes.count) * sizeof(BridgeCFNodeList))
+        return false;
+
+    Zydis zydis;
+    std::vector<unsigned char> memBuf;
+    const auto nodes = (const BridgeCFNodeList*)graphList.nodes.data;
+    for(int nodeIdx = 0; nodeIdx < graphList.nodes.count; nodeIdx++)
+    {
+        const auto & node = nodes[nodeIdx];
+        if(!node.instrs.data || node.instrs.count <= 0)
+            continue;
+        if(node.instrs.size != size_t(node.instrs.count) * sizeof(BridgeCFInstruction))
+            return true;
+
+        const auto instrs = (const BridgeCFInstruction*)node.instrs.data;
+        const int count = node.instrs.count;
+        const duint blockStart = instrs[0].addr;
+        const duint lastAddr = instrs[count - 1].addr;
+        size_t lastSize = 0;
+        size_t blockSize = 0;
+        if(lastAddr >= blockStart && (lastAddr - blockStart) < 0x10000)
+        {
+            lastSize = zydis.Disassemble(lastAddr, instrs[count - 1].data, sizeof(instrs[count - 1].data))
+                       ? std::max<size_t>(1, std::min<size_t>(zydis.Size(), sizeof(instrs[count - 1].data)))
+                       : 1;
+            const size_t candidateSize = size_t(lastAddr - blockStart) + lastSize;
+            if(memBuf.size() < candidateSize)
+                memBuf.resize(candidateSize);
+            if(MemRead(blockStart, memBuf.data(), candidateSize))
+                blockSize = candidateSize;
+        }
+
+        for(int i = 0; i < count; i++)
+        {
+            const auto & instr = instrs[i];
+            const duint offset = instr.addr - blockStart;
+            const bool hasDelta = (i + 1 < count) && instrs[i + 1].addr > instr.addr &&
+                                  (instrs[i + 1].addr - instr.addr) <= sizeof(instr.data);
+            if(hasDelta && blockSize && instr.addr >= blockStart && offset <= blockSize)
+            {
+                const size_t delta = size_t(instrs[i + 1].addr - instr.addr);
+                if(delta <= blockSize - offset && memcmp(memBuf.data() + offset, instr.data, delta) == 0)
+                    continue;
+            }
+
+            size_t instrSize = (i == count - 1 && lastSize)
+                               ? lastSize
+                               : (zydis.Disassemble(instr.addr, instr.data, sizeof(instr.data))
+                                  ? std::max<size_t>(1, std::min<size_t>(zydis.Size(), sizeof(instr.data)))
+                                  : 1);
+            if(i + 1 < count && instrs[i + 1].addr > instr.addr)
+                instrSize = std::min<size_t>(instrSize, size_t(instrs[i + 1].addr - instr.addr));
+            if(blockSize && instr.addr >= blockStart && offset <= blockSize && instrSize <= blockSize - offset)
+            {
+                if(memcmp(memBuf.data() + offset, instr.data, instrSize) != 0)
+                    return true;
+            }
+            else
+            {
+                unsigned char liveBytes[sizeof(instr.data)];
+                if(!MemRead(instr.addr, liveBytes, instrSize) || memcmp(liveBytes, instr.data, instrSize) != 0)
+                    return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 bool cbInstrGraph(int argc, char* argv[])
 {
     auto options = argc > 2 ? argv[2] : "";
@@ -141,8 +218,18 @@ bool cbInstrGraph(int argc, char* argv[])
     const auto cachedEntry = GuiGraphAt(userSelection);
 
     // Reuse the cached graph when the selection is inside it, unless the selection
-    // confidently belongs to a different function entry
-    const auto cacheInvalidated = cachedEntry == 0 || (functionEntry != 0 && cachedEntry != functionEntry);
+    // confidently belongs to a different function entry or the cached bytes changed
+    auto cacheInvalidated = cachedEntry == 0 || (functionEntry != 0 && cachedEntry != functionEntry);
+    if(!forceRefresh && !cacheInvalidated)
+    {
+        BridgeCFGraphList graphList = {};
+        GuiGetCurrentGraph(&graphList);
+        if(graphList.nodes.data)
+        {
+            cacheInvalidated = isCachedGraphStale(graphList);
+            BridgeCFGraph::Free(&graphList);
+        }
+    }
 
     // Rebuild the graph from the function entry, falling back to the cached entry
     // (relevant for a forced refresh) and finally the user selection

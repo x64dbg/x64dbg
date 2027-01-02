@@ -334,7 +334,7 @@ void RecursiveAnalysis::analyzeFunction(duint entryPoint)
                     break;
                 }
             }
-            BridgeCFInstruction instr;
+            BridgeCFInstruction instr = {};
             instr.addr = addr;
             for(int i = 0; i < size; i++)
                 instr.data[i] = inRange(addr + i) ? *translateAddr(addr + i) : 0;
